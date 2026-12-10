@@ -10,15 +10,43 @@
  * S6/S9), and agent-stack probes (S5/S8/S9/S12) use a fake LlmRuntime
  * service (createAgentStack).
  *
- * Host root resolution: env DSH_HOST_MODULES overrides, else the standard
- * npm-global install location for this machine.
+ * Host root resolution (Task 10 hygiene, mirrors vitest.config.ts):
+ * generated tsconfig.host.json (scripts/gen-host-paths.mjs) first, then env
+ * DSH_HOST_MODULES; both missing -> explicit throw. No machine-absolute
+ * fallback remains (pnpm test/typecheck run the generator first).
  */
+
+// @ts-ignore -- no Node types in project lib; node:fs exists at runtime only
+import { readFileSync } from 'node:fs';
 
 type AnyRecord = Record<string, any>;
 
-const HOST_ROOT: string =
-  (globalThis as AnyRecord).process?.env?.DSH_HOST_MODULES
-  ?? 'C:/Users/<user>/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai';
+function hostRootFromGenerated(): string | undefined {
+  try {
+    const raw = readFileSync('tsconfig.host.json', 'utf8') as unknown as string;
+    const parsed = JSON.parse(raw) as {
+      compilerOptions?: { paths?: Record<string, string[] | undefined> };
+    };
+    const cordisPath = parsed?.compilerOptions?.paths?.['@deepseek-ai/cordis']?.[0];
+    if (typeof cordisPath === 'string') {
+      return cordisPath.replace(/\/cordis\/lib\/types\/index\.d\.ts$/, '');
+    }
+  } catch {
+    // generated file missing/corrupt -> env fallback below
+  }
+  return undefined;
+}
+
+const HOST_ROOT: string = (
+  hostRootFromGenerated()
+  ?? (globalThis as AnyRecord).process?.env?.DSH_HOST_MODULES
+  ?? (() => {
+    throw new Error(
+      '[harness] host root unresolved: tsconfig.host.json missing and DSH_HOST_MODULES unset; '
+      + 'run `node scripts/gen-host-paths.mjs` (pnpm test/typecheck do this automatically)',
+    );
+  })()
+).replaceAll('\\', '/');
 
 export interface HostBundle {
   Session: any;

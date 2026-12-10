@@ -10,10 +10,11 @@ import { readFileSync } from 'node:fs';
  * token-meter/estimate）在此别名到
  * 宿主安装位置；类型面由 tsconfig.host.json 的 paths 同口径解析。
  *
- * 宿主根解析（Task 6 修复轮 Important-2）：优先读生成文件
- * tsconfig.host.json（scripts/gen-host-paths.mjs 产出，已解析
- * DSH_HOST_MODULES / npm root -g），回落同名环境变量，再回落默认安装位置；
- * 与 tests/host-contract/harness.ts 的 HOST_ROOT 同源约定。
+ * 宿主根解析（Task 6 修复轮 Important-2；Task 10 卫生项删本机绝对回落）：
+ * 优先读生成文件 tsconfig.host.json（scripts/gen-host-paths.mjs 产出，已解析
+ * DSH_HOST_MODULES / npm root -g），回落同名环境变量；两者皆无 → 显式抛错，
+ * 不再回落任何本机绝对路径。与 tests/host-contract/harness.ts 的 HOST_ROOT
+ * 同源约定（pnpm test / typecheck 脚本前置运行生成脚本）。
  */
 function hostRootFromGenerated(): string | undefined {
   try {
@@ -34,7 +35,12 @@ function hostRootFromGenerated(): string | undefined {
 const HOST_ROOT: string =
   hostRootFromGenerated()
   ?? (globalThis as any).process?.env?.DSH_HOST_MODULES
-  ?? 'C:/Users/<user>/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai';
+  ?? (() => {
+    throw new Error(
+      '[vitest.config] host root unresolved: tsconfig.host.json missing and DSH_HOST_MODULES unset; '
+      + 'run `node scripts/gen-host-paths.mjs` (pnpm test/typecheck do this automatically)',
+    );
+  })();
 
 export default defineConfig({
   resolve: {

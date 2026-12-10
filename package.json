@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24.9.0"
+  },
   "scripts": {
     "test": "node scripts/gen-host-paths.mjs && vitest run",
     "typecheck": "node scripts/gen-host-paths.mjs && tsc --noEmit"

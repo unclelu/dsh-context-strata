@@ -4,12 +4,71 @@
 
 DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务——零 wire 拦截、零自有账本、与原生 compaction 共存兜底。
 
-**Status**：设计阶段（2026-12-10）。设计文档已落盘，spike（设计 §13.2）未执行，代码未开工。
+**Status**：M5 出口达成（2026-12-11）。M1–M5 全部完成：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）。验收证据存本地 `evidence/`（不入库）。
+
+## 工具面
+
+| 工具 | 用途 |
+|---|---|
+| `context_status` | 当前上下文状态：压力、块表、可压区间、已完成事务、锁状态 |
+| `context_compress` | 模型自写摘要批量压缩：一次调用提交全部区间（`bN` 寻址），每区间一个宿主四连事务 |
+| `context_retrieve` | 按稳定历史块号 `hN` 取回原文（被压区间逐字可达） |
+| `context_search` | 全局子串搜索原文，定位 `hN` 后用 `context_retrieve` 取回 |
+
+摘要作者权归工作模型：插件不生成、不编辑摘要正文；原文永存于 session log，随时可取回。
+
+## 三预设工具表（部署前置声明）
+
+工具可见性取决于 preset 成分与 restrict（部署配置，非宿主常量）。预期形态如下；不满足时以部署文档解决冲突，本插件不改宿主预设文件、不改用户配置。
+
+| 预设 | 预期工具形态 |
+|---|---|
+| standard | 模型直调顶层工具：`context_status` / `context_compress` / `context_retrieve` / `context_search` |
+| minimal | 同 standard：直调顶层工具 |
+| ptc | 模型仅见 `run_code`；在 `run_code` 程序内以子调用形态调用同名工具（`tools.context_compress(...)` 等），同一核心管线 |
+
+附带口径：
+
+- 子 agent 会话：工具面真隐藏（注册期条件激活 + 执行期纵深防御），调度不发 nudge。
+- fork 会话：工具正常可见、正常调度（投影重放对 seed 边界与父会话一致）。
+- 与 selector 型 pruner（如 improved）同装：`context_compress` 检测到其检索工具在场时拒执行（`SELECTOR_PRUNER_PRESENT`），防双压叠加。
+
+## 配置
+
+配置表与 `src/config.ts` 逐项孪生（唯一定义源；改名/加项须同步本表）：
+
+| 项 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `true` | 插件总开关 |
+| `growthTokens` | number | `50000` | 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1） |
+| `emergencyPct` | number | `0.95` | 紧急档触发线（即时计量 / 窗口） |
+| `preserveRecentBlocks` | number | `3` | 尾区保护的非检查点块数（设计 §8.5 G5） |
+| `nudgeCooldownSteps` | number | `5` | nudge 最小间隔步数 |
+| `deferThreshold` | number | `3` | defer 连续次数达此值后开始翻倍退避 |
+| `maxDeferBackoff` | number | `8` | 有效增长阈值退避上限倍数 |
+| `promptLocale` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 静态文案语言（设计 §7） |
+
+## 与原生 compaction 的共存建议
+
+原生 `compaction-basic` 是防爆窗兜底，本插件是主路径（模型自写）。二者真实参数（设计 §11）：
+
+- 原生自动触发参数为 `thresholdRatio`（默认 `0.8`）与 `headroomTokens`（默认 `65536`），其有效触发点可能显著低于本插件 `emergencyPct`（`0.95`，纯文案档、不是强制机制）。
+- 建议（需配置者自行核算有效触发点，本插件不替用户改配置）：将 `thresholdRatio` 调高、或将 `headroomTokens` 调大，使原生兜底晚于本插件的常规 nudge 节奏。
+- 手动 `/compact` 命令保持可用；`tool-result-pruner` 保持启用（机械剪枝与语义压缩正交）；原生压出的检查点可被本插件继续蒸馏。
+
+## egress 会话结论
+
+Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/index.js` + 类型声明共 2971 文件），无 egress-on surface / egress 会话形态（词边界命中 0；唯一子串命中为无关词 `regress`）。结论：**探针不通，按预案定案降级口径——若未来宿主引入 egress-on surface 且插件对其不可见，该类会话只发 nudge、不落事务**；rc.5 无此会话类型，正常会话不受影响。证据存本地 `evidence/task10-egress-probe.log`。
+
+## 安装与运行
+
+开发期装配入口为 `src/index.ts` 的 `installStrata(ctx, config)`（可测装配面）与默认导出插件类 `ContextStrata`；契约/集成测试经此入口在真实宿主 agent 栈上验证。正式 profile 安装需要的构建产物与发布装配不在本 README 臆造，待定案后补记。
+
+验证命令：`pnpm test`（含宿主路径生成前置）、`pnpm run typecheck`。Live 验收套件默认跳过（零真实模型调用），仅 `STRATA_LIVE=1` 时运行（规格见 `tests/live/long-task.md`）。
 
 ## 文档地图
 
 - 设计文档（规格、决策、未决项）：[docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md](docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md)
+- 实施计划：[docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md](docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md)
 
-## 安装与运行
-
-待 M3 里程碑后补（届时以 DSH 插件方式安装：工具面、系统提示 section、配置项见设计 §8、§7、§12）。
+已知后续议题（设计 §16 / §8.5 注记）：heal 全局重折成本登记在案；列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验登记为后续议题。
