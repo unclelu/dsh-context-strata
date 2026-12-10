@@ -39,7 +39,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 
 | 项 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `enabled` | boolean | `true` | 插件总开关 |
+| `enabled` | boolean | `true` | nudge 调度开关（关：停发自动提示，工具手动调用仍可用） |
 | `growthTokens` | number | `50000` | 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1） |
 | `emergencyPct` | number | `0.95` | 紧急档触发线（即时计量 / 窗口） |
 | `preserveRecentBlocks` | number | `3` | 尾区保护的非检查点块数（设计 §8.5 G5） |

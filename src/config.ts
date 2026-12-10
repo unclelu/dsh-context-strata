@@ -8,7 +8,7 @@ export type PromptLocale = 'auto' | 'zh' | 'en';
 
 /** 已解析的插件配置。字段与设计 §12 配置表逐项一致。 */
 export interface PluginConfig {
-  /** 插件总开关。 */
+  /** nudge 调度开关（关：停发自动提示，工具手动调用仍可用）。 */
   enabled: boolean;
   /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1）。 */
   growthTokens: number;

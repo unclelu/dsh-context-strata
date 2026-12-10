@@ -415,6 +415,17 @@ export class HostAdapter {
   }
 
   /**
+   * PROJECTION_NOT_REGISTERED 的 detail 单源口径（终审 M-3）：heal 在途时
+   * handle 暂空（#healFlight 标记在飞）与从未注册本态文案须可区分——前者
+   * 对模型可操作（稍后重试），后者保持原指令文案。
+   */
+  #notRegisteredDetail(): string {
+    return this.#healFlight !== undefined
+      ? 'projection index rebuilding; retry shortly'
+      : 'projection unit not registered; call registerProjectionUnit() first';
+  }
+
+  /**
    * 一份快照（§4.2）：`intent='step'` 增量计量（投影节点 tokens 和 + tools 估算），
    * `'calibrate'` 改用全量 `measure().totalTokens`（快照构建内唯一校准点）。
    * 窗口恒取 tokenMeter contextPressure 面（缺配/缺失 → meter 不带窗口）。
@@ -426,7 +437,7 @@ export class HostAdapter {
         return {
           ok: false,
           code: 'PROJECTION_NOT_REGISTERED',
-          detail: 'projection unit not registered; call registerProjectionUnit() first',
+          detail: this.#notRegisteredDetail(),
           retryable: true,
         };
       }
@@ -587,7 +598,7 @@ export class HostAdapter {
         return {
           ok: false,
           code: 'PROJECTION_NOT_REGISTERED',
-          detail: 'projection unit not registered; call registerProjectionUnit() first',
+          detail: this.#notRegisteredDetail(),
           retryable: true,
         };
       }

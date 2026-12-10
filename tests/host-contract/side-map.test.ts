@@ -392,6 +392,37 @@ describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
       await s.dispose();
     }
   });
+
+  it('终审 M-3：heal 在途时 NOT_REGISTERED detail 为 rebuilding 文案；未注册本态文案不变', async () => {
+    const s = await makeHydratedSetup('t10-heal-window');
+    try {
+      // 未注册本态（新 adapter 从未 register）：原文案锁定
+      const fresh = new HostAdapter(s.ctx);
+      const unreg = fresh.getSnapshot(s.session) as { ok: false; code: string; detail: string };
+      expect(unreg.ok).toBe(false);
+      expect(unreg.code).toBe('PROJECTION_NOT_REGISTERED');
+      expect(unreg.detail).toBe('projection unit not registered; call registerProjectionUnit() first');
+
+      // heal 窗口确定性触发：getOriginTexts 同步段即进 #heal（handle 同步置空、
+      // 单飞标记同步在飞），不等 await 立即读快照/落盘面——无时序竞态。
+      const flight = s.adapter.getOriginTexts(s.session);
+      const duringSnap = s.adapter.getSnapshot(s.session) as { ok: false; code: string; detail: string };
+      expect(duringSnap.ok).toBe(false);
+      expect(duringSnap.code).toBe('PROJECTION_NOT_REGISTERED');
+      expect(duringSnap.detail).toBe('projection index rebuilding; retry shortly');
+      const duringAppend = s.adapter.appendBatch(s.session, []) as { ok: false; code: string; detail: string };
+      expect(duringAppend.ok).toBe(false);
+      expect(duringAppend.code).toBe('PROJECTION_NOT_REGISTERED');
+      expect(duringAppend.detail).toBe('projection index rebuilding; retry shortly');
+
+      await flight;
+      // 成功面无 ok 字段（既有 asSnap 口径）：heal 完成后快照恢复可读
+      expect(asSnap(s.adapter.getSnapshot(s.session)).historyBlocks.length).toBeGreaterThan(0);
+      probeLog('[T10-fix] heal-window NOT_REGISTERED detail distinguished; unregistered wording unchanged');
+    } finally {
+      await s.dispose();
+    }
+  });
 });
 
 describe('output schema vs host dispatch validation (Critical-1)', () => {
