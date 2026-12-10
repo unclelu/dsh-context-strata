@@ -41,15 +41,17 @@ describe('node0 exemption (§5.1)', () => {
     expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2]);
   });
 
-  it('excludes a system node wherever it appears (defensive)', () => {
+  it('only the first system node is exempt; later system nodes enter as unknown (I2)', () => {
     const state = reduceEvents([
       makeUser(1, 'u1'),
       makeSystem(2, 'late sys'),
       makeAssistant(3, 'a1'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 3]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 3]);
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect(state.surfaceNodes[1]).toMatchObject({ seq: 2, kind: 'unknown' });
+    expect(state.historyNodes[1]).toMatchObject({ seq: 2, kind: 'unknown' });
   });
 });
 
@@ -214,6 +216,41 @@ describe('LockState competing nodes (S4 fold semantics, end-seed floor)', () => 
     expect(reHeld.lock).toEqual({ active: { compactionId: 'c2', seq: 3 } });
   });
 
+  it('two unclosed starts: tail is active, earlier is orphanStart (I4-1)', () => {
+    const state = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeCompactionStart(2, 'c2', 0),
+    ]);
+    expect(state.lock).toEqual({
+      active: { compactionId: 'c2', seq: 2 },
+      orphanStart: { compactionId: 'c1', seq: 1 },
+    });
+  });
+
+  it('start c1 → start c2 → end c2 keeps c1 as orphan (deliberate fail-closed delta vs native latest-only, I4-2)', () => {
+    // Native foldLock (latest start only) would report free here; strata
+    // intentionally retains the superseded unmatched start as orphanStart.
+    const state = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeCompactionStart(2, 'c2', 0),
+      makeCompactionEnd(3, 'c2', 0),
+    ]);
+    expect(state.lock).toEqual({ orphanStart: { compactionId: 'c1', seq: 1 } });
+  });
+
+  it('turn-closed c1 plus tail c2 coexist as orphan+active (I4-3)', () => {
+    const state = reduceEvents([
+      makeTurnStart(1, 0),
+      makeCompactionStart(2, 'c1', 0),
+      makeTurnEnd(3, 0),
+      makeCompactionStart(4, 'c2', null),
+    ]);
+    expect(state.lock).toEqual({
+      active: { compactionId: 'c2', seq: 4 },
+      orphanStart: { compactionId: 'c1', seq: 2 },
+    });
+  });
+
   it('an end with a different id does not free the pending start', () => {
     const state = reduceEvents([
       makeCompactionStart(1, 'c1', 0),
@@ -281,6 +318,17 @@ describe('checkpoint sources & token estimate', () => {
     expect(deserializeProjectionState(serializeProjectionState(state))).toEqual(state);
     expect(() => deserializeProjectionState('{"generation":0}')).toThrow(/missing field/);
     expect(() => deserializeProjectionState('[1,2]')).toThrow(/plain object/);
+    const wrongType = {
+      ...state,
+      generation: 'zero',
+    };
+    expect(() => deserializeProjectionState(JSON.stringify(wrongType))).toThrow(
+      /generation.*wrong type/,
+    );
+    const wrongArray = { ...state, surfaceNodes: {} };
+    expect(() => deserializeProjectionState(JSON.stringify(wrongArray))).toThrow(
+      /surfaceNodes.*wrong type/,
+    );
   });
 
   it('estimateNodeTokens is a deterministic ceil(len/4) heuristic, 0 for empty', () => {

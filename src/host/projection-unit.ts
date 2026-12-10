@@ -31,9 +31,10 @@ export function serializeProjectionState(state: ProjectionState): string {
 }
 
 /**
- * plain JSON 字符串 → 结构状态。只做 JSON.parse 与最小形状校验
- * （Task 4 口径：字段缺失/类型不符直接抛错，不静默补默认——坏状态应
- * 在冷重放时显形而非被掩盖成空状态）。
+ * plain JSON 字符串 → 结构状态。JSON.parse 后逐字段做 typeof/Array.isArray
+ * 校验（Task 4 修复轮 M2：不止存在性——字段类型不符直接抛错，不静默补
+ * 默认；坏状态应在冷重放时显形而非被掩盖成空状态）。仅字段级校验，
+ * 不深验数组元素形状（元素由 reduceEvents 产出，信任本地序列化来源）。
  */
 export function deserializeProjectionState(json: string): ProjectionState {
   const parsed: unknown = JSON.parse(json);
@@ -41,17 +42,23 @@ export function deserializeProjectionState(json: string): ProjectionState {
     throw new Error('projection state: expected a plain object');
   }
   const rec = parsed as Record<string, unknown>;
-  for (const field of [
-    'generation',
-    'openTurn',
-    'lock',
-    'surfaceNodes',
-    'historyNodes',
-    'shadowedSeqs',
-    'checkpointSources',
-  ] as const) {
+  const isPlainRecord = (v: unknown): boolean =>
+    v !== null && typeof v === 'object' && !Array.isArray(v);
+  const checks: Record<string, (v: unknown) => boolean> = {
+    generation: (v) => typeof v === 'number',
+    openTurn: (v) => v === null || typeof v === 'number',
+    lock: isPlainRecord,
+    surfaceNodes: (v) => Array.isArray(v),
+    historyNodes: (v) => Array.isArray(v),
+    shadowedSeqs: (v) => Array.isArray(v),
+    checkpointSources: isPlainRecord,
+  };
+  for (const [field, ok] of Object.entries(checks)) {
     if (!(field in rec)) {
       throw new Error(`projection state: missing field ${field}`);
+    }
+    if (!ok(rec[field])) {
+      throw new Error(`projection state: field ${field} has wrong type`);
     }
   }
   return parsed as ProjectionState;

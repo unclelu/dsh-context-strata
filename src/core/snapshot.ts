@@ -37,10 +37,12 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
     case 'unknown':
       return kind;
     case 'tool-result':
-      // 仅在无配对 assistant 块可归入时走到这里：按 assistant 侧内容自成一块
-      return 'assistant';
+      // 无配对 assistant 的 tool-result（segmentNodes 的 else 分支处理）：
+      // 不冒充 assistant 块——抹掉无主信号会让 G7/G9 在快照层不可检出（I1）
+      return 'unknown';
     case 'system':
-      // system 已在投影层排除（node0 豁免），不应出现
+      // 不可达：node0 已在投影层豁免，其后 system 已在投影层改标 unknown；
+      // 此分支仅防御手工构造的 ProjectionState
       return 'unknown';
   }
 }
@@ -49,7 +51,8 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
  * §5.1 分段规则（确定性、写死，两视图同一实现）：
  * - checkpoint / user / developer / unknown 节点永远自成一块；
  * - assistant 节点起始一块，其后配对的 tool-result 归入该块；
- * - 无配对 assistant 前置的 tool-result 自成 assistant 块（后续 tool-result 照常归入）；
+ * - 无配对 assistant 前置的 tool-result 自成 `unknown` 块（后续 tool-result
+ *   因 last 非 assistant 也各自成块；无主信号保留供 G9/R7 在快照层检出，I1）；
  * - 无法归类的节点由投影层标 kind=unknown 并自成一块（G9 fail-closed 判别点）。
  */
 function segmentNodes(nodes: readonly ProjectionNode[]): SegmentedBlock[] {
@@ -60,7 +63,7 @@ function segmentNodes(nodes: readonly ProjectionNode[]): SegmentedBlock[] {
       if (last !== undefined && last.kind === 'assistant') {
         last.nodes.push(node);
       } else {
-        blocks.push({ kind: 'assistant', nodes: [node] });
+        blocks.push({ kind: 'unknown', nodes: [node] });
       }
       continue;
     }

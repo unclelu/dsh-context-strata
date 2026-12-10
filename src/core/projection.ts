@@ -12,17 +12,19 @@
  * 检查点分流，reducer 不做 type/nodeKind 双路猜测。适配层义务：有分段需求的
  * surface 节点事件必须填 `nodeKind`；无 `nodeKind` 的事件是非节点事件
  * （turn/compaction/request 等），只参与锁与 open-turn fold。
+ * Task 6 义务（M5）：未知宿主节点 type → `nodeKind: 'unknown'` 的译文口径
+ * 须以契约测试覆盖（核心层只认译文结果，不猜 type）。
  *
  * 原文文本只进易失 side-map 索引（`buildSideMap`，供 Task 9 retrieve/search），
  * `ProjectionState` 只存 seq/kind/估算 tokens（§10：无全文、plain JSON 可往返）。
  */
 import type { CoreEvent, CoreNodeKind, LockState } from './types.js';
 
-/** 投影内的单个节点（system 头节点除外，见 §5.1 node0 豁免）。 */
+/** 投影内的单个节点（首个 system 头节点除外，见 §5.1 node0 豁免；其后 system 改标 unknown）。 */
 export interface ProjectionNode {
   seq: number;
   kind: CoreNodeKind;
-  /** 核心层启发式估算（`estimateNodeTokens`）；真实定价在快照构建时由 meter 校准。 */
+  /** 核心层启发式估算（`estimateNodeTokens`，块级为占位口径，见该函数注释）。 */
   tokens: number;
 }
 
@@ -34,9 +36,9 @@ export interface ProjectionState {
   openTurn: number | null;
   /** 事务锁 fold 结果（§8.5 G4；口径见 `foldLock`）。 */
   lock: LockState;
-  /** 当前 surface 节点（surface 序，system 除外）。 */
+  /** 当前 surface 节点（surface 序，首个 system 除外，其后 system 以 unknown 计）。 */
   surfaceNodes: ProjectionNode[];
-  /** append-origin 节点（append 序，只增不改，system 除外）。 */
+  /** append-origin 节点（append 序，只增不改，首个 system 除外）。 */
   historyNodes: ProjectionNode[];
   /** 已被 shadow 的 surface 节点 seq（首次出现序，去重）。 */
   shadowedSeqs: number[];
@@ -47,7 +49,8 @@ export interface ProjectionState {
 /**
  * 核心层节点计量启发式：`ceil(text.length / 4)`，空文本 0。
  * 纯核心无宿主 `estimateMessage`，此为确定性占位口径；块 tokens 仅作调度
- * 参考（§5.3 增量计数由投影维护），adapter 全量校准走 Snapshot.meter。
+ * 参考（§5.3 增量计数由投影维护）。校准只到总量：Snapshot.meter 由 adapter
+ * 填增量/全量总量值，但块级 tokens 始终是本占位口径，不与宿主逐块定价对齐（M4）。
  */
 export function estimateNodeTokens(text: string): number {
   if (text.length === 0) return 0;
@@ -93,6 +96,13 @@ interface PendingStart {
  * 纯 log fold 无法区分「尾巴上的未闭合 start 是在途还是伪造」（S4b/S4c log
  * 形态相同），故尾巴 start 归 active；它随 turn 关闭后自然转 orphan。
  * 无 compactionId 的 start 不入账（适配层必须填 id；无则视为非事务事件）。
+ * 与原生 latest-only 折叠的差异（有意 fail-closed 扩展，I4）：原生只看最新
+ * start 是否未闭合，`start c1 → start c2 → end c2` 在原生口径下 fold 为
+ * free（c1 被忽略）；本实现保留 c1 为 orphanStart——更早的未闭合 start
+ * 在真实 log 中意味着事务被放弃或双写交错，静默放行会掩盖 REFUSE 窗口。
+ * 消费优先级（供 Task 5 G4 直接消费）：`active` 优先回 LOCKED（busy）拒绝；
+ * `orphanStart` 附 status 显示并以 ORPHAN_START 回执；两者同存时以 active
+ * 为拒绝主码、orphan 为附带信息。
  */
 export function foldLock(events: readonly CoreEvent[]): LockState {
   let pending: PendingStart[] = [];
@@ -145,6 +155,9 @@ export function foldLock(events: readonly CoreEvent[]): LockState {
  * 落点，S7）；下标找不到时退化为按 `shadowedSeqs ∪ sourceEventSeqs` 集合
  * 移除仍在 surface 上的节点、尾部插入。移除的 seq 与事件 `shadowedSeqs`
  * 并入 `shadowedSeqs`（history 块 shadowed 标记依据）。
+ * 回退口径登记（M1）：锚点缺失在合法 log 中不应出现（span 由快照块界构造，
+ * 锚点必在 surface 上）；Task 6 接线前须裁决保留回退（防御）还是改为显式
+ * 报错——在此登记为待裁决点，不预设结论。
  */
 export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
   const surfaceNodes: ProjectionNode[] = [];
@@ -153,6 +166,9 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
   const shadowedSet = new Set<number>();
   const checkpointSources: Record<string, number[]> = {};
   let generation = 0;
+  // 只豁免首个 nodeKind 事件且其为 system 时（node0）；其后任何 system
+  // 改标 unknown 入双视图（I2）：首个节点事件不是 system 时不存在豁免名额
+  let seenNodeEvent = false;
 
   const markShadowed = (seqs: readonly number[]): void => {
     for (const s of seqs) {
@@ -168,9 +184,13 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
       markShadowed(e.shadowedSeqs);
     }
     const kind = e.nodeKind;
-    if (kind === undefined || kind === 'system') continue;
+    if (kind === undefined) continue;
+    const isFirstNodeEvent = !seenNodeEvent;
+    seenNodeEvent = true;
+    if (kind === 'system' && isFirstNodeEvent) continue;
+    const nodeKind: CoreNodeKind = kind === 'system' ? 'unknown' : kind;
 
-    const node: ProjectionNode = { seq: e.seq, kind, tokens: estimateNodeTokens(e.text) };
+    const node: ProjectionNode = { seq: e.seq, kind: nodeKind, tokens: estimateNodeTokens(e.text) };
     historyNodes.push(node);
     if (kind === 'checkpoint') {
       checkpointSources[String(e.seq)] = e.sourceEventSeqs ? [...e.sourceEventSeqs] : [];
@@ -184,6 +204,7 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
         const removed = surfaceNodes.splice(startIdx, endIdx - startIdx + 1, node);
         markShadowed(removed.map((n) => n.seq));
       } else {
+        // M1 回退路径（待 Task 6 裁决去留，见 reduceEvents 注释）
         const gone = new Set<number>([
           ...(e.shadowedSeqs ?? []),
           ...(e.sourceEventSeqs ?? []),

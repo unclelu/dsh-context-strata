@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
-import type { SurfaceBlock } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCheckpoint,
@@ -21,13 +20,6 @@ const t = (label: string): string => label.padEnd(8, '.');
 
 function snapshotOf(events: Parameters<typeof reduceEvents>[0], route?: { provider: string; model: string }) {
   return buildSnapshot(reduceEvents(events), { totalTokens: 123, contextWindow: 200000 }, route);
-}
-
-/** Concat seqs of surface blocks in [fromId, toId] inclusive (single-digit ids in these tests). */
-function spanSeqs(blocks: SurfaceBlock[], from: number, to: number): number[] {
-  const out: number[] = [];
-  for (let i = from; i <= to; i++) out.push(...blocks[i].seqs);
-  return out;
 }
 
 describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unknown', () => {
@@ -54,8 +46,8 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
       { id: 'b4', kind: 'user', seqs: [7], tokens: 2, tier: 0 },
       { id: 'b5', kind: 'checkpoint', seqs: [8], tokens: 0, tier: 1 },
       { id: 'b6', kind: 'unknown', seqs: [9], tokens: 2, tier: 0 },
-      // unpaired tool-result: own assistant block (documented fallback)
-      { id: 'b7', kind: 'assistant', seqs: [10], tokens: 2, tier: 0 },
+      // unpaired tool-result: own unknown block (no-master signal preserved for G9, I1)
+      { id: 'b7', kind: 'unknown', seqs: [10], tokens: 2, tier: 0 },
     ]);
     // node0 is exempt: first block is the user at seq 1, not the system head
     expect(snap.surfaceBlocks[0].seqs).toEqual([1]);
@@ -68,7 +60,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
       ['h4', 'user', [7], false],
       ['h5', 'checkpoint', [8], false],
       ['h6', 'unknown', [9], false],
-      ['h7', 'assistant', [10], false],
+      ['h7', 'unknown', [10], false],
     ]);
   });
 
@@ -93,12 +85,29 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
   });
 
   it('freezes snapshot blocks so consumers cannot mutate the shared read face', () => {
-    const snap = snapshotOf([makeUser(1, t('u1'))]);
+    // bridge entries/values cannot be frozen inside a Map; the ReadonlyMap
+    // type is the constraint there (asserted in types.test) — every other
+    // reachable container must be frozen (M3)
+    const snap = buildSnapshot(
+      reduceEvents([
+        makeUser(1, t('u1')),
+        makeCompactionStart(2, 'cX', 0),
+      ]),
+      { totalTokens: 2 },
+      { provider: 'p1', model: 'm1' },
+    );
     expect(Object.isFrozen(snap)).toBe(true);
     expect(Object.isFrozen(snap.surfaceBlocks)).toBe(true);
     expect(Object.isFrozen(snap.surfaceBlocks[0])).toBe(true);
     expect(Object.isFrozen(snap.surfaceBlocks[0].seqs)).toBe(true);
+    expect(Object.isFrozen(snap.historyBlocks)).toBe(true);
+    expect(Object.isFrozen(snap.historyBlocks[0])).toBe(true);
+    expect(Object.isFrozen(snap.historyBlocks[0].seqs)).toBe(true);
+    expect(Object.isFrozen(snap.meter)).toBe(true);
     expect(Object.isFrozen(snap.lock)).toBe(true);
+    expect(Object.isFrozen(snap.lock.active)).toBe(true);
+    expect(Object.isFrozen(snap.route)).toBe(true);
+    expect(Object.isFrozen(snap.bridge.get('b0'))).toBe(true);
   });
 
   it('marks unclassifiable nodes kind=unknown so G9 can fail closed', () => {
@@ -166,43 +175,53 @@ describe('bridge: dual-view mapping (§5.1)', () => {
 });
 
 describe('sourceEventSeqs full coverage (§5.2)', () => {
-  it('equals the span node seq set for the shadowed-only spelling', () => {
-    const events = [
+  it('shadowed-only spelling: filtered sourceEventSeqs and shadowed history seqs both equal the pre-replace span set exactly', () => {
+    const pre = [
       makeUser(1, t('u1')),
       makeAssistant(2, t('a1')),
       makeUser(3, t('u2')),
       makeAssistant(4, t('a2')),
-      makeReplaceCheckpoint(5, 'c1', [2, 3], t('sum1')),
     ];
-    const snap = snapshotOf(events);
-    const ck = events[4];
+    // span = surface blocks b1..b2 of the pre-replace snapshot (seqs 2,3)
+    const preSnap = snapshotOf(pre);
+    const expected = new Set(preSnap.surfaceBlocks.slice(1, 3).flatMap((b) => b.seqs));
+    expect(expected).toEqual(new Set([2, 3]));
 
-    const spanIdx = snap.surfaceBlocks.findIndex((b) => b.seqs.includes(5));
-    // the pre-replace span [2,3] is exactly what the checkpoint removed:
-    expect(new Set(ck.shadowedSeqs)).toEqual(new Set([2, 3]));
-    expect(new Set(ck.sourceEventSeqs)).toEqual(new Set([2, 3]));
-    expect(snap.historyBlocks.filter((h) => h.shadowed).flatMap((h) => h.seqs)).toEqual(
-      expect.arrayContaining([2, 3]),
+    const ck = makeReplaceCheckpoint(5, 'c1', [2, 3], t('sum1'));
+    const postSnap = snapshotOf([...pre, ck]);
+    const nodeSeqs = new Set(postSnap.historyBlocks.flatMap((h) => h.seqs));
+
+    const filteredSources = new Set((ck.sourceEventSeqs ?? []).filter((s) => nodeSeqs.has(s)));
+    expect(filteredSources).toEqual(expected);
+    const shadowedSeqs = new Set(
+      postSnap.historyBlocks.filter((h) => h.shadowed).flatMap((h) => h.seqs),
     );
-    expect(spanIdx).toBe(1);
+    expect(shadowedSeqs).toEqual(expected);
   });
 
-  it('span coverage read off surface blocks equals sourceEventSeqs (native spelling filtered)', () => {
-    // Native spelling [txnStart, txnSummary, ...shadowed]: the txn seqs are
-    // not surface nodes; filtering to history node seqs yields the span set.
-    const events = [
+  it('native spelling [txn seqs, ...shadowed]: filtered sourceEventSeqs and shadowed history seqs both equal the pre-replace span set exactly', () => {
+    const pre = [
       makeUser(1, t('u1')),
       makeAssistant(2, t('a1')),
       makeUser(3, t('u2')),
-      makeReplaceCheckpoint(4, 'c1', [1, 2], t('sum1'), [90, 91, 1, 2]),
-      makeAssistant(5, t('a2')),
     ];
-    const snap = snapshotOf(events);
-    const nodeSeqs = new Set(snap.historyBlocks.flatMap((h) => h.seqs));
+    const preSnap = snapshotOf(pre);
+    // span = surface blocks b0..b1 of the pre-replace snapshot (seqs 1,2)
+    const expected = new Set(preSnap.surfaceBlocks.slice(0, 2).flatMap((b) => b.seqs));
+    expect(expected).toEqual(new Set([1, 2]));
 
-    const filtered = (events[3].sourceEventSeqs ?? []).filter((s) => nodeSeqs.has(s) && s !== 4);
-    expect(new Set(filtered)).toEqual(new Set([1, 2]));
-    void spanSeqs;
+    const ck = makeReplaceCheckpoint(4, 'c1', [1, 2], t('sum1'), [90, 91, 1, 2]);
+    const postSnap = snapshotOf([...pre, ck, makeAssistant(5, t('a2'))]);
+    const nodeSeqs = new Set(postSnap.historyBlocks.flatMap((h) => h.seqs));
+
+    // txn seqs 90/91 are not node seqs and drop out of the filter; the
+    // checkpoint's own seq (4) is not in sourceEventSeqs and stays out
+    const filteredSources = new Set((ck.sourceEventSeqs ?? []).filter((s) => nodeSeqs.has(s)));
+    expect(filteredSources).toEqual(expected);
+    const shadowedSeqs = new Set(
+      postSnap.historyBlocks.filter((h) => h.shadowed).flatMap((h) => h.seqs),
+    );
+    expect(shadowedSeqs).toEqual(expected);
   });
 });
 
