@@ -5,4 +5,5 @@ node_modules/
 dist/
 AGENTS.md
 LESSONS.md
+HANDOVER.md
 tsconfig.host.json
