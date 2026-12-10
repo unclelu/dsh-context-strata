@@ -154,3 +154,16 @@ export interface GateResult {
   detail: string;
   retryable: boolean;
 }
+
+/**
+ * `context_compress` 的单个区间入参（设计 §8.1；Task 7 定义、Task 8 消费）。
+ * `fromBlock`/`toBlock` 为 surface 块号（`bN`，当次快照内有效，G8 裁决新鲜度）；
+ * `topic` 若给出，由 txbuilder 以标题行拼在摘要文本头部（§8.1），门不消费；
+ * `summary` 为模型自写纯文本（G6 裁决成色）。
+ */
+export interface CompressRangeInput {
+  fromBlock: SurfaceBlockId;
+  toBlock: SurfaceBlockId;
+  topic?: string;
+  summary: string;
+}

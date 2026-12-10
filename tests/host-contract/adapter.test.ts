@@ -230,6 +230,23 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
+  it('Minor-B(Task7): session.append 抛 ProjectionAnchorError 直调 appendBatch 归 PROJECTION_ANCHOR_MISSING', async () => {
+    const { host, adapter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      const { session } = await createProbeSession('t7-append-anchor');
+      appendSystem(session);
+      // stub 写口：锁门放行（真实 handle、无锁）后 session.append 抛投影锚点错误，
+      // 锁定 Minor-3 对称归类（adapter 第二段 catch）不回退为 APPEND_FAILED/裸抛。
+      (session as any).append = () => { throw new ProjectionAnchorError(9, 99, 98); };
+      const res = adapter.appendBatch(session, [
+        ['user/message', host.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'must not land' }] }), { surfaceOp: 'append' }],
+      ] as never);
+      expect(res).toMatchObject({ ok: false, code: 'PROJECTION_ANCHOR_MISSING', retryable: false });
+    } finally {
+      await dispose();
+    }
+  });
+
   it('M5: 翻译契约——未知节点 type → unknown，已知分流（developer/checkpoint/tool-result）正确', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
