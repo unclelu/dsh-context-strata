@@ -364,7 +364,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
           });
         }
 
-        // 落盘后重取快照定位新块号：失败/找不到只降级 null，不推翻已落盘成功
+        // 落盘后重取快照定位新块号：取快照失败/找不到/畸形快照定位抛错都只
+        // 降级该区间新块号为 null，不推翻已落盘成功（不穿透到外层 M-7 兜底）
         let post: Snapshot | undefined;
         try {
           const postResult = adapter.getSnapshot(session, exec?.agent, 'step');
@@ -372,15 +373,21 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         } catch {
           post = undefined;
         }
+        const safeNewBlockId = (checkpointSeq: number | undefined): SurfaceBlockId | null => {
+          if (post === undefined || checkpointSeq === undefined) return null;
+          try {
+            return findNewBlockId(post, checkpointSeq);
+          } catch {
+            return null;
+          }
+        };
         const results: CompressRangeReceipt[] = payloads
           .map((p, i) => {
             const checkpointSeq = appendResult.seqs[i * 4 + 2];
             return {
               rangeIndex: p.rangeIndex,
               compactionId: p.compactionId,
-              newBlockId: post !== undefined && checkpointSeq !== undefined
-                ? findNewBlockId(post, checkpointSeq)
-                : null,
+              newBlockId: safeNewBlockId(checkpointSeq),
               grossTokens: p.grossTokens,
               netTokens: p.netTokens,
               summaryTokens: p.summaryTokens,

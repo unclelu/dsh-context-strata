@@ -293,6 +293,26 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     expect(value.results?.[0].newBlockId).toBeNull();
     expect(value.results?.[0].compactionId).toBe('strata:c1');
   });
+
+  it('落盘后快照畸形（含 null 块）：新块号定位降级 null，已落盘成功不推翻、不回滚', async () => {
+    const adapter = new FakeAdapter();
+    const malformedPost = {
+      ...postSnap(),
+      surfaceBlocks: [
+        null,
+        { id: 'b1', kind: 'checkpoint', seqs: [203], tokens: 50, tier: 0 },
+      ],
+    } as unknown as Snapshot;
+    adapter.snapshots = [cleanSnap(), malformedPost];
+    const { tool } = makeTool(adapter);
+    const value = await run(tool, { ranges: [{ fromBlock: 'b0', toBlock: 'b1', summary: 's'.repeat(200) }] });
+    // findNewBlockId 在 null 块上抛错也只降级该区间新块号；整批仍成功、落盘不回滚
+    expect(value.ok).toBe(true);
+    expect(value.code).toBeUndefined();
+    expect(adapter.appendCalls).toHaveLength(1);
+    expect(value.results?.[0].newBlockId).toBeNull();
+    expect(value.results?.[0].compactionId).toBe('strata:c1');
+  });
 });
 
 describe('整批拒绝（零落盘 + warnings 不丢）', () => {
@@ -451,6 +471,7 @@ describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
     const value = await run(tool, { ranges: TWO_RANGES });
     expect(value.ok).toBe(false);
     expect(value.visible).toBe(false);
+    expect(value.code).toBe('SUBAGENT_SESSION');
     expect(adapter.getSnapshotCalls).toBe(0);
     expect(adapter.appendCalls).toHaveLength(0);
   });

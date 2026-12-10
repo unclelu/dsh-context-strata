@@ -204,6 +204,22 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
     expect(payloads[0].rangeIndex).toBe(0);
     expect(calls()).toBe(1);
   });
+
+  it('入参本身逆 surface 序：仍按 fromIndex 降序落盘（非简单逆转入参数组）', () => {
+    const snap = makeSnap();
+    const { mint } = mintFactory();
+    // 入参已是后区间在前；简单逆转入参会得到升序——落盘序必须由 fromIndex 决定
+    const payloads = buildTransactions(
+      snap,
+      [range('b3', 'b5', 'B'.repeat(64)), range('b0', 'b2', 'A'.repeat(80))],
+      { mintCompactionId: mint },
+    );
+    expect(payloads.map((p) => p.rangeIndex)).toEqual([0, 1]);
+    expect(payloads.map((p) => p.fromBlock)).toEqual(['b3', 'b0']);
+    // fromIndex 大者先铸号（倒序落盘序），与入参下标无关
+    expect(payloads[0].compactionId).toBe('strata:tx-1');
+    expect(payloads[1].compactionId).toBe('strata:tx-2');
+  });
 });
 
 describe('buildTransactions 前置条件（route / 区间可解析）', () => {
@@ -236,9 +252,9 @@ describe('buildTransactions 前置条件（route / 区间可解析）', () => {
     expect(calls()).toBe(0);
   });
 
-  it('区间不可解析（块号不存在/inverted/空 span）：TxBuildError INVALID_RANGE（retryable=true）', () => {
+  it('区间不可解析（块号不存在/inverted/空 span）：TxBuildError INVALID_RANGE（retryable=true），工厂零调用', () => {
     const snap = makeSnap();
-    const { mint } = mintFactory();
+    const { mint, calls } = mintFactory();
     const grab = (fn: () => unknown): TxBuildError => {
       try {
         fn();
@@ -253,5 +269,46 @@ describe('buildTransactions 前置条件（route / 区间可解析）', () => {
     expect(e1.retryable).toBe(true);
     const e2 = grab(() => buildTransactions(snap, [range('b2', 'b0', 'S'.repeat(60))], { mintCompactionId: mint }));
     expect(e2.code).toBe('INVALID_RANGE');
+    // INVALID_RANGE 在任何铸号之前检出（前置条件全检后才进入倒序铸号循环）
+    expect(calls()).toBe(0);
+  });
+
+  it('工厂返回空/非 string id：抛 INVALID_COMPACTION_ID（retryable=false）；第二区间空 id 整批原子抛错', () => {
+    const snap = makeSnap();
+    const grab = (fn: () => unknown): TxBuildError => {
+      try {
+        fn();
+      } catch (e) {
+        return e as TxBuildError;
+      }
+      throw new Error('expected throw');
+    };
+
+    // 倒序铸号：首铸（后区间 b3..b5）合法、次铸返回空 → 整批抛错，不返回部分载荷
+    let n = 0;
+    const mintSecondEmpty = (): string => {
+      n += 1;
+      return n === 2 ? '' : `strata:tx-${n}`;
+    };
+    const err = grab(() => buildTransactions(
+      snap,
+      [range('b0', 'b2', 'A'.repeat(80)), range('b3', 'b5', 'B'.repeat(64))],
+      { mintCompactionId: mintSecondEmpty },
+    ));
+    expect(err).toBeInstanceOf(TxBuildError);
+    expect(err.code).toBe('INVALID_COMPACTION_ID');
+    expect(err.retryable).toBe(false);
+    // 第一区间 id 已铸出（n=2）但整批在落盘前原子放弃：编排层据抛错不会调用 appendBatch
+    expect(n).toBe(2);
+
+    // 非 string 返回同样按 INVALID_COMPACTION_ID 拒
+    const mintNumber = ((): string => 42 as unknown as string) as unknown as () => string;
+    const err2 = grab(() => buildTransactions(
+      snap,
+      [range('b0', 'b1', 'S'.repeat(60))],
+      { mintCompactionId: mintNumber },
+    ));
+    expect(err2.code).toBe('INVALID_COMPACTION_ID');
+    expect(err2.retryable).toBe(false);
   });
 });
