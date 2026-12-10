@@ -27,6 +27,12 @@
  * 在 `runtime.ts` 实现：getOrCreate 首次观测时冻结，后续调用方传回
  * `configSnapshot`）。runtime 自身的 `configSnapshot` 字段仅被原样携带，
  * 供 status 等消费方读取；decide 不读它做决策，两者不一致时以参数为准。
+ *
+ * 前置条件（契约，M-4）：合法 Snapshot（块表/meter 形状合规）、由
+ * `createSessionRuntime` 或先前 `decide` 产出的 runtime、整数计数增量、
+ * 有限单调 `step` 均由调用方保证。结构性坏输入（缺字段/错误类型）触发的
+ * 抛错属契约外，本模块不防御——数值边界的净化只覆盖计量/窗口/计数三处
+ * 已登记面（非有限即降级或按 0）。
  */
 import type { PluginConfig } from '../config.js';
 import type { Snapshot } from './types.js';
@@ -137,7 +143,8 @@ function positiveCount(value: number | undefined): number {
  * 状态转移顺序（定案）：
  * 1. `enabled=false` → 整轮不发，runtime 原样返回（同引用，不推进任何状态）。
  * 2. 先消费增量推进 defer 状态机：compress 完成（>0）优先——streak 清零、
- *    pending 清除、基线重置为本次快照计量（计量缺失时基线不动）；
+ *    pending 清除、基线重置为本次快照计量（计量缺失时置 NaN 待校准哨兵，
+ *    下一轮有效计量经步骤 3 校准路径重锚，信号不丢，I-1 修复轮）；
  *    否则 pending 存在且模型步完成（>0）——streak +1、pending 清除
  *    （一次 pending 至多记一次 defer，与步数无关）。两者皆无时 pending 原样保留。
  * 3. 计量缺失（totalTokens 非有限）→ 整轮不发（§6.1），基线与 lastNudgeStep
@@ -183,7 +190,20 @@ export function decide(
   if (compresses > 0) {
     streak = 0;
     pending = undefined;
-    if (meterValid) baseline = total;
+    if (meterValid) {
+      baseline = total;
+    } else {
+      // I-1：计量缺失轮里 compress 的基线重锚效果不能随当次计量一起丢弃——
+      // 置 NaN 待校准哨兵（与 createSessionRuntime 未初始化基线同形），下一轮
+      // 有效计量走既有校准路径只校准不发送。与定案 (c) 自洽：defer 侧清零照常
+      // 推进（信号不丢），基线侧重锚延至首个有效计量（信号也不丢）。
+      baseline = Number.NaN;
+    }
+    // I-2 登记（controller 裁决，Task 6 落地）：基线侧「成功压缩」口径含原生
+    // 压缩——原生事务成功后也应重锚基线（否则压后基线停在高位、增长量被低估）。
+    // Task 6 将拆 `nativeCompressCompleted` 信号位：驱动与此处相同的基线重锚、
+    // 但不清 streak/pending（原生压缩不证明模型响应了 nudge）。本轮只登记，
+    // `compressCompleted` 仍只数本插件事务，不预支信号位。
   } else if (pending !== undefined && modelSteps > 0) {
     streak += 1;
     pending = undefined;
@@ -219,6 +239,13 @@ export function decide(
 
   const window = usableWindow(snapshot.meter.contextWindow);
   if (window !== undefined && total / window >= config.emergencyPct) {
+    // I-3 登记（连带效应，接受与否属 Task 6 接线前确认义务）：持续高压且模型
+    // 不响应 compress 时，pending 每步被 emit 的新值覆盖、次步模型步完成即可
+    // 再记一次 streak+1——退避在僵持期持续累积至 maxDeferBackoff 封顶；原生
+    // 自动压缩只拉低 total、不清 streak（见 I-2 的信号位拆分），故高压解除后
+    // 退避仍滞留，直至一次本插件 compress 才清零。当前定案接受此连带效应
+    // （硬兜底是原生压缩本身，僵持期多发的是无害文本），若评审裁决不接受，
+    // 改法须落设计 §6 再改此分支。
     return emit('emergency');
   }
 

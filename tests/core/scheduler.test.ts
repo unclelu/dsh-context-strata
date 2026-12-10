@@ -275,6 +275,27 @@ describe('emergency tier (§6.2)', () => {
     const rt = runtimeWith({ baselineTokens: 1000, lastNudgeStep: -1000 });
     expect(decide(snap(5000, 0), rt, BASE, 20).decision).toBe('regular');
   });
+
+  it('emergency outranks regular when both conditions hold (M-3)', () => {
+    const rt = runtimeWith({ baselineTokens: 100, lastNudgeStep: -1000 });
+    // growth 860 >= 100 and 960/1000 = 0.96 >= 0.95: both tiers armed
+    expect(decide(snap(960, 1000), rt, BASE, 20).decision).toBe('emergency');
+  });
+
+  it('treats negative and NaN windows as missing (sanitized, M-3)', () => {
+    const rt = runtimeWith({ baselineTokens: 1000, lastNudgeStep: -1000 });
+    expect(decide(snap(5000, -5), rt, BASE, 20).decision).toBe('regular');
+    expect(decide(snap(5000, Number.NaN), rt, BASE, 20).decision).toBe('regular');
+    expect(effectiveGrowthThreshold(BASE, -5, 0)).toBe(100);
+    expect(effectiveGrowthThreshold(BASE, Number.NaN, 0)).toBe(100);
+  });
+
+  it('records pending.turn as null between turns (openTurn null, M-3)', () => {
+    const rt = runtimeWith({ baselineTokens: 1000, lastNudgeStep: -1000 });
+    const r = decide(snap(950, 1000, null), rt, BASE, 20);
+    expect(r.decision).toBe('emergency');
+    expect(r.newRuntime.defer.pending).toEqual({ step: 20, turn: null });
+  });
 });
 
 describe('missing meter and disabled plugin (§6.1 degradation)', () => {
@@ -303,6 +324,29 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
     expect(r.newRuntime.baselineTokens).toBe(1000);
   });
 
+  it('compress during a meter outage parks the baseline for recalibration (I-1)', () => {
+    const rt = runtimeWith({
+      baselineTokens: 1000,
+      lastNudgeStep: -1000,
+      defer: { streak: 2, pending: { step: 8, turn: 7 } },
+    });
+    const outage = decide(snap(Number.NaN, 100000), rt, BASE, 20, { compressCompleted: 1 });
+    expect(outage.decision).toBe('none');
+    // defer side still applies (定案 c) ...
+    expect(outage.newRuntime.defer.streak).toBe(0);
+    expect(outage.newRuntime.defer.pending).toBeUndefined();
+    // ... and the re-anchor effect is not lost: baseline parks as NaN sentinel
+    expect(Number.isFinite(outage.newRuntime.baselineTokens)).toBe(false);
+    // next valid meter only calibrates (existing uninitialized path)
+    const calibrate = decide(snap(1050, 100000), outage.newRuntime, BASE, 21);
+    expect(calibrate.decision).toBe('none');
+    expect(calibrate.newRuntime.baselineTokens).toBe(1050);
+    // then normal growth accounting resumes from the recalibrated baseline
+    const grown = decide(snap(1150, 100000), calibrate.newRuntime, BASE, 22);
+    expect(grown.decision).toBe('regular');
+    expect(grown.newRuntime.baselineTokens).toBe(1150);
+  });
+
   it('uninitialized (non-finite) baseline calibrates to the first valid meter without firing', () => {
     const rt = createSessionRuntime(BASE, Number.NaN, 0);
     const first = decide(snap(1100, 100000), rt, BASE, 10);
@@ -310,6 +354,14 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
     expect(first.newRuntime.baselineTokens).toBe(1100);
     const second = decide(snap(1200, 100000), first.newRuntime, BASE, 11);
     expect(second.decision).toBe('regular');
+  });
+
+  it('calibration outranks emergency on the first valid meter (M-3)', () => {
+    const rt = createSessionRuntime(BASE, Number.NaN, 0);
+    const r = decide(snap(950, 1000), rt, BASE, 10);
+    expect(r.decision).toBe('none');
+    expect(r.newRuntime.baselineTokens).toBe(950);
+    expect(r.newRuntime.defer.pending).toBeUndefined();
   });
 
   it('enabled=false: silent round even at the emergency line, runtime returned as-is', () => {
