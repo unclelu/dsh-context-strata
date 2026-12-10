@@ -1,0 +1,153 @@
+/**
+ * S4 — compaction lock, three scenes.
+ * §13.2 Then: (a) right after our own transaction the native engine sees a
+ * free lock (no double-compaction, no interleave); (b) while a native
+ * transaction is in flight our gated writer refuses; (c) a forged
+ * unmatched compaction/start is detected as orphan, native rejects with
+ * code 'busy', and session/end-seed restores the free state.
+ *
+ * Host fact under test: Session.append performs NO lock check — the lock
+ * is an engine/adapter convention, so the probe-side gate is load-bearing.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  appendAndFold,
+  appendExchange,
+  appendOurTransaction,
+  appendOurTransactionGated,
+  appendRequestHeader,
+  appendSystem,
+  createProbeEngine,
+  createProbeSession,
+  foldCompactionLock,
+  LONG_TEXT,
+  PROBE_MODEL,
+  PROBE_PROVIDER,
+} from './harness.js';
+
+/** AbortController is not in the ES2022 lib globals; reach it via globalThis. */
+function freshSignal(): any {
+  return new (globalThis as any).AbortController().signal;
+}
+
+describe('S4a native right after our transaction', () => {
+  it('below threshold: compactIfNeeded is a no-op (no double compaction); above: exactly one native tx', async () => {
+    const { host, session } = await createProbeSession('s4a');
+    appendSystem(session);
+    appendRequestHeader(session);
+    appendAndFold(session, host, ['turn/start', { turn: 0 }]); // turn stays open
+    const ex1 = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
+    appendOurTransaction(session, host, {
+      compactionId: 'probe-s4a-ours',
+      shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
+      turn: 0,
+      summaryText: 'our small summary',
+    });
+    expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
+
+    const { engine, windowTokens } = await createProbeEngine(host, {
+      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, retainTokens: 10 },
+      windowTokens: 100_000, // threshold ≈ 10_000 tokens — far above current pressure
+      summaryText: 'tiny',
+    });
+    const agent = { session, options: { provider: PROBE_PROVIDER, model: PROBE_MODEL } };
+
+    const seqBeforeNoop = session.seq;
+    const noop = await engine.compactIfNeeded(agent, 'pressure', freshSignal());
+    expect(noop).toBeNull();
+    expect(session.seq).toBe(seqBeforeNoop); // zero new events: no double compaction
+
+    // raise pressure with a long exchange, shrink the window → native fires exactly once
+    const ex2 = appendExchange(session, host, {
+      turn: 0, step: 1,
+      userText: LONG_TEXT + LONG_TEXT + LONG_TEXT,
+      assistantText: LONG_TEXT + LONG_TEXT + LONG_TEXT,
+    });
+    // threshold ≈ 1_000 tokens: above the initial ≈1_236 total, below the
+    // post-compaction total (≈718 incl. retained tail) so exactly one pass runs
+    windowTokens.value = 10_000;
+    const seqBeforeNative = session.seq;
+    const result = await engine.compactIfNeeded(agent, 'pressure', freshSignal());
+    expect(result).not.toBeNull();
+    expect(result.shadowedSeqs).toContain(ex2.userSeq);
+
+    const appended = session.snapshotEvents().slice(seqBeforeNative);
+    expect(appended.map((e: any) => e.type)).toEqual([
+      'compaction/start', 'compaction/summary', 'user/message', 'compaction/end',
+    ]);
+    expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
+  });
+});
+
+describe('S4b native transaction in flight', () => {
+  it('folded lock reports held, gated writer refuses, raw append would still succeed (host has no lock check)', async () => {
+    const { host, session } = await createProbeSession('s4b-gated');
+    appendSystem(session);
+    appendAndFold(session, host, ['turn/start', { turn: 0 }]);
+    const ex = appendExchange(session, host, { turn: 0, step: 0, userText: 'q in flight', assistantText: 'a in flight' });
+    // native in-flight: unmatched compaction/start
+    appendAndFold(session, host, [
+      'compaction/start', { compactionId: host.CompactionId('probe-s4b-native'), turn: 0 },
+    ]);
+    expect(foldCompactionLock(session.snapshotEvents())).toEqual({
+      state: 'held', compactionId: 'probe-s4b-native', startSeq: session.seq - 1,
+    });
+
+    const seqBefore = session.seq;
+    const gated = appendOurTransactionGated(session, host, {
+      compactionId: 'probe-s4b-ours',
+      shadowedSeqs: [ex.userSeq, ex.assistantSeq],
+      turn: 0,
+      summaryText: 'must not land',
+    });
+    expect(gated.ok).toBe(false);
+    expect(gated.reason).toContain('probe-s4b-native');
+    expect(session.seq).toBe(seqBefore); // refused before any append
+
+    // control session: raw Session.append does NOT enforce the lock
+    const control = await createProbeSession('s4b-raw');
+    appendSystem(control.session);
+    appendAndFold(control.session, host, ['turn/start', { turn: 0 }]);
+    const exRaw = appendExchange(control.session, host, { turn: 0, step: 0, userText: 'raw q', assistantText: 'raw a' });
+    appendAndFold(control.session, host, [
+      'compaction/start', { compactionId: host.CompactionId('probe-s4b-raw-native'), turn: 0 },
+    ]);
+    const raw = appendOurTransaction(control.session, host, {
+      compactionId: 'probe-s4b-raw-ours',
+      shadowedSeqs: [exRaw.userSeq, exRaw.assistantSeq],
+      turn: 0,
+      summaryText: 'raw landed despite lock',
+    });
+    expect(raw).toHaveLength(4); // accepted by host — adapter gate is the only guard
+  });
+});
+
+describe('S4c forged orphan compaction/start', () => {
+  it('detected as held, native compactRegion rejects busy, session/end-seed restores free', async () => {
+    const { host, session } = await createProbeSession('s4c-orphan');
+    appendSystem(session);
+    appendRequestHeader(session);
+    appendAndFold(session, host, ['turn/start', { turn: 0 }]);
+    const ex = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
+    appendAndFold(session, host, [
+      'compaction/start', { compactionId: host.CompactionId('probe-s4c-orphan'), turn: 0 },
+    ]);
+    const lock = foldCompactionLock(session.snapshotEvents());
+    expect(lock).toEqual({ state: 'held', compactionId: 'probe-s4c-orphan', startSeq: session.seq - 1 });
+
+    const { engine } = await createProbeEngine(host, {
+      config: { thresholdRatio: 0.8, headroomTokens: 1024, retainTokens: 10 },
+    });
+    const agent = { session, options: { provider: PROBE_PROVIDER, model: PROBE_MODEL } };
+    await expect(engine.compactRegion(ex.userSeq, ex.assistantSeq, agent, undefined))
+      .rejects.toMatchObject({ code: 'busy' });
+
+    // recovery口径 (native inspectCompactionEntryState): a session/end-seed
+    // boundary closes the previous lifecycle; lock folds free again.
+    appendAndFold(session, host, ['session/end-seed', {}]);
+    expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
+
+    const result = await engine.compactRegion(ex.userSeq, ex.assistantSeq, agent, undefined);
+    expect(result.shadowedSeqs).toEqual([ex.userSeq, ex.assistantSeq]);
+  });
+});
