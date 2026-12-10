@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "test": "node scripts/gen-host-paths.mjs && vitest run",
+    "typecheck": "node scripts/gen-host-paths.mjs && tsc --noEmit"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

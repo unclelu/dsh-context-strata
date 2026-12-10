@@ -31,7 +31,7 @@ import {
 } from '../../src/host/adapter.js';
 import { STRATA_SECTION_NAME, STRATA_SECTION_ORDER } from '../../src/prompt/section.js';
 import { installStrata } from '../../src/index.js';
-import { createContextStatusTool } from '../../src/tools/status.js';
+import { createContextStatusTool, strataToolRegistrationOptions } from '../../src/tools/status.js';
 import {
   append1,
   appendExchange,
@@ -44,6 +44,8 @@ import {
   createProbeSession,
   loadHost,
   loadHostModule,
+  PROBE_MODEL,
+  PROBE_PROVIDER,
   makeProbeToolDef,
   probeLog,
   seqOf,
@@ -266,6 +268,47 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
+  it('Minor-1: 无 surfaceOp 的未知消息节点同样译 unknown（派生消息放宽）', () => {
+    const noOp = translateSessionEvent({
+      seq: 51, type: 'vendor/message',
+      data: { message: { role: 'user', content: [{ type: 'text', text: 'hello vendor' }] } },
+    } as never);
+    expect(noOp.nodeKind).toBe('unknown');
+    expect(noOp.text).toContain('hello vendor');
+
+    const bare = translateSessionEvent({
+      seq: 52, type: 'acme/chat',
+      data: { role: 'user', content: [{ type: 'text', text: 'bare text' }] },
+    } as never);
+    expect(bare.nodeKind).toBe('unknown');
+
+    // 控制类事件无消息派生，仍不填 nodeKind
+    const ctrl = translateSessionEvent({ seq: 53, type: 'step/start', data: { turn: 0, step: 1 } } as never);
+    expect(ctrl.nodeKind).toBeUndefined();
+  });
+
+  it('Minor-7: calibrate 时 tokenMeter 缺配回 TOKEN_METER_UNAVAILABLE（step 意图不受影响）', async () => {
+    const host: HostBundle = await loadHost();
+    const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+    const sessMod = await loadHostModule('dsh-session/lib/index.js');
+    const ctx: any = new host.Context();
+    await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+    await ctx.plugin(sessMod.SessionStore);
+    const bareAdapter = new HostAdapter(ctx);
+    await bareAdapter.registerProjectionUnit();
+    try {
+      const session = ctx.sessions.create(host.SessionId(`t6-nometer-${Date.now()}`));
+      const calibrated = bareAdapter.getSnapshot(session, undefined, 'calibrate');
+      expect(isFailure(calibrated)).toBe(true);
+      expect((calibrated as { code: string }).code).toBe('TOKEN_METER_UNAVAILABLE');
+      const stepped = bareAdapter.getSnapshot(session);
+      expect(isFailure(stepped)).toBe(false);
+    } finally {
+      await bareAdapter.dispose();
+      await ctx.dispose?.();
+    }
+  });
+
   it('I-2: decide 消费 nativeCompressCompleted 只重锚基线（streak/pending 不变），插件 compress 才清零', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
@@ -462,7 +505,112 @@ describe('obligation 7: fork/subagent session policy', () => {
       const nextResult = await installation.handlePreStep({ agent: { session: sub }, step: 1 } as never, async (p: unknown) => p);
       expect(nextResult).toBeDefined();
       expect(installation.store.get(String(sub.id))).toBeUndefined();
+
+      // Minor-5：fork 子会话首观无幻影增量——继承计数被游标采纳，连续两轮 streak 不动
+      const childId = String(child.id);
+      await installation.handlePreStep({ agent: { session: child }, step: 1 } as never, async (p: unknown) => p);
+      expect(installation.store.get(childId)?.defer.streak).toBe(0);
+      await installation.handlePreStep({ agent: { session: child }, step: 2 } as never, async (p: unknown) => p);
+      expect(installation.store.get(childId)?.defer.streak).toBe(0);
+      expect(installation.store.get(childId)?.defer.pending).toBeUndefined();
       probeLog('[T6] subagent hidden + fork visible policy verified');
+    } finally {
+      await stack.dispose();
+    }
+  });
+});
+
+describe('conditional tool visibility (Important-1) + isSubagentSession 两臂 (Minor-5)', () => {
+  it('isSubagentSession 两臂单独锁定：仅 origin / 仅 delegationDepth', () => {
+    const adapter = new HostAdapter({} as never);
+    expect(adapter.isSubagentSession({ id: 'a', header: { origin: 'subagent' } })).toBe(true);
+    expect(adapter.isSubagentSession({ id: 'b', header: { delegationDepth: 2 } })).toBe(true);
+    expect(adapter.isSubagentSession({ id: 'c', header: { origin: 'user', delegationDepth: 0 } })).toBe(false);
+    expect(adapter.isSubagentSession({ id: 'd', header: { isSeeded: true } })).toBe(false);
+    expect(adapter.isSubagentSession({ id: 'e' })).toBe(false);
+  });
+
+  it('when 全函数 + resolve 声明集：subagent 作用域排除 context_status，fork/父含之', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't6-when' });
+    try {
+      const installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      const adapter = installation.adapter;
+      const parent = stack.agent;
+      parent.followup(host.createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'when probe parent' }],
+      }));
+      await parent.whenIdle();
+      // agentLoop.create 走 prepare 新建面，不能附着既有 fork 会话（already exists，
+      // 探针实测）；seeded agent 经 agents.create 以 fork 同款 seed/meta 约束构造。
+      const parentEvents = parent.session.snapshotEvents();
+      const forkHandle = await stack.ctx.agents.create({
+        sessionId: host.SessionId(`t6-when-fork-${Date.now()}`),
+        seed: parentEvents,
+        meta: { isSeeded: true },
+        inheritedEventCount: parentEvents.length,
+        agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
+      });
+      const childAgent = forkHandle.agent;
+      const child = childAgent.session;
+      expect(child.header.isSeeded).toBe(true);
+      const subHandle = await stack.ctx.agents.create({
+        sessionId: host.SessionId(`t6-when-sub-${Date.now()}`),
+        meta: { origin: 'subagent', parentSession: parent.session.id, delegationDepth: 1 },
+        agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
+      });
+      const subAgent = subHandle.agent;
+      const sub = subAgent.session;
+      expect(sub.header.origin).toBe('subagent');
+
+      // when 谓词直测（全函数：无 agent/session 放行）
+      const opts = strataToolRegistrationOptions(adapter);
+      expect(opts.when({ agent: { session: sub } })).toBe(false);
+      expect(opts.when({ agent: { session: child } })).toBe(true);
+      expect(opts.when({ agent: { session: parent.session } })).toBe(true);
+      expect(opts.when({})).toBe(true);
+      expect(opts.when({ agent: {} })).toBe(true);
+
+      // resolve 声明集（宿主步进准入面：context_status 真隐藏的验收面）
+      const namesFor = async (agent: unknown): Promise<string[]> => {
+        const toolSet = await stack.ctx.tools.resolve({
+          agent,
+          modelSelection: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
+          signal: { throwIfAborted() { /* probe */ } },
+        });
+        try {
+          return stack.ctx.tools.definitions(agent, toolSet).map((d: any) => d.name) as string[];
+        } finally {
+          toolSet.dispose?.();
+        }
+      };
+      expect(await namesFor(parent)).toContain('context_status');
+      expect(await namesFor(childAgent)).toContain('context_status');
+      expect(await namesFor(subAgent)).not.toContain('context_status');
+      probeLog('[T6-FIX] when-gated visibility: parent+fork contain context_status, subagent excludes it');
+      await forkHandle.dispose?.();
+      await subHandle.dispose?.();
+    } finally {
+      await stack.dispose();
+    }
+  });
+
+  it('Minor-2: pre-step 主体抛错不穿透监听器且 next 恰调一次', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't6-prestep-throw' });
+    try {
+      const installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      (installation.adapter as any).getSnapshot = () => { throw new Error('boom-probe'); };
+      let nextCalls = 0;
+      const payload = { agent: { session: stack.agent.session }, step: 1 };
+      const result = await installation.handlePreStep(payload as never, async (p: unknown) => {
+        nextCalls += 1;
+        return p;
+      });
+      expect(result).toBe(payload);
+      expect(nextCalls).toBe(1);
+      expect(installation.store.get(String(stack.agent.session.id))).toBeUndefined();
+      probeLog('[T6-FIX] pre-step body throw swallowed, next called exactly once');
     } finally {
       await stack.dispose();
     }

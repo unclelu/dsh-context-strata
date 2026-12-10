@@ -27,7 +27,7 @@ import { STRATA_NUDGE_SOURCE } from './host/sources.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
-import { createContextStatusTool } from './tools/status.js';
+import { createContextStatusTool, strataToolRegistrationOptions } from './tools/status.js';
 
 export interface StrataInstallation {
   adapter: HostAdapter;
@@ -55,23 +55,40 @@ export async function installStrata(
     if (typeof off === 'function') cleanups.push(off);
   }
 
-  // context_status 工具
+  // context_status 工具：条件激活真隐藏 subagent（Important-1，共用出口）
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
-    const off = toolsService.register(createContextStatusTool({ adapter, store, config }));
+    const off = toolsService.register(
+      createContextStatusTool({ adapter, store, config }),
+      strataToolRegistrationOptions(adapter),
+    );
     if (typeof off === 'function') cleanups.push(off);
   }
 
+  /**
+   * pre-step 监听器（Minor-2）：调度主体 `applyPreStep` 全程不触 next；
+   * 主体抛错时 catch 吞掉（catch 内不触 decide/render 写路径），
+   * 无论成败恒单次 `return next(payload)` 放行——严禁双调 next。
+   */
   async function handlePreStep(payload: any, next: any): Promise<any> {
+    try {
+      await applyPreStep(payload);
+    } catch {
+      // 调度主体异常不穿透监听器；状态以 apply 已回写部分为准
+    }
+    return next(payload);
+  }
+
+  async function applyPreStep(payload: any): Promise<void> {
     const agent = payload?.agent;
     const session = agent?.session;
-    if (session === undefined || session === null) return next(payload);
+    if (session === undefined || session === null) return;
     // 义务 7：subagent 会话不调度（不建 runtime、不发 nudge）
-    if (adapter.isSubagentSession(session)) return next(payload);
+    if (adapter.isSubagentSession(session)) return;
 
     const step = typeof payload.step === 'number' ? payload.step : 0;
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
-    if (isGateFailure(snapshotResult)) return next(payload);
+    if (isGateFailure(snapshotResult)) return;
     const snapshot = snapshotResult;
 
     const sessionId = String(session.id);
@@ -118,7 +135,6 @@ export async function installStrata(
         // 投递失败不阻断主流程（fire-and-forget，§4.2）
       }
     }
-    return next(payload);
   }
 
   const offPreStep = (ctx as any).on?.('agent/pre-step', handlePreStep);

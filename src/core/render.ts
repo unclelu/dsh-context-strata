@@ -16,7 +16,7 @@ import {
   getPromptTexts,
   type PromptLocale,
 } from '../prompt/text.js';
-import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import { deferBackoffMultiplier, effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 
 export interface RenderOptions {
@@ -164,11 +164,7 @@ export function renderNudgeList(
   return lines.join('\n');
 }
 
-function backoffMultiplier(config: PluginConfig, streak: number): number {
-  return streak >= config.deferThreshold
-    ? Math.min(2 ** streak, config.maxDeferBackoff)
-    : 1;
-}
+// 退避乘数单源在 scheduler.deferBackoffMultiplier（Minor-7），此处不复制公式。
 
 /**
  * context_status 全字段渲染（§8.2）：压力/窗口、距下次 nudge 增长量（含退避倍数）、
@@ -199,7 +195,7 @@ export function renderStatus(
   const total = finiteNumber(snapshot.meter.totalTokens);
   const baseline = finiteNumber(runtime.baselineTokens);
   const streak: number = runtime.defer.streak;
-  const multiplier = backoffMultiplier(config, streak);
+  const multiplier = deferBackoffMultiplier(config, streak);
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow, streak);
   const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
   if (total !== undefined && baseline !== undefined) {

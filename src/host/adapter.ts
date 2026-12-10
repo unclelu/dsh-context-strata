@@ -123,8 +123,17 @@ function deriveHostMessage(event: HostSessionEventLike): Record<string, unknown>
       const msg = data.message as Record<string, unknown> | undefined;
       return msg ?? null;
     }
-    default:
-      return null;
+    default: {
+      // 未知 type 的通用派生（Task 6 修复轮 Minor-1 放宽）：data.message 或
+      // data 本身带 content 数组时给出消息候选，由 translateSessionEvent 标
+      // unknown（fail-closed）；无候选 → null（控制类事件不受影响）。
+      const candidate = (data.message ?? (Array.isArray(data.content) ? data : undefined)) as
+        | Record<string, unknown>
+        | undefined;
+      if (candidate === undefined || candidate === null || typeof candidate !== 'object') return null;
+      const content = Array.isArray(candidate.content) ? candidate.content : [];
+      return content.length === 0 ? null : candidate;
+    }
   }
 }
 
@@ -167,8 +176,9 @@ export function translateSessionEvent(
     nodeKind = 'assistant';
   } else if (event.type === 'tool/result') {
     nodeKind = 'tool-result';
-  } else if (event.surfaceOp !== undefined) {
-    // M5 fail-closed：带 surface 语义但 type 不在已知集 → unknown（G9 兜底）
+  } else if (message !== null || event.surfaceOp !== undefined) {
+    // M5 fail-closed：派生出消息（Minor-1 放宽，不再要求 surfaceOp）或带 surface
+    // 语义但 type 不在已知集 → unknown（G9 兜底）
     nodeKind = 'unknown';
   }
 
@@ -377,6 +387,15 @@ export class HostAdapter {
 
       let totalTokens: number;
       if (intent === 'calibrate') {
+        // Minor-7：校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
+        if (typeof this.#tokenMeter?.measure !== 'function') {
+          return {
+            ok: false,
+            code: 'TOKEN_METER_UNAVAILABLE',
+            detail: 'tokenMeter service not available for calibrate measure',
+            retryable: true,
+          };
+        }
         totalTokens = this.#tokenMeter.measure(session).totalTokens as number;
       } else {
         const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
@@ -469,6 +488,10 @@ export class HostAdapter {
       const seqs = events.map((e) => Number((e as { seq: unknown }).seq));
       return { ok: true, seqs };
     } catch (err) {
+      // Minor-3：与第一段对称——投影锚点错误归 PROJECTION_ANCHOR_MISSING
+      if (err instanceof ProjectionAnchorError) {
+        return { ok: false, code: 'PROJECTION_ANCHOR_MISSING', detail: err.message, retryable: false };
+      }
       const detail = err instanceof Error ? err.message : String(err);
       return { ok: false, code: 'APPEND_FAILED', detail, retryable: false };
     }

@@ -136,11 +136,21 @@ function usableWindow(contextWindow: number | undefined): number | undefined {
 }
 
 /**
+ * defer 退避乘数（§6.3 单源，Task 6 修复轮 Minor-7）：`streak >= deferThreshold`
+ * 后乘数 `min(2^streak, maxDeferBackoff)`，未达门槛恒 1。
+ * `effectiveGrowthThreshold` 与 render 的 status 展示共用此导出，禁止第二份公式。
+ */
+export function deferBackoffMultiplier(config: PluginConfig, streak: number): number {
+  return streak >= config.deferThreshold
+    ? Math.min(2 ** streak, config.maxDeferBackoff)
+    : 1;
+}
+
+/**
  * 有效增长阈值派生（§6.1 小窗 + §6.3 退避，纯函数，供 status 复用）：
  * - 小窗：`contextWindow < 4 × growthTokens` 时基数取 `contextWindow / 4`；
  *   窗口缺失（undefined 或不可用）时基数为 `growthTokens` 本身（不派生）；
- * - 退避：`streak >= deferThreshold` 后乘数 `min(2^streak, maxDeferBackoff)`，
- *   未达门槛乘数恒 1；两项组合为「基数 × 乘数」（定案）。
+ * - 退避：乘数见 `deferBackoffMultiplier`；两项组合为「基数 × 乘数」（定案）。
  */
 export function effectiveGrowthThreshold(
   config: PluginConfig,
@@ -152,11 +162,7 @@ export function effectiveGrowthThreshold(
     usable !== undefined && usable < 4 * config.growthTokens
       ? usable / 4
       : config.growthTokens;
-  const multiplier =
-    streak >= config.deferThreshold
-      ? Math.min(2 ** streak, config.maxDeferBackoff)
-      : 1;
-  return base * multiplier;
+  return base * deferBackoffMultiplier(config, streak);
 }
 
 /** 正计数净化：非有限/非正值一律按 0（不信任调用方计数边界）。 */
