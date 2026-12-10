@@ -58,7 +58,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 
 ## egress 会话结论
 
-Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/index.js` + 类型声明共 2971 文件），无 egress-on surface / egress 会话形态（词边界命中 0；唯一子串命中为无关词 `regress`）。结论：**探针不通，按预案定案降级口径——若未来宿主引入 egress-on surface 且插件对其不可见，该类会话只发 nudge、不落事务**；rc.5 无此会话类型，正常会话不受影响。证据存本地 `evidence/task10-egress-probe.log`。
+Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/index.js` + 类型声明共 2971 文件），无 egress-on surface / egress 会话形态（词边界命中 0；唯一子串命中为无关词 `regress`）。结论：**探针不通，按预案定案降级口径——若未来宿主引入 egress-on surface 且插件对其不可见，该类会话只发 nudge、不落事务**；rc.5 无此会话类型（现状真空安全），正常会话不受影响。注意：将来宿主引入 egress 会话时，须补代码分支 + 补探针验证方成立，降级口径不自动生效。证据存本地 `evidence/task10-egress-probe.log`。
 
 ## 安装与运行
 

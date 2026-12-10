@@ -4,4 +4,5 @@ evidence/
 node_modules/
 dist/
 AGENTS.md
+LESSONS.md
 tsconfig.host.json
