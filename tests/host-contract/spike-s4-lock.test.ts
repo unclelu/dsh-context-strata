@@ -77,6 +77,55 @@ describe('S4a native right after our transaction', () => {
     ]);
     expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
   });
+
+  it('CONCERNS-1 deterministic repro: first pass commits, retry on checkpoint-only span throws shrink guard', async () => {
+    // Threshold far below the post-compaction total (≈718 with the retained
+    // tail) forces compactPressure into a second attempt. The retry selects
+    // the checkpoint node alone; framed summary tokens (103) tie its route
+    // price (103), so the shrink guard throws — AFTER the first transaction
+    // is already durably committed. Review fix I2.
+    const { host, session } = await createProbeSession('s4a-concerns1');
+    appendSystem(session);
+    appendRequestHeader(session);
+    appendAndFold(session, host, ['turn/start', { turn: 0 }]);
+    const ex1 = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
+    appendOurTransaction(session, host, {
+      compactionId: 'probe-s4a-concerns1-ours',
+      shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
+      turn: 0,
+      summaryText: 'our small summary',
+    });
+    const ex2 = appendExchange(session, host, {
+      turn: 0, step: 1,
+      userText: LONG_TEXT + LONG_TEXT + LONG_TEXT,
+      assistantText: LONG_TEXT + LONG_TEXT + LONG_TEXT,
+    });
+
+    const { engine } = await createProbeEngine(host, {
+      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, retainTokens: 10 },
+      windowTokens: 1_000, // threshold ≈100 — unreachable even after a successful pass
+      summaryText: 'tiny',
+    });
+    const agent = { session, options: { provider: PROBE_PROVIDER, model: PROBE_MODEL } };
+
+    const seqBeforeNative = session.seq;
+    await expect(engine.compactIfNeeded(agent, 'pressure', freshSignal()))
+      .rejects.toThrow(/summary is not smaller than the shadowed content/);
+
+    const appended = session.snapshotEvents().slice(seqBeforeNative);
+    // first attempt: a complete four-event transaction committed durably
+    expect(appended.slice(0, 4).map((e: any) => e.type)).toEqual([
+      'compaction/start', 'compaction/summary', 'user/message', 'compaction/end',
+    ]);
+    expect(appended[3].data.error).toBeUndefined();
+    const firstCheckpointSeq = appended[2].seq;
+    // second attempt: bracketed failure (start + error end), lock folds free
+    expect(appended.slice(4).map((e: any) => e.type)).toEqual(['compaction/start', 'compaction/end']);
+    expect(appended[5].data.error).toBeDefined();
+    expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
+    // surface shows the first pass's durable progress despite the thrown error
+    expect([...session.surface.nodes]).toEqual([0, firstCheckpointSeq, ex2.assistantSeq]);
+  });
 });
 
 describe('S4b native transaction in flight', () => {

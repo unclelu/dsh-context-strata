@@ -241,33 +241,22 @@ export function appendOurTransaction(
   return appendAndFold(session, host, inputs);
 }
 
-export interface OpenTurnFold {
-  /** Native inspectCompactionEntryState backward scan (turn/end → null, turn/start/tool/call → turn). */
-  byToolCall: number | null;
-  /** Boundary-only backward scan (turn/start/turn/end). */
-  byBoundary: number | null;
-}
-
-/** Fold open-turn by both oracles so divergence is directly observable. */
-export function foldOpenTurn(events: readonly any[]): OpenTurnFold {
-  let byToolCall: number | null = null;
-  let byBoundary: number | null = null;
-  let toolDone = false;
-  let boundaryDone = false;
-  for (let i = events.length - 1; i >= 0 && !(toolDone && boundaryDone); i--) {
+/**
+ * Fold open-turn by the single native oracle: dsh-compaction-basic
+ * inspectCompactionEntryState (lib/index.js:706-734) backward scan with
+ * exactly two branches — turn/start ⇒ openTurn = turn, turn/end ⇒ closed.
+ * tool/call is ignored (no branch), and the scan does NOT stop at
+ * session/end-seed (the seed seq is only recorded for the lock check).
+ * Review fix C1: the earlier tool/call-aware dual fold was a mislabel —
+ * native rc.5 has no tool/call branch.
+ */
+export function foldOpenTurn(events: readonly any[]): number | null {
+  for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (e.type === 'session/end-seed') break;
-    if (!toolDone) {
-      if (e.type === 'turn/end') { byToolCall = null; toolDone = true; }
-      else if (e.type === 'turn/start') { byToolCall = e.data.turn; toolDone = true; }
-      else if (e.type === 'tool/call') { byToolCall = e.data.turn; toolDone = true; }
-    }
-    if (!boundaryDone) {
-      if (e.type === 'turn/end') { byBoundary = null; boundaryDone = true; }
-      else if (e.type === 'turn/start') { byBoundary = e.data.turn; boundaryDone = true; }
-    }
+    if (e.type === 'turn/start') return e.data.turn as number;
+    if (e.type === 'turn/end') return null;
   }
-  return { byToolCall, byBoundary };
+  return null;
 }
 
 export type CompactionLockFold =
@@ -368,19 +357,56 @@ export async function createProbeEngine(
   return { ctx, engine, summarizeCalls, windowTokens };
 }
 
-/** Route chain mirroring native resolveCompactTarget: requestContext ?? agent options. */
-export function resolveSessionRoute(
-  session: any,
-  agentOptions: { provider?: string; model?: string },
-): { provider: string; model: string } | undefined {
-  const contextual = session.requestContext();
-  if (contextual !== undefined && contextual.provider && contextual.model) {
-    return { provider: contextual.provider, model: contextual.model };
-  }
-  if (agentOptions.provider && agentOptions.model) {
-    return { provider: agentOptions.provider, model: agentOptions.model };
-  }
-  return undefined;
+export interface SummarizerProbeHandle {
+  ctx: any;
+  engine: any;
+  /** Every ctx.llm.stream call the native summarizer made, in order. */
+  streamCalls: { provider: string; model: string; purpose: string; messages: number }[];
+}
+
+/**
+ * Build an engine with the NATIVE summarize path intact (no subclass
+ * override) wired to a fake llm whose `stream` records the exact options
+ * the native summarizeWithLlm passes (lib/index.js:323) and returns a
+ * fixed short summary. Used by S6 to measure the real target chain:
+ * config.summarizationProvider/Model ?? session.requestHeader().config
+ * ?? agent.options — requestContext plays no part (review fix C2).
+ */
+export async function createSummarizerProbe(
+  host: HostBundle,
+  opts: { summarizationProvider?: string; summarizationModel?: string; summaryText?: string } = {},
+): Promise<SummarizerProbeHandle> {
+  const ctx = new host.Context();
+  new host.TokenMeter(ctx);
+  const streamCalls: SummarizerProbeHandle['streamCalls'] = [];
+  const summaryText = opts.summaryText ?? 'fake native summary text';
+  const gen = (options: AnyRecord) => {
+    streamCalls.push({
+      provider: options.provider,
+      model: options.model,
+      purpose: options.purpose,
+      messages: options.messages?.length ?? 0,
+    });
+    return (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: summaryText };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: summaryText } };
+      yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    })();
+  };
+  ctx.llm = {
+    stream: (options: AnyRecord) => gen(options),
+    prepareCall: async (config: AnyRecord) => ({ config, stream: (options: AnyRecord) => gen(options) }),
+    resolveModelInfo: async () => ({ context: { contextWindow: 200_000 }, defaultMaxTokens: undefined }),
+  };
+  const engine = new (host.BasicCompactionEngine as any)(ctx, {
+    auto: false,
+    summarizationProvider: opts.summarizationProvider ?? '',
+    summarizationModel: opts.summarizationModel ?? '',
+    maxTokens: 100_000,
+  });
+  return { ctx, engine, streamCalls };
 }
 
 /**
