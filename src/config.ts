@@ -1,0 +1,39 @@
+/**
+ * Plugin Config schema 的唯一定义源（设计 §12）。
+ * README 配置表与此孪生（§4.3 纪律）；核心层只读已解析值，不读宿主配置面。
+ */
+
+/** 静态文案语言：`auto` 跟随会话语言，其余为强制档位（设计 §7、§12）。 */
+export type PromptLocale = 'auto' | 'zh' | 'en';
+
+/** 已解析的插件配置。字段与设计 §12 配置表逐项一致。 */
+export interface PluginConfig {
+  /** 插件总开关。 */
+  enabled: boolean;
+  /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1）。 */
+  growthTokens: number;
+  /** 紧急档触发线（即时计量 / 窗口）。 */
+  emergencyPct: number;
+  /** 尾区保护的非检查点块数（设计 §8.5 G5）。 */
+  preserveRecentBlocks: number;
+  /** nudge 最小间隔步数。 */
+  nudgeCooldownSteps: number;
+  /** defer 连续次数达此值后开始翻倍退避。 */
+  deferThreshold: number;
+  /** 有效增长阈值退避上限倍数。 */
+  maxDeferBackoff: number;
+  /** 静态文案语言：`auto|zh|en`。 */
+  promptLocale: PromptLocale;
+}
+
+/** 设计 §12 默认值表，逐项一致。 */
+export const DEFAULT_PLUGIN_CONFIG: Readonly<PluginConfig> = Object.freeze({
+  enabled: true,
+  growthTokens: 50000,
+  emergencyPct: 0.95,
+  preserveRecentBlocks: 3,
+  nudgeCooldownSteps: 5,
+  deferThreshold: 3,
+  maxDeferBackoff: 8,
+  promptLocale: 'auto',
+});
