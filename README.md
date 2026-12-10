@@ -4,7 +4,7 @@
 
 DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务——零 wire 拦截、零自有账本、与原生 compaction 共存兜底。
 
-**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交（21 commits）与本地台账为准，本页只记已决状态。
+**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
 
 ## 工具面
 
