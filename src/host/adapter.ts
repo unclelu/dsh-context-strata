@@ -6,6 +6,11 @@
  * §4.2 M-8 定案（UserMessage 由入口层在调用点构造、宿主类型只许出现于
  * 入口/适配边界）；本层五动作不变，落盘只经 `appendBatch`。
  * §16 只读检测面（Task 8 增补，非落盘动作）：`isSelectorPrunerPresent`。
+ * Task 9 只读扩面（§4.3：新读面先扩 adapter 再消费）：`getOriginTexts`
+ * 返回投影 unit `apply` 折叠期捕获的节点原文 seq→text 易失索引（side-map
+ * 捕获面）；未就绪（未注册 / 未走完一遍 apply / 检查点恢复前缀缺失）返回
+ * undefined，工具层据此回 INDEX_REBUILDING——原文永不进 ProjectionState
+ * 或持久 checkpoint（§10）。
  *
  * 五动作定案签名（Task 3 §4.2）：
  * - `getSnapshot(session, agent?, intent?)` — 一份不可变快照；
@@ -313,6 +318,8 @@ function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | unde
 export class HostAdapter {
   readonly #ctx: Context;
   #handle: ProjectionHandle<ProjectionState> | undefined;
+  /** apply 折叠期捕获的原文索引（状态对象身份键；随状态链自然回收，§10 易失）。 */
+  #originTexts = new WeakMap<ProjectionState, Map<number, string>>();
 
   constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
     this.#ctx = ctx;
@@ -343,8 +350,26 @@ export class HostAdapter {
       stateVersion: PROJECTION_STATE_VERSION,
       stateSchema: projectionStateSchema(),
       init: (): ProjectionState => emptyProjectionState(),
-      apply: (state: ProjectionState, event: unknown): ProjectionState =>
-        applyCoreEvent(state, translateSessionEvent(event as HostSessionEventLike, this.#estimator)),
+      apply: (state: ProjectionState, event: unknown): ProjectionState => {
+        const core = translateSessionEvent(event as HostSessionEventLike, this.#estimator);
+        const next = applyCoreEvent(state, core);
+        // side-map 捕获（§10）：nodeKind 事件原文按 seq 存入易失索引，与状态
+        // 链同行（next 继承同一 Map；内容只增、原文不可变）。applyCoreEvent
+        // 抛错（锚点缺失）时先行退出、不记录。框架的检查点恢复路径若以解析
+        // 态续折，前缀无捕获条目——消费方按快照 seq 覆盖校验后回重建期回执，
+        // 永不残缺（见 getOriginTexts）。
+        if (core.nodeKind !== undefined) {
+          let texts = this.#originTexts.get(state) ?? this.#originTexts.get(next);
+          if (texts === undefined) texts = new Map();
+          texts.set(core.seq, core.text);
+          this.#originTexts.set(next, texts);
+          if (next !== state) this.#originTexts.set(state, texts);
+        } else if (next !== state) {
+          const texts = this.#originTexts.get(state);
+          if (texts !== undefined) this.#originTexts.set(next, texts);
+        }
+        return next;
+      },
     };
     this.#handle = (await registry.register(definition)) as ProjectionHandle<ProjectionState>;
     return this.#handle;
@@ -354,6 +379,7 @@ export class HostAdapter {
   async dispose(): Promise<void> {
     const handle = this.#handle;
     this.#handle = undefined;
+    this.#originTexts = new WeakMap();
     await (handle as any)?.dispose?.();
   }
 
@@ -453,6 +479,23 @@ export class HostAdapter {
     const result = this.getSnapshot(session, agent);
     if (isGateFailure(result)) return null;
     return result.route ?? null;
+  }
+
+  /**
+   * 原文易失索引只读面（Task 9，§4.3 扩 adapter 先行）：触发一次 `stateOf`
+   * 折叠后返回捕获的 seq→原文 Map（活引用，只读消费；内容随后续折叠只增）。
+   * 未注册 / 折叠失败 / 无捕获（冷启动未走完一遍 apply，或检查点恢复态
+   * 缺失前缀捕获）→ undefined；工具层再按快照 history seq 覆盖校验，
+   * 未覆盖回 INDEX_REBUILDING，永不残缺（§10）。
+   */
+  getOriginTexts(session: Session): ReadonlyMap<number, string> | undefined {
+    if (this.#handle === undefined) return undefined;
+    try {
+      const state = this.#handle.stateOf(session) as ProjectionState;
+      return this.#originTexts.get(state);
+    } catch {
+      return undefined;
+    }
   }
 
   /**

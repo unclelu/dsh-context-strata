@@ -15,15 +15,31 @@
  * 其字段（decide 为纯函数、靠入参不被改动才可组合）；状态推进必须走
  * `set(sessionId, decide(...).newRuntime)` 回写整对象。唯一例外是工厂
  * 产出的全新对象在首次持有前由本模块组装。
+ *
+ * 原文索引持有（Task 9，§10）：per-session 易失 side-map（seq→原文）的
+ * 就绪索引另表存于本模块（`SessionOriginIndex`），与 scheduler 运行态同
+ * 生命周期（dispose/clear 同清）。adapter 在投影折叠期捕获原文，工具层
+ * 覆盖校验通过后整对象写通本表；索引缺失=重建期（工具回 INDEX_REBUILDING，
+ * §10），永不残缺服务。与 `SessionRuntime` 分表：原文索引不属调度状态，
+ * 混入会污染 decide 的纯入参面。
  */
 import type { PluginConfig } from './config.js';
 import { createSessionRuntime, type SessionRuntime } from './core/scheduler.js';
 
 export type { SessionRuntime } from './core/scheduler.js';
 
+/** per-session 原文易失索引持有项（Task 9，§10）。 */
+export interface SessionOriginIndex {
+  /** seq → 节点原文（adapter 捕获面活引用，只读消费；内容只增）。 */
+  readonly texts: ReadonlyMap<number, string>;
+  /** 是否就绪（由工具层对当次快照 history seq 覆盖校验后置位）。 */
+  readonly ready: boolean;
+}
+
 /** per-session 运行态表：按 sessionId 分键，dispose 时逐个清理、插件销毁时整表清理。 */
 export class SessionRuntimeStore {
   readonly #sessions = new Map<string, SessionRuntime>();
+  readonly #originIndexes = new Map<string, SessionOriginIndex>();
 
   /**
    * 取已有运行态；不存在时以首次观测的配置与计量新建（基线 = 首次计量，
@@ -57,13 +73,34 @@ export class SessionRuntimeStore {
     this.#sessions.set(sessionId, runtime);
   }
 
+  /**
+   * 取已就绪（或在持有中）的原文索引；无持有返回 undefined（=重建期，
+   * 工具层回 INDEX_REBUILDING）。不隐式创建——索引只由 adapter 捕获 +
+   * 工具层覆盖校验后经 `setOriginIndex` 整对象写入。
+   */
+  getOriginIndex(sessionId: string): SessionOriginIndex | undefined {
+    return this.#originIndexes.get(sessionId);
+  }
+
+  /** 整对象写入原文索引（M-5 同纪律：替换持有，不就地改旧对象字段）。 */
+  setOriginIndex(sessionId: string, index: SessionOriginIndex): void {
+    this.#originIndexes.set(sessionId, index);
+  }
+
+  /** 索引是否就绪（持有存在且 ready=true）。 */
+  isOriginIndexReady(sessionId: string): boolean {
+    return this.#originIndexes.get(sessionId)?.ready === true;
+  }
+
   /** 清理单个会话（session dispose 时调用；其后同 id 视为新会话）。 */
   dispose(sessionId: string): void {
     this.#sessions.delete(sessionId);
+    this.#originIndexes.delete(sessionId);
   }
 
   /** 整表清理（插件 dispose 时调用）。 */
   clear(): void {
     this.#sessions.clear();
+    this.#originIndexes.clear();
   }
 }

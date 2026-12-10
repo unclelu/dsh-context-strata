@@ -5,9 +5,12 @@
  * 检查点 tier 派生（§5.4）、surface↔history 桥（seq 重叠派生）。
  * 尾区保护标记不在此派生——按 brief 由 scheduler/gates 消费快照另行计算。
  */
-import type { ProjectionNode, ProjectionState } from './projection.js';
+import {
+  segmentNodes,
+  type ProjectionState,
+  type SegmentedBlock,
+} from './projection.js';
 import type {
-  BlockKind,
   HistoryBlock,
   HistoryBlockId,
   Snapshot,
@@ -22,55 +25,10 @@ export interface MeterSnapshot {
   contextWindow?: number;
 }
 
-interface SegmentedBlock {
-  kind: BlockKind;
-  nodes: ProjectionNode[];
-}
-
-/** 节点 → 块 kind（tool-result 无独立块 kind，见 segmentNodes）。 */
-function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
-  switch (kind) {
-    case 'user':
-    case 'developer':
-    case 'assistant':
-    case 'checkpoint':
-    case 'unknown':
-      return kind;
-    case 'tool-result':
-      // 无配对 assistant 的 tool-result（segmentNodes 的 else 分支处理）：
-      // 不冒充 assistant 块——抹掉无主信号会让 G7/G9 在快照层不可检出（I1）
-      return 'unknown';
-    case 'system':
-      // 不可达：node0 已在投影层豁免，其后 system 已在投影层改标 unknown；
-      // 此分支仅防御手工构造的 ProjectionState
-      return 'unknown';
-  }
-}
-
 /**
- * §5.1 分段规则（确定性、写死，两视图同一实现）：
- * - checkpoint / user / developer / unknown 节点永远自成一块；
- * - assistant 节点起始一块，其后配对的 tool-result 归入该块；
- * - 无配对 assistant 前置的 tool-result 自成 `unknown` 块（后续 tool-result
- *   因 last 非 assistant 也各自成块；无主信号保留供 G9/R7 在快照层检出，I1）；
- * - 无法归类的节点由投影层标 kind=unknown 并自成一块（G9 fail-closed 判别点）。
+ * §5.1 分段规则在 `projection.ts` 的 `segmentNodes`（单源，Task 9 下沉）：
+ * snapshot 双视图与 `buildSideMap` 共用同一实现，hN 编号恒一致。
  */
-function segmentNodes(nodes: readonly ProjectionNode[]): SegmentedBlock[] {
-  const blocks: SegmentedBlock[] = [];
-  for (const node of nodes) {
-    if (node.kind === 'tool-result') {
-      const last = blocks[blocks.length - 1];
-      if (last !== undefined && last.kind === 'assistant') {
-        last.nodes.push(node);
-      } else {
-        blocks.push({ kind: 'unknown', nodes: [node] });
-      }
-      continue;
-    }
-    blocks.push({ kind: blockKindOf(node.kind), nodes: [node] });
-  }
-  return blocks;
-}
 
 /**
  * §5.4 tier 派生：检查点块 tier = 1 + 其 `sourceEventSeqs` 对应 history 块的

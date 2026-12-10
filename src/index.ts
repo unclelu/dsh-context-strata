@@ -28,6 +28,7 @@ import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
 import { createContextCompressTool } from './tools/compress.js';
+import { createContextRetrieveTool, createContextSearchTool } from './tools/retrieve.js';
 import { createContextStatusTool, strataToolRegistrationOptions } from './tools/status.js';
 
 export interface StrataInstallation {
@@ -71,6 +72,18 @@ export async function installStrata(
       strataToolRegistrationOptions(adapter),
     );
     if (typeof offCompress === 'function') cleanups.push(offCompress);
+    // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同共用 `when` 出口
+    // 注册，定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
+    const offRetrieve = toolsService.register(
+      createContextRetrieveTool({ adapter, store, config }),
+      strataToolRegistrationOptions(adapter),
+    );
+    if (typeof offRetrieve === 'function') cleanups.push(offRetrieve);
+    const offSearch = toolsService.register(
+      createContextSearchTool({ adapter, store, config }),
+      strataToolRegistrationOptions(adapter),
+    );
+    if (typeof offSearch === 'function') cleanups.push(offSearch);
   }
 
   /**

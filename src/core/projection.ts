@@ -46,7 +46,14 @@
  * 原文文本只进易失 side-map 索引（`buildSideMap`，供 Task 9 retrieve/search），
  * `ProjectionState` 只存 seq/kind/tokens（§10：无全文、plain JSON 可往返）。
  */
-import type { CompressTransactionRecord, CoreEvent, CoreNodeKind, LockState } from './types.js';
+import type {
+  BlockKind,
+  CompressTransactionRecord,
+  CoreEvent,
+  CoreNodeKind,
+  HistoryBlockId,
+  LockState,
+} from './types.js';
 
 /** 投影内的单个节点（首个 system 头节点除外，见 §5.1 node0 豁免；其后 system 改标 unknown）。 */
 export interface ProjectionNode {
@@ -416,14 +423,88 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
 }
 
 /**
- * 易失文本索引（side-map）：seq → 节点原文，供 Task 9 retrieve/search 按
- * history 块 seq 取回（含被 shadow 的节点）。只收 nodeKind 事件（含 system
- * 与检查点）；不入 `ProjectionState`，重启后随 log 重放重建（§10）。
+ * 分段规则单源（§5.1；Task 9 由 snapshot.ts 下沉至本文件）：节点序列 →
+ * 块序列。snapshot 双视图构建与 `buildSideMap` 共用此一实现，hN 编号
+ * 与快照 historyBlocks 恒同号（杜绝双实现分叉）。
+ * - checkpoint / user / developer / unknown 节点永远自成一块；
+ * - assistant 节点起始一块，其后配对的 tool-result 归入该块；
+ * - 无配对 assistant 前置的 tool-result 自成 `unknown` 块（后续 tool-result
+ *   因 last 非 assistant 也各自成块；无主信号保留供 G9/R7 在快照层检出，I1）；
+ * - 无法归类的节点由投影层标 kind=unknown 并自成一块（G9 fail-closed 判别点）。
  */
-export function buildSideMap(events: readonly CoreEvent[]): Record<number, string> {
+export interface SegmentedBlock {
+  kind: BlockKind;
+  nodes: ProjectionNode[];
+}
+
+/** 节点 → 块 kind（tool-result 无独立块 kind，见 segmentNodes）。 */
+function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
+  switch (kind) {
+    case 'user':
+    case 'developer':
+    case 'assistant':
+    case 'checkpoint':
+    case 'unknown':
+      return kind;
+    case 'tool-result':
+      // 无配对 assistant 的 tool-result（segmentNodes 的 else 分支处理）：
+      // 不冒充 assistant 块——抹掉无主信号会让 G7/G9 在快照层不可检出（I1）
+      return 'unknown';
+    case 'system':
+      // 不可达：node0 已在投影层豁免，其后 system 已在投影层改标 unknown；
+      // 此分支仅防御手工构造的 ProjectionState
+      return 'unknown';
+  }
+}
+
+/** §5.1 分段规则（确定性、写死，两视图同一实现）。 */
+export function segmentNodes(nodes: readonly ProjectionNode[]): SegmentedBlock[] {
+  const blocks: SegmentedBlock[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'tool-result') {
+      const last = blocks[blocks.length - 1];
+      if (last !== undefined && last.kind === 'assistant') {
+        last.nodes.push(node);
+      } else {
+        blocks.push({ kind: 'unknown', nodes: [node] });
+      }
+      continue;
+    }
+    blocks.push({ kind: blockKindOf(node.kind), nodes: [node] });
+  }
+  return blocks;
+}
+
+/**
+ * 易失文本索引（side-map，seq 口径）：seq → 节点原文，供 adapter 在投影
+ * unit `apply` 折叠期按此口径捕获、工具层按 history 块 seq 取回（含被
+ * shadow 的节点）。只收 nodeKind 事件（含 system 与检查点）；不入
+ * `ProjectionState`，重启后随 log 重放重建（§10）。Task 9 自
+ * `buildSideMap` 改名（原名让位 history 块口径构建器，见下）。
+ */
+export function buildSeqTextMap(events: readonly CoreEvent[]): Record<number, string> {
   const map: Record<number, string> = {};
   for (const e of events) {
     if (e.nodeKind !== undefined) map[e.seq] = e.text;
   }
+  return map;
+}
+
+/**
+ * 易失文本索引（side-map，history 块口径，Task 9）：events → `hN` → 该块
+ * 逐字原文。分段走 `segmentNodes` 单源（与快照 historyBlocks 同号），块内
+ * 多节点原文按 append 序直连拼接（不插入任何自造分隔符，保证逐字一致）。
+ * 纯函数零宿主 import；锚点损坏时随 `reduceEvents` 抛 `ProjectionAnchorError`
+ * （调用方按结构化失败处置）。
+ */
+export function buildSideMap(
+  events: readonly CoreEvent[],
+): Map<HistoryBlockId, string> {
+  const state = reduceEvents(events);
+  const seqTexts = buildSeqTextMap(events);
+  const map = new Map<HistoryBlockId, string>();
+  segmentNodes(state.historyNodes).forEach((seg, i) => {
+    map.set(`h${i}` as HistoryBlockId, seg.nodes.map((n) => seqTexts[n.seq] ?? '').join(''));
+  });
   return map;
 }

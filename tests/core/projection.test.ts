@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ProjectionAnchorError,
-  buildSideMap,
+  buildSeqTextMap,
   estimateNodeTokens,
   reduceEvents,
 } from '../../src/core/projection.js';
@@ -290,7 +290,7 @@ describe('plain-JSON persistent state & volatile side-map (§10)', () => {
     expect(JSON.parse(JSON.stringify(state))).toEqual(state);
   });
 
-  it('buildSideMap indexes node texts by seq (including nodes later shadowed)', () => {
+  it('buildSeqTextMap indexes node texts by seq (including nodes later shadowed)', () => {
     const events = [
       makeSystem(0, 'sys-text'),
       makeUser(1, 'orig-u1'),
@@ -298,7 +298,7 @@ describe('plain-JSON persistent state & volatile side-map (§10)', () => {
       makeReplaceCheckpoint(3, 'c1', [1, 2], 'the-summary'),
     ];
     const state = reduceEvents(events);
-    const sideMap = buildSideMap(events);
+    const sideMap = buildSeqTextMap(events);
 
     expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3]);
     expect(sideMap[0]).toBe('sys-text');
