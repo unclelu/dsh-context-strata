@@ -161,6 +161,19 @@ describe('G1 边缘平衡', () => {
     expect(toolPairingBalancedBefore(2, blocks)).toBe(true);
     expect(toolPairingBalancedAfter(3, blocks)).toBe(true);
   });
+
+  it('镜像盲区锁定（复审 I-1）：单 seq assistant 块 After 现行返回 true，与宿主在途 call 计数分歧', () => {
+    const blocks = makeSnap([
+      { kind: 'assistant', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+    ]).surfaceBlocks;
+    // 宿主 fold 按累计计数（calls−results）：该 caller 未答时 inProgress>0 → After=false。
+    // Snapshot 丢失 tool-call 计数，本镜像 blockSeqCount===1 时返回 true——假设域外
+    // 的已知分歧（仅 calls==results 闭合配对内等价），回归锁在此留痕，待根治议题
+    // （Snapshot 保留逐 seq nodeKind／tool-call 计数）落地后改判 false。
+    expect(toolPairingBalancedAfter(2, blocks)).toBe(true);
+    expect(toolPairingBalancedBefore(2, blocks)).toBe(true);
+  });
 });
 
 describe('G2 受保护节点（node0 system 头节点）', () => {
@@ -268,6 +281,16 @@ describe('G4 事务锁与 orphan', () => {
     expect(f[0].result.code).toBe('LOCKED');
     expect(f[0].result.detail).toContain('compaction-active');
     expect(f[0].result.detail).toContain('compaction-orphan');
+    expect(f[0].result.detail).toContain('(ORPHAN_START)');
+  });
+
+  it('多区间同锁：G4 按区间逐个重复报（锁定报告定案「同锁多区间各报一次」）', () => {
+    const snap = cleanSnap({ active: { compactionId: 'compaction-active', seq: 9 } });
+    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b1', 'b2', 's'.repeat(100))], cfg());
+    expect(r.ok).toBe(false);
+    const f = failuresOf(r).filter((x) => x.gate === 'G4');
+    expect(f.map((x) => x.rangeIndex)).toEqual([0, 1]);
+    expect(f.every((x) => x.result.code === 'LOCKED')).toBe(true);
   });
 });
 
@@ -309,6 +332,36 @@ describe('G5 尾区保护', () => {
     const f = failuresOf(r).find((x) => x.gate === 'G5');
     expect(f?.result.detail).toContain('b3');
   });
+
+  it('尾块为检查点、preserve=1 时前一块 user 仍受保护（检查点不占 K 名额，复审 M-3 判别构型）', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'user', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+      { kind: 'checkpoint', seqs: [4], tier: 1 }, // 尾块且最新检查点
+    ]);
+    // 保护集 = {最近 1 个非检查点块 b2, 最新检查点 b3}；朴素「最后 1 块」读法只保 b3 会误放行 b2
+    expect(gateCodes(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], cfg()), 'G5')).toEqual([]);
+    const r = runGates(snap, [range('b2', 'b2', 's'.repeat(100))], cfg());
+    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
+  });
+
+  it('preserve=0 时门层仅保护最新检查点块（非检查点尾块全放行，复审 M-3）', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'checkpoint', seqs: [2], tier: 1 },
+      { kind: 'checkpoint', seqs: [3], tier: 2 }, // 最新检查点
+      { kind: 'user', seqs: [4] },
+      { kind: 'user', seqs: [5] },
+    ]);
+    const c = cfg({ preserveRecentBlocks: 0 });
+    expect(runGates(snap, [range('b3', 'b4', 's'.repeat(100))], c).ok).toBe(true);
+    expect(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], c).ok).toBe(true);
+    const r = runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c);
+    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
+  });
 });
 
 describe('G6 摘要成色', () => {
@@ -335,6 +388,15 @@ describe('G6 摘要成色', () => {
     ]);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(true);
+  });
+
+  it('绝对下限边界：49 拒 / 50 放（源量小、floor 即 50 时的临界行）', () => {
+    const below = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(49))], cfg());
+    expect(below.ok).toBe(false);
+    expect(gateCodes(below, 'G6')).toContain('SUMMARY_TOO_SHORT');
+    const at = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(50))], cfg());
+    expect(at.ok).toBe(true);
+    expect(at.warnings).toEqual([]);
   });
 
   it('空摘要与纯空白摘要拒', () => {
@@ -397,6 +459,17 @@ describe('G7 配对完整', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'unknown', seqs: [2] }, // 前块为 user：代理判无主
+      { kind: 'user', seqs: [3] },
+      { kind: 'user', seqs: [4] },
+    ]);
+    const r = runGates(snap, [range('b0', 'b2')], cfg());
+    expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');
+  });
+
+  it('首块 unknown（无前块）代理判无主：G7 拒（复审 M-4 无前块分支锁定）', () => {
+    const snap = makeSnap([
+      { kind: 'unknown', seqs: [1] },
+      { kind: 'user', seqs: [2] },
       { kind: 'user', seqs: [3] },
       { kind: 'user', seqs: [4] },
     ]);

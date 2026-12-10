@@ -13,20 +13,30 @@
  * `runGates` 返回形状 = `{ok:true, warnings} | {ok:false, failures, warnings}`
  * （brief 的 `{ok:true}` 因警告通道需要而扩展此字段，特此登记）。
  *
- * 错误码全表（Task 7 定死，controller 据此回填设计 §8.5）见 task-7-report.md。
+ * 错误码全表（Task 7 定死，controller 据此回填设计 §8.5）见设计 §8.5。
  * retryable 口径：true = 同一份快照上改正入参（区间/摘要）或等锁释放即可
  * 重试成功；false = 快照/会话状态本身阻断（orphan 待宿主清理、unknown 形态
  * 不支持、配对不可检、受保护头节点不变量被破坏）。
  *
  * 关键定案登记：
- * - G1 配对视图：纯核心零宿主 import（§4.1），`toolPairingBalancedBefore/After`
- *   在本文件按宿主同名语义纯重写——入参换成 Snapshot 块表派生的配对视图
- *   （assistant 块 seq[0]=caller、seq[1..]=其 tool-result；unknown 块为无主
- *   tool-result 的代理信号，见下）。seq 不在 surface（或重复出现不可唯一
- *   定位）时助手函数抛错，G1 在门内捕获映射为 `PAIRING_CHECK_FAILED`，
- *   不外泄异常（§8.5 G1）。块对齐区间使 After 侧截断在构建器快照中结构性
- *   不可能（tool-result 已随 assistant 块同块），助手函数仍按通用语义实现
- *   并由直测锁定两侧判定。
+ * - G1 配对视图（假设域登记，复审 I-1）：纯核心零宿主 import（§4.1），本文件的
+ *   `toolPairingBalancedBefore/After` 是 Snapshot 块表数据面上的近似镜像，仅在
+ *   假设域内与宿主累计计数语义等价：每个 assistant 块 calls==results 且配对已
+ *   闭合（单 caller 对其后全部 results）。宿主平衡为累计计数 fold
+ *   （calls−results，任意位置在途未答即不平衡、负计数抛错），而 Snapshot 丢失
+ *   逐 seq tool-call 计数，故以下 4 类盲区镜像放行、宿主拒绝/抛错：(1) 单 seq
+ *   assistant 块（call 未答、其后非 result）After 镜像 true、宿主 false——
+ *   「块对齐结构性安全」只对已闭合配对成立，preserveRecentBlocks=0 时 G5 也不
+ *   兜底；(2) calls>results 被构建器同块吸收（如 2 calls 1 result）末 seq 镜像
+ *   true、宿主 false；(3) results>calls（如纯文本 assistant 后跟 2 个 result）
+ *   宿主 fold 负计数抛错，镜像放行且 G7/G9 亦不检（同块 kind=assistant）；
+ *   (4) 跨块 open-call 污染（前块 call 未答）宿主 Before(后块首 seq)=false，
+ *   镜像恒 true。配对视图派生规则：assistant 块 seq[0]=caller、seq[1..]=其
+ *   tool-result，unknown 块为无主代理信号（见下）。§8.5 G1 明文范围——seq 不在
+ *   surface（或重复出现不可唯一定义边缘）时助手抛错、门内捕获映射为
+ *   `PAIRING_CHECK_FAILED` 不外泄——仍忠实实现。统一根治议题：Snapshot 保留逐
+ *   seq nodeKind／tool-call 计数（types/snapshot 变更），同时根治本盲区、G7/G9
+ *   代理判别与 G1+G7+G9 同根多码（M-5）。
  * - G7/G9 与 unknown 代理（Task 4 I1 信号保真定案的下游消费）：Snapshot
  *   无法区分「无主 tool-result 块」与「真 unknown 节点块」——两者同为
  *   `kind:'unknown'`。但构建器规则给出判别面：tool-result 紧跟 assistant
@@ -35,9 +45,12 @@
  *   代理信号（G7+ G9 双报，fail-closed）。精确区分需 Snapshot 保留逐 seq
  *   节点类别，属类型变更，不在本任务范围（顾虑登记报告）。
  * - G4 消费 Task 4 登记优先级（projection.ts deriveLock 注释）：active 与
- *   orphan 同存时以 active 为主码 `LOCKED`、orphan 附 detail；仅 orphan 时
- *   `ORPHAN_START`。与 adapter 锁门（§4.2）同码同 retryable 口径。G4 按
- *   区间逐个报（§8.1 逐区间跑管线），同锁多区间各报一次。
+ *   orphan 同存时以 active 为主码 `LOCKED`、orphan 附 detail（字面
+ *   `(ORPHAN_START)` 随行，复审 M-1）；仅 orphan 时 `ORPHAN_START`。与 adapter
+ *   锁门（§4.2）同码同 retryable 口径。共存时 retryable:true 仅指主码忙等待
+ *   （等 active 释放后重查）：orphan 残留仍在、届时回 `ORPHAN_START`，Task 8
+ *   不得把共存回执当纯 busy 无限重试。G4 按区间逐个报（§8.1 逐区间跑管线），
+ *   同锁多区间各报一次。
  * - G5 尾区集合复用 render 的 `computeProtectedBlocks` 单源（最近 K 个非
  *   检查点块 + 最新检查点块，§8.5 G5），不在门内复制第二份派生。
  * - G6 源量代理：Snapshot 无原文字符数，只有块 tokens。源字符数以
@@ -188,10 +201,10 @@ export function formatFreshBlockTable(snapshot: Snapshot): string {
 }
 
 // ---------------------------------------------------------------------------
-// G1 配对视图助手（toolPairingBalanced* 纯重写，宿主同名语义：seq 不在
-// surface 时抛错。派生规则见文件头：assistant 块 seq[0]=caller、其余=结果；
-// unknown 块 seq 为无主 tool-result 代理信号。重复 seq 无法唯一定义边缘，
-// 同样抛错——由 G1 捕获映射，不外泄。)
+// G1 配对视图助手（toolPairingBalanced* 近似镜像：仅假设域内等价、盲区见
+// 文件头登记；唯 §8.5 明文的「seq 不在 surface 时抛错」语义忠实。派生规则：
+// assistant 块 seq[0]=caller、其余=结果；unknown 块 seq 为无主 tool-result
+// 代理信号。重复 seq 无法唯一定义边缘，同样抛错——由 G1 捕获映射，不外泄。)
 // ---------------------------------------------------------------------------
 
 interface PairingEntry {
@@ -217,8 +230,9 @@ function uniquePairingEntry(seq: number, blocks: readonly SurfaceBlock[]): Pairi
 }
 
 /**
- * 区间起点编辑是否配对平衡：起点 seq 是 tool-result（assistant 块内非首 seq，
- * 其 caller 在起点之前）或无主代理信号（unknown 块）时不平衡。
+ * 区间起点编辑是否配对平衡（假设域内）：起点 seq 是 tool-result（assistant
+ * 块内非首 seq，其 caller 在起点之前）或无主代理信号（unknown 块）时不平衡。
+ * 跨块 open-call 污染不检：前块 call 未答时宿主判 false、本镜像恒 true（盲区 4）。
  */
 export function toolPairingBalancedBefore(seq: number, blocks: readonly SurfaceBlock[]): boolean {
   const e = uniquePairingEntry(seq, blocks);
@@ -228,8 +242,11 @@ export function toolPairingBalancedBefore(seq: number, blocks: readonly SurfaceB
 }
 
 /**
- * 区间终点是否配对平衡：终点 seq 是 caller（assistant 块首 seq）且同块其后
- * 还有 tool-result seq 时不平衡（结果落在终点之后）。
+ * 区间终点是否配对平衡（假设域内）：终点 seq 是 caller（assistant 块首 seq）
+ * 且同块其后还有 tool-result seq 时不平衡（结果落在终点之后）。单 seq
+ * assistant 块（blockSeqCount===1）镜像返回 true——与宿主分歧：宿主按在途
+ * call 计数判 false，本镜像无 call 计数、仅对已闭合配对成立（盲区 1、2；
+ * 现行行为由直测锁定，文件头登记根治议题）。
  */
 export function toolPairingBalancedAfter(seq: number, blocks: readonly SurfaceBlock[]): boolean {
   const e = uniquePairingEntry(seq, blocks);
@@ -329,7 +346,7 @@ const gateG4: Gate = {
     if (active !== undefined) {
       let detail = `compaction ${active.compactionId} in flight (seq ${active.seq})`;
       if (orphanStart !== undefined) {
-        detail += `; also orphan compaction start ${orphanStart.compactionId} (seq ${orphanStart.seq})`;
+        detail += `; also (ORPHAN_START) orphan compaction start ${orphanStart.compactionId} (seq ${orphanStart.seq})`;
       }
       return outcome([fail('LOCKED', detail, true)]);
     }
