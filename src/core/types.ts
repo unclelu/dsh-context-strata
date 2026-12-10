@@ -46,8 +46,37 @@ export interface SnapshotRoute {
 }
 
 /**
+ * 投影累计计数（Task 6 M-1/I-2 落地：reducer 顺带计数，§6.3/§6.1）。
+ * 累计值随快照传递，入口层以 per-session 游标差分消费恰一次——计数本身
+ * 不在 scheduler 内回查 log。
+ */
+export interface SnapshotCounts {
+  /** 已完成模型步数（口径见 projection.ts：每条 assistant/message 计 1）。 */
+  modelStepsCompleted: number;
+  /** 本插件 context_compress 成功落盘事务数（compactionId 前缀判别，见 projection.ts）。 */
+  compressCompleted: number;
+  /** 原生压缩成功落盘事务数（只重锚基线，不清 streak/pending，§6.1 裁决）。 */
+  nativeCompressCompleted: number;
+}
+
+/** 一次成功压缩事务的台账记录（§8.2 status「最近 N 次压缩事务」数据源）。 */
+export interface CompressTransactionRecord {
+  compactionId: string;
+  /** plugin = 本插件事务（strata 前缀）；native = 原生引擎事务。 */
+  origin: 'plugin' | 'native';
+  /** 被 shadow 的 surface 节点 seq（surface 序）。 */
+  shadowedSeqs: number[];
+  /** summary 事件的 shadowedTokenCount（宿主回执口径）；缺失时省略。 */
+  shadowedTokenCount?: number;
+  /** compaction/end 事件 seq。 */
+  endSeq: number;
+}
+
+/**
  * 一次判定使用的不可变快照（设计 §4.1 硬规则 1：一份快照走到底）。
  * `bridge`：当前存活的 surface 块 ↔ 其组成的 history 块集合。
+ * `counts`/`compressTransactions` 为 Task 6 增补的必备字段（M-1 计数贯通），
+ * 由投影 fold 产出、snapshot 构建值拷贝冻结。
  */
 export interface Snapshot {
   generation: number;
@@ -58,6 +87,10 @@ export interface Snapshot {
   lock: LockState;
   /** 当前 open turn 的投影 fold 派生值（原生 boundary 扫描口径，设计 §4.2/§9）；两轮间为 null。 */
   openTurn: number | null;
+  /** 投影累计计数（模型步/插件 compress/原生 compress，M-1/I-2）。 */
+  counts: SnapshotCounts;
+  /** 成功压缩事务台账（append 序，投影内有界保留，Task 6）。 */
+  compressTransactions: readonly CompressTransactionRecord[];
   route?: SnapshotRoute;
 }
 
@@ -102,6 +135,16 @@ export interface CoreEvent {
   turn?: number | null;
   /** 被 shadow 的 surface 节点 seq 集合（§5.2）。 */
   shadowedSeqs?: number[];
+  /**
+   * 节点计量（Task 6 M4）：适配层按宿主 `estimateMessage(deriveEventMessage)`
+   * 口径预先定价后写入；有限非负数时 reducer 直接采用，缺失/非法回退
+   * `estimateNodeTokens(text)` 占位口径（纯核心单测路径）。
+   */
+  tokens?: number;
+  /** compaction/summary 的 shadowedTokenCount（事务台账释放量来源）。 */
+  shadowedTokenCount?: number;
+  /** compaction/end 的 error 标记（真 = 失败自闭，不计入完成，CONCERNS-1）。 */
+  error?: boolean;
 }
 
 /** 结构化失败回执（设计 §4.1 硬规则 3）：错误只以此越界，不抛裸异常。 */

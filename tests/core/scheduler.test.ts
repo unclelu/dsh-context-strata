@@ -33,6 +33,8 @@ function snap(totalTokens: number, contextWindow?: number, openTurn: number | nu
       contextWindow !== undefined ? { totalTokens, contextWindow } : { totalTokens },
     lock: {},
     openTurn,
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+    compressTransactions: [],
   };
 }
 

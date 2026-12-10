@@ -1,0 +1,262 @@
+/**
+ * 纯渲染（设计 §6.2 nudge 两档文案、§8.2 context_status 全字段；Task 6）。
+ *
+ * 入口：`renderNudgeList(snapshot, config, opts)` / `renderStatus(snapshot,
+ * runtime, config, opts)`。消费既有不可变快照，只拼字符串——不读 log、
+ * 不调宿主计量（块 tokens 由快照给出，§5.3/calibrate 在适配层完成）。
+ * 文案资源来自 `../prompt/text.ts`（纯数据），locale 由调用方解析后传入。
+ *
+ * 保护尾区派生（G5，两处共用 `computeProtectedBlocks`）：
+ * 最近 `preserveRecentBlocks` 个**非检查点** surface 块 + 最新一个检查点块。
+ * 检查点块不计入 K（§8.5 G5）。
+ */
+import type { PluginConfig } from '../config.js';
+import {
+  UNKNOWN_TEXT,
+  getPromptTexts,
+  type PromptLocale,
+} from '../prompt/text.js';
+import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
+
+export interface RenderOptions {
+  decision?: 'regular' | 'emergency';
+  locale?: PromptLocale;
+}
+
+/** G5 保护集：最近 K 个非检查点块 + 最新检查点块（surface 序）。 */
+export function computeProtectedBlocks(
+  snapshot: Snapshot,
+  config: PluginConfig,
+): Set<SurfaceBlockId> {
+  const protectedIds = new Set<SurfaceBlockId>();
+  if (config.preserveRecentBlocks > 0) {
+    let remaining = config.preserveRecentBlocks;
+    for (let i = snapshot.surfaceBlocks.length - 1; i >= 0 && remaining > 0; i--) {
+      const block = snapshot.surfaceBlocks[i];
+      if (block.kind === 'checkpoint') continue;
+      protectedIds.add(block.id);
+      remaining -= 1;
+    }
+  }
+  for (let i = snapshot.surfaceBlocks.length - 1; i >= 0; i--) {
+    if (snapshot.surfaceBlocks[i].kind === 'checkpoint') {
+      protectedIds.add(snapshot.surfaceBlocks[i].id);
+      break;
+    }
+  }
+  return protectedIds;
+}
+
+export interface BenefitInterval {
+  fromId: SurfaceBlockId;
+  toId: SurfaceBlockId;
+  blockIds: SurfaceBlockId[];
+  totalTokens: number;
+}
+
+/**
+ * 收益最大可压区间：非保护块的最长连续段中 tokens 总和最大者（紧急档前置用）。
+ * 无非保护块时返回 undefined。
+ */
+export function maxBenefitInterval(
+  snapshot: Snapshot,
+  protectedIds: ReadonlySet<SurfaceBlockId>,
+): BenefitInterval | undefined {
+  let best: BenefitInterval | undefined;
+  let run: SurfaceBlock[] = [];
+  const flush = (): void => {
+    if (run.length === 0) return;
+    const totalTokens = run.reduce((sum, b) => sum + b.tokens, 0);
+    if (best === undefined || totalTokens > best.totalTokens) {
+      best = {
+        fromId: run[0].id,
+        toId: run[run.length - 1].id,
+        blockIds: run.map((b) => b.id),
+        totalTokens,
+      };
+    }
+    run = [];
+  };
+  for (const block of snapshot.surfaceBlocks) {
+    if (protectedIds.has(block.id)) flush();
+    else run.push(block);
+  }
+  flush();
+  return best;
+}
+
+function finiteNumber(v: number | undefined): number | undefined {
+  return v !== undefined && typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function pressureText(snapshot: Snapshot, opts: { label: string; windowLabel: string; percentLabel: string }): string {
+  const total = finiteNumber(snapshot.meter.totalTokens);
+  const window = finiteNumber(snapshot.meter.contextWindow);
+  const usableWindow = window !== undefined && window > 0 ? window : undefined;
+  const parts: string[] = [`${opts.label} ${total !== undefined ? String(total) : UNKNOWN_TEXT}`];
+  if (total !== undefined && usableWindow !== undefined) {
+    parts.push(`${opts.windowLabel} ${String(usableWindow)} (${((total / usableWindow) * 100).toFixed(1)}% ${opts.percentLabel})`);
+  } else {
+    parts.push(`${opts.windowLabel} ${UNKNOWN_TEXT}`);
+  }
+  return parts.join(' · ');
+}
+
+function blockLine(
+  block: SurfaceBlock,
+  protectedIds: ReadonlySet<SurfaceBlockId>,
+  texts: { protectedMark: string; tierLabel: string; tokensUnit: string },
+): string {
+  const seqs = block.seqs;
+  const seqRange = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : '';
+  const tier = block.kind === 'checkpoint' && block.tier > 0 ? ` ${texts.tierLabel}=${block.tier}` : '';
+  const mark = protectedIds.has(block.id) ? ` · ${texts.protectedMark}` : '';
+  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})${mark}`;
+}
+
+/**
+ * nudge 文案（§6.2）：常规档 = 压力行 + 块清单（块号 + 每块 tokens + 保护标记）
+ * + 批量提交要点；紧急档在清单之前前置收益最大区间，首行触顶语。
+ * 文案只用快照块 tokens，不二次计量（§5.3）。
+ */
+export function renderNudgeList(
+  snapshot: Snapshot,
+  config: PluginConfig,
+  opts: RenderOptions = {},
+): string {
+  const texts = getPromptTexts(opts.locale ?? 'en');
+  const n = texts.nudge;
+  const protectedIds = computeProtectedBlocks(snapshot, config);
+  const lines: string[] = [];
+
+  if (opts.decision === 'emergency') {
+    lines.push(n.emergencyTitle);
+    const best = maxBenefitInterval(snapshot, protectedIds);
+    if (best !== undefined) {
+      const range = best.fromId === best.toId ? best.fromId : `${best.fromId}..${best.toId}`;
+      let largest = '';
+      if (best.blockIds.length > 1) {
+        let top: SurfaceBlock | undefined;
+        for (const id of best.blockIds) {
+          const b = snapshot.surfaceBlocks.find((x) => x.id === id);
+          if (b !== undefined && (top === undefined || b.tokens > top.tokens)) top = b;
+        }
+        if (top !== undefined) largest = ` (${top.id} · ${top.tokens} ${n.tokensUnit})`;
+      }
+      lines.push(` ${n.maxBenefitLabel} ${range} · ${best.totalTokens} ${n.tokensUnit}${largest}`);
+    }
+  } else {
+    lines.push(n.regularTitle);
+  }
+
+  lines.push(pressureText(snapshot, {
+    label: n.pressureLabel,
+    windowLabel: n.windowLabel,
+    percentLabel: n.percentLabel,
+  }));
+  lines.push(n.blocksHeader);
+  for (const block of snapshot.surfaceBlocks) {
+    lines.push(` ${blockLine(block, protectedIds, n)}`);
+  }
+  lines.push(n.submitHint);
+  lines.push(n.effectiveHint);
+  return lines.join('\n');
+}
+
+function backoffMultiplier(config: PluginConfig, streak: number): number {
+  return streak >= config.deferThreshold
+    ? Math.min(2 ** streak, config.maxDeferBackoff)
+    : 1;
+}
+
+/**
+ * context_status 全字段渲染（§8.2）：压力/窗口、距下次 nudge 增长量（含退避倍数）、
+ * defer 计数、块表概要（总数/可压总量/保护尾区大小）、最近压缩事务、锁状态。
+ * 缺失字段标 `unknown`，不编造数值（基线未校准、计量无效、窗口缺失等）。
+ */
+export function renderStatus(
+  snapshot: Snapshot,
+  runtime: SessionRuntime,
+  config: PluginConfig,
+  opts: RenderOptions = {},
+): string {
+  const texts = getPromptTexts(opts.locale ?? 'en');
+  const s = texts.status;
+  const lines: string[] = [s.title];
+
+  const stTotal = finiteNumber(snapshot.meter.totalTokens);
+  const stWindowRaw = finiteNumber(snapshot.meter.contextWindow);
+  const stWindow = stWindowRaw !== undefined && stWindowRaw > 0 ? stWindowRaw : undefined;
+  const stPct = stTotal !== undefined && stWindow !== undefined
+    ? ` (${((stTotal / stWindow) * 100).toFixed(1)}%)`
+    : '';
+  lines.push(
+    `${s.pressureLabel}: ${stTotal !== undefined ? String(stTotal) : UNKNOWN_TEXT}${stPct} `
+    + `· ${s.windowLabel}: ${stWindow !== undefined ? String(stWindow) : UNKNOWN_TEXT}`,
+  );
+
+  const total = finiteNumber(snapshot.meter.totalTokens);
+  const baseline = finiteNumber(runtime.baselineTokens);
+  const streak: number = runtime.defer.streak;
+  const multiplier = backoffMultiplier(config, streak);
+  const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow, streak);
+  const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
+  if (total !== undefined && baseline !== undefined) {
+    const growth = total - baseline;
+    const remaining = Math.max(0, threshold - growth);
+    lines.push(
+      `${s.growthLabel}: ${Math.round(growth)} · ${s.thresholdLabel}: ${thresholdText} `
+      + `(${s.backoffLabel} ${multiplier}x) · ${s.remainingLabel}: ${Math.round(remaining)}`,
+    );
+  } else {
+    lines.push(
+      `${s.growthLabel}: ${UNKNOWN_TEXT} · ${s.thresholdLabel}: ${thresholdText} `
+      + `(${s.backoffLabel} ${multiplier}x) · ${s.remainingLabel}: ${UNKNOWN_TEXT}`,
+    );
+  }
+
+  const defer: DeferState = runtime.defer;
+  const pending = defer.pending !== undefined
+    ? `${s.pendingLabel}: step ${defer.pending.step}, turn ${defer.pending.turn === null ? 'null' : String(defer.pending.turn)}`
+    : `${s.pendingLabel}: ${s.noPending}`;
+  lines.push(`${s.deferLabel}: ${streak} · ${pending}`);
+
+  const protectedIds = computeProtectedBlocks(snapshot, config);
+  const compressibleTokens = snapshot.surfaceBlocks
+    .filter((b) => !protectedIds.has(b.id))
+    .reduce((sum, b) => sum + b.tokens, 0);
+  const protectedBlocks = snapshot.surfaceBlocks.filter((b) => protectedIds.has(b.id));
+  const protectedTokens = protectedBlocks.reduce((sum, b) => sum + b.tokens, 0);
+  lines.push(
+    `${s.blocksLabel}: ${snapshot.surfaceBlocks.length} · ${s.compressibleLabel}: ${compressibleTokens} `
+    + `${texts.nudge.tokensUnit} · ${s.protectedTailLabel}: ${protectedBlocks.length} (${protectedTokens} ${texts.nudge.tokensUnit})`,
+  );
+
+  const recent = snapshot.compressTransactions.slice(-5);
+  if (recent.length === 0) {
+    lines.push(`${s.transactionsLabel}: ${s.noTransactions}`);
+  } else {
+    lines.push(`${s.transactionsLabel}:`);
+    for (const tx of recent) {
+      const seqs = tx.shadowedSeqs;
+      const range = seqs.length > 0 ? `seq ${Math.min(...seqs)}..${Math.max(...seqs)}` : UNKNOWN_TEXT;
+      const released = tx.shadowedTokenCount !== undefined ? String(tx.shadowedTokenCount) : UNKNOWN_TEXT;
+      lines.push(` ${tx.compactionId} ${range} · ${s.releasedLabel} ${released} [${tx.origin}]`);
+    }
+  }
+
+  const lockParts: string[] = [`${s.lockLabel}:`];
+  if (snapshot.lock.active !== undefined) {
+    lockParts.push(`${s.lockActive} ${snapshot.lock.active.compactionId} (seq ${snapshot.lock.active.seq})`);
+  }
+  if (snapshot.lock.orphanStart !== undefined) {
+    lockParts.push(`${s.lockOrphan} ${snapshot.lock.orphanStart.compactionId} (seq ${snapshot.lock.orphanStart.seq})`);
+  }
+  if (snapshot.lock.active === undefined && snapshot.lock.orphanStart === undefined) {
+    lockParts.push(s.lockFree);
+  }
+  lines.push(lockParts.join(' '));
+
+  return lines.join('\n');
+}

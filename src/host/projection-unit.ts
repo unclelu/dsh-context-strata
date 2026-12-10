@@ -1,11 +1,11 @@
 /**
- * 投影 unit 注册口径与 plain JSON 序列化约定（设计 §4.2、§10；Task 4 只落口径）。
+ * 投影 unit 注册口径与 plain JSON 序列化约定（设计 §4.2、§10；Task 4 落口径，
+ * Task 6 在 adapter 接线真实注册）。
  *
- * 本文件只冻结 unit 身份（key/stateVersion）与状态序列化形状；真实装配
- * （向宿主 `sessionProjections` 注册 unit、`handle.stateOf` 读取面接线）
- * 在 Task 6 的 adapter 落地——此处不 import 任何宿主类型、不假装已接线。
- * 序列化纪律：状态只许 plain JSON（无 Map/Set/类实例/全文文本，§10），
- * `apply` 未关心的事件必须返回同引用（Task 6 实现时遵守，口径在此登记）。
+ * 本文件冻结 unit 身份（key/stateVersion）与状态序列化形状；注册本体在
+ * `adapter.ts`（消费此口径 + applyCoreEvent）。序列化纪律：状态只许
+ * plain JSON（无 Map/Set/类实例/全文文本，§10），`apply` 未关心事件返回
+ * 同引用（applyCoreEvent 遵守）。
  */
 import type { ProjectionState } from '../core/projection.js';
 
@@ -52,6 +52,14 @@ export function deserializeProjectionState(json: string): ProjectionState {
     historyNodes: (v) => Array.isArray(v),
     shadowedSeqs: (v) => Array.isArray(v),
     checkpointSources: isPlainRecord,
+    // Task 6 增补字段（增量账本：锁/计数/台账），校验口径同步
+    seenNodeEvent: (v) => typeof v === 'boolean',
+    pendingStarts: (v) => Array.isArray(v),
+    pendingSummaries: isPlainRecord,
+    modelStepsCompleted: (v) => typeof v === 'number',
+    compressCompleted: (v) => typeof v === 'number',
+    nativeCompressCompleted: (v) => typeof v === 'number',
+    compressTransactions: (v) => Array.isArray(v),
   };
   for (const [field, ok] of Object.entries(checks)) {
     if (!(field in rec)) {

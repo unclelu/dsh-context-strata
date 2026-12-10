@@ -74,6 +74,8 @@ describe('Snapshot bridge type', () => {
       meter: { totalTokens: 10, contextWindow: 200000 },
       lock: {},
       openTurn: 2,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      compressTransactions: [],
     };
 
     expect(snapshot.bridge.get('b0')).toEqual(['h0']);
@@ -82,6 +84,8 @@ describe('Snapshot bridge type', () => {
     expect(snapshot.openTurn).toBe(2);
     expect(Object.keys(snapshot).sort()).toEqual([
       'bridge',
+      'compressTransactions',
+      'counts',
       'generation',
       'historyBlocks',
       'lock',
@@ -101,6 +105,8 @@ describe('Snapshot bridge type', () => {
       meter: { totalTokens: 0 },
       lock: {},
       openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      compressTransactions: [],
     };
     expect(snapshot.openTurn).toBeNull();
   });

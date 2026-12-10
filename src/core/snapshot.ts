@@ -178,6 +178,19 @@ export function buildSnapshot(
         : {}),
     },
     openTurn: state.openTurn,
+    // M-1/I-2 计数与事务台账：值拷贝透传，冻结于下方收尾段（Task 6）
+    counts: {
+      modelStepsCompleted: state.modelStepsCompleted,
+      compressCompleted: state.compressCompleted,
+      nativeCompressCompleted: state.nativeCompressCompleted,
+    },
+    compressTransactions: state.compressTransactions.map((t) => ({
+      compactionId: t.compactionId,
+      origin: t.origin,
+      shadowedSeqs: [...t.shadowedSeqs],
+      ...(t.shadowedTokenCount !== undefined ? { shadowedTokenCount: t.shadowedTokenCount } : {}),
+      endSeq: t.endSeq,
+    })),
     ...(route !== undefined ? { route: { ...route } } : {}),
   };
   for (const b of snapshot.surfaceBlocks) Object.freeze(b.seqs);
@@ -189,5 +202,11 @@ export function buildSnapshot(
   if (snapshot.lock.active !== undefined) Object.freeze(snapshot.lock.active);
   if (snapshot.lock.orphanStart !== undefined) Object.freeze(snapshot.lock.orphanStart);
   if (snapshot.route !== undefined) Object.freeze(snapshot.route);
+  Object.freeze(snapshot.counts);
+  for (const t of snapshot.compressTransactions) {
+    Object.freeze(t.shadowedSeqs);
+    Object.freeze(t);
+  }
+  Object.freeze(snapshot.compressTransactions);
   return Object.freeze(snapshot) as Snapshot;
 }

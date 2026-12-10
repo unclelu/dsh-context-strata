@@ -1,0 +1,166 @@
+/**
+ * 插件装配层（设计 §4.1/§4.2；Task 6）：薄入口，只做依赖装配与事件接线，
+ * 不含调度判断（判断在 `core/scheduler.decide`，渲染在 `core/render`）。
+ *
+ * pre-step 处理器职责（§6/§6.3，判定点只在 pre-step）：
+ * 1. subagent 会话跳过（义务 7 定案；fork 会话正常调度）；
+ * 2. 取 step 快照；GateResult 失败时原样 `next(payload)` 放行（不阻断模型步）；
+ * 3. M-1 游标差分：runtime.incrementsCursor 与快照累计计数之差即本轮增量，
+ *    恰一次消费（消费后游标随整对象回写）；首次观测无游标时采纳当次计数
+ *    （存量历史不回溯记 defer）；
+ * 4. M-2 投递步排除：deferSkipArmed 时从本次模型步增量扣除 1（S5 落点：
+ *    pre-step 投递次步可见，投递步自身完成不记 defer）；臂只在
+ *    「无 pending 在途 → 本次发出」时置位，重复投递不叠加（保 I-3 口径）；
+ * 5. decide 发出时以 calibrate 快照渲染（§5.3 校准口径），构造 strata-nudge
+ *    消息经 adapter.injectNudge 投递；恒 `return next(payload)`。
+ *
+ * `installStrata` 为可测装配入口（契约测试直调，不经 Service 生命周期，
+ * 规避测试侧 cordis 双实例符号问题）；`ContextStrata` 为真实插件类。
+ */
+import { Service, type Context } from '@deepseek-ai/cordis';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from './config.js';
+import { renderNudgeList } from './core/render.js';
+import { decide, type SessionRuntime } from './core/scheduler.js';
+import { HostAdapter, isGateFailure } from './host/adapter.js';
+import { STRATA_NUDGE_SOURCE } from './host/sources.js';
+import { createStrataSection } from './prompt/section.js';
+import { resolvePromptLocale } from './prompt/text.js';
+import { SessionRuntimeStore } from './runtime.js';
+import { createContextStatusTool } from './tools/status.js';
+
+export interface StrataInstallation {
+  adapter: HostAdapter;
+  store: SessionRuntimeStore;
+  config: PluginConfig;
+  handlePreStep(payload: any, next: any): Promise<any>;
+  dispose(): Promise<void>;
+}
+
+/** 装配全部组件并接线（投影 unit 先行注册，其余服务面缺配时跳过）。 */
+export async function installStrata(
+  ctx: Context,
+  rawConfig?: Partial<PluginConfig>,
+): Promise<StrataInstallation> {
+  const config: PluginConfig = Object.freeze({ ...DEFAULT_PLUGIN_CONFIG, ...(rawConfig ?? {}) });
+  const adapter = new HostAdapter(ctx);
+  await adapter.registerProjectionUnit();
+  const store = new SessionRuntimeStore();
+  const cleanups: Array<() => unknown> = [];
+
+  // 静态 section（服务面可缺配，缺配时不注册）
+  const promptService = (ctx as any).systemPrompt;
+  if (promptService !== undefined && typeof promptService.section === 'function') {
+    const off = promptService.section(createStrataSection(resolvePromptLocale(config.promptLocale)));
+    if (typeof off === 'function') cleanups.push(off);
+  }
+
+  // context_status 工具
+  const toolsService = (ctx as any).tools;
+  if (toolsService !== undefined && typeof toolsService.register === 'function') {
+    const off = toolsService.register(createContextStatusTool({ adapter, store, config }));
+    if (typeof off === 'function') cleanups.push(off);
+  }
+
+  async function handlePreStep(payload: any, next: any): Promise<any> {
+    const agent = payload?.agent;
+    const session = agent?.session;
+    if (session === undefined || session === null) return next(payload);
+    // 义务 7：subagent 会话不调度（不建 runtime、不发 nudge）
+    if (adapter.isSubagentSession(session)) return next(payload);
+
+    const step = typeof payload.step === 'number' ? payload.step : 0;
+    const snapshotResult = adapter.getSnapshot(session, agent, 'step');
+    if (isGateFailure(snapshotResult)) return next(payload);
+    const snapshot = snapshotResult;
+
+    const sessionId = String(session.id);
+    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.totalTokens, step);
+
+    // M-1：累计计数差分（首次观测采纳当次计数为游标）
+    const cursor = runtime.incrementsCursor ?? { ...snapshot.counts };
+    const increments = {
+      modelStepsCompleted: Math.max(0, snapshot.counts.modelStepsCompleted - cursor.modelStepsCompleted),
+      compressCompleted: Math.max(0, snapshot.counts.compressCompleted - cursor.compressCompleted),
+      nativeCompressCompleted: Math.max(0, snapshot.counts.nativeCompressCompleted - cursor.nativeCompressCompleted),
+    };
+
+    // M-2：投递步排除（臂消耗一次性）
+    let armed = runtime.deferSkipArmed === true;
+    if (armed && increments.modelStepsCompleted > 0) {
+      increments.modelStepsCompleted = Math.max(0, increments.modelStepsCompleted - 1);
+      armed = false;
+    }
+
+    const hadPendingBefore = runtime.defer.pending !== undefined;
+    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, step, increments);
+    if (decision !== 'none' && !hadPendingBefore) armed = true;
+
+    const finalRuntime: SessionRuntime = {
+      ...newRuntime,
+      incrementsCursor: { ...snapshot.counts },
+      deferSkipArmed: armed,
+    };
+    store.set(sessionId, finalRuntime);
+
+    if (decision !== 'none') {
+      const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
+      const calibrated = adapter.getSnapshot(session, agent, 'calibrate');
+      const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
+      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale });
+      try {
+        const message = createUserMessage({
+          source: STRATA_NUDGE_SOURCE,
+          content: [{ type: 'text', text }],
+        });
+        adapter.injectNudge(session, message);
+      } catch {
+        // 投递失败不阻断主流程（fire-and-forget，§4.2）
+      }
+    }
+    return next(payload);
+  }
+
+  const offPreStep = (ctx as any).on?.('agent/pre-step', handlePreStep);
+  if (typeof offPreStep === 'function') cleanups.push(offPreStep);
+
+  let disposed = false;
+  return {
+    adapter,
+    store,
+    config,
+    handlePreStep,
+    async dispose(): Promise<void> {
+      if (disposed) return;
+      disposed = true;
+      for (const fn of cleanups.splice(0)) {
+        try { fn(); } catch { /* 清理失败不阻断其余清理 */ }
+      }
+      store.clear();
+      await adapter.dispose();
+    },
+  };
+}
+
+/** 真实插件类：装配委托 installStrata，初始化等待投影 unit 注册完成。 */
+export class ContextStrata extends Service {
+  static inject = ['sessionProjections'];
+
+  #installation: Promise<StrataInstallation> | undefined;
+
+  constructor(ctx: Context, config?: Partial<PluginConfig>) {
+    super(ctx, 'context-strata');
+    this.#installation = installStrata(ctx, config);
+  }
+
+  async [Service.init](): Promise<void> {
+    await this.#installation;
+  }
+
+  async dispose(): Promise<void> {
+    const installation = await this.#installation;
+    await installation?.dispose();
+  }
+}
+
+export default ContextStrata;

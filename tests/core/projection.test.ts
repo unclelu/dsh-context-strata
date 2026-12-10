@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ProjectionAnchorError,
   buildSideMap,
   estimateNodeTokens,
   reduceEvents,
@@ -109,21 +110,26 @@ describe('dual-view accumulation: surface folds on replace, history only grows',
   });
 });
 
-describe('replace fallback when span anchors are absent from the surface', () => {
-  it('falls back to shadowed/source seq-set removal and appends the new node', () => {
+describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall back)', () => {
+  it('throws ProjectionAnchorError instead of a wrong block table', () => {
     const orphanSpan = {
       ...makeReplaceCheckpoint(3, 'c1', [1], 'sum!'),
       surfaceOp: { op: 'replace' as const, startSeq: 99, endSeq: 98 },
     };
-    const state = reduceEvents([
-      makeUser(1, 'u1'),
-      makeAssistant(2, 'a1'),
-      orphanSpan,
-    ]);
-
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([2, 3]);
-    expect(state.shadowedSeqs).toContain(1);
-    expect(state.generation).toBe(1);
+    expect(() =>
+      reduceEvents([
+        makeUser(1, 'u1'),
+        makeAssistant(2, 'a1'),
+        orphanSpan,
+      ]),
+    ).toThrowError(ProjectionAnchorError);
+    expect(() =>
+      reduceEvents([
+        makeUser(1, 'u1'),
+        makeAssistant(2, 'a1'),
+        orphanSpan,
+      ]),
+    ).toThrowError(/anchor missing/);
   });
 
   it('empty stream folds to an empty state', () => {
@@ -136,6 +142,13 @@ describe('replace fallback when span anchors are absent from the surface', () =>
       historyNodes: [],
       shadowedSeqs: [],
       checkpointSources: {},
+      seenNodeEvent: false,
+      pendingStarts: [],
+      pendingSummaries: {},
+      modelStepsCompleted: 0,
+      compressCompleted: 0,
+      nativeCompressCompleted: 0,
+      compressTransactions: [],
     });
   });
 });

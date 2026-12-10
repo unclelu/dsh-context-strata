@@ -1,0 +1,248 @@
+/**
+ * Task 6 红测 — 纯渲染（设计 §6.2 nudge 两档文案、§8.2 context_status 全字段）。
+ *
+ * renderNudgeList(snapshot, config, opts)：
+ * - 常规档须含：当前压力、可压块区间清单（surface 块号 + 每块 token 量 + 保护标记）、
+ *   「用一次 context_compress 批量提交」要点；
+ * - 紧急档须含：触顶警示行 + 收益最大区间前置（出现在清单之前）+ 全量清单。
+ * renderStatus(snapshot, runtime, config, opts)：§8.2 全字段——压力/窗口、距下次
+ * nudge 增长量（含退避倍数）、defer 计数、块表概要、最近压缩事务、锁状态；
+ * 缺失标 `unknown`，含 orphan 显示。
+ *
+ * 全部用 fake 事件流经真实 reducer/snapshot 构建（零宿主 import）。
+ */
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
+import { reduceEvents } from '../../src/core/projection.js';
+import { buildSnapshot } from '../../src/core/snapshot.js';
+import { computeProtectedBlocks, renderNudgeList, renderStatus } from '../../src/core/render.js';
+import { createSessionRuntime, type SessionRuntime } from '../../src/core/scheduler.js';
+import {
+  makeAssistant,
+  makeCompactionEnd,
+  makeCompactionStart,
+  makeReplaceCheckpoint,
+  makeSystem,
+  makeToolResult,
+  makeTurnEnd,
+  makeUser,
+} from '../fixtures/fake-events.js';
+
+const CONFIG: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1000, nudgeCooldownSteps: 5 };
+
+type Ev = Parameters<typeof reduceEvents>[0][number];
+
+/** compaction/summary 事件（fixture 无工厂，内联构造核心层事件）。 */
+function makeSummary(
+  seq: number,
+  compactionId: string,
+  shadowedSeqs: number[],
+  shadowedTokenCount: number,
+): Ev {
+  return {
+    seq,
+    type: 'compaction/summary',
+    text: '',
+    compactionId,
+    shadowedSeqs,
+    shadowedTokenCount,
+  } as Ev;
+}
+
+/** 摘要 fixture 与实现 CoreEvent 的字段扩展对齐（类型断言只为绕 fixture 工厂缺位）。 */
+const asEv = (e: unknown): Ev => e as Ev;
+
+/**
+ * 标准五块面：system 豁免后 b0=user(seq1)，b1=assistant+tool-result(seq2,3)，
+ * b2=user(seq4)，压后检查点 b2'=checkpoint(seq5)，b3=user(seq6)。
+ * tokens 为 ceil(len/4) 占位口径（核心单测层不接宿主计量，M4 在 adapter 层）。
+ */
+function standardSnapshot(meter: { totalTokens: number; contextWindow?: number }) {
+  const state = reduceEvents([
+    makeSystem(0, 'sys!'),
+    makeUser(1, 'user-alpha '.repeat(4)), // 48 chars -> 12
+    makeAssistant(2, 'assistant-beta '.repeat(8)), // 120 -> 30
+    makeToolResult(3, 'tool-result '.repeat(4)), // 48 -> 12 (归 b1)
+    makeUser(4, 'user-gamma! '.repeat(4)), // 48 -> 12
+    makeReplaceCheckpoint(5, 'strata:tx1', [1, 2, 3], 'summary-one '.repeat(2)), // 24 -> 6
+    makeUser(6, 'user-delta! '.repeat(4)), // 48 -> 12
+  ]);
+  return buildSnapshot(state, meter);
+}
+
+function runtimeWith(over: Partial<SessionRuntime>, total = 5000): SessionRuntime {
+  const base = createSessionRuntime(CONFIG, total, 20);
+  return { ...base, ...over };
+}
+
+describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)', () => {
+  it('保护最近 preserveRecentBlocks 个非检查点块 + 最新检查点块', () => {
+    const snap = standardSnapshot({ totalTokens: 5000 });
+    // surface: b0 checkpoint(seq5), b1 user(seq4), b2 user(seq6)
+    const protectedIds = computeProtectedBlocks(snap, CONFIG);
+    expect(protectedIds.has('b0')).toBe(true); // 最新（唯一）检查点
+    expect(protectedIds.has('b2')).toBe(true); // 最近非检查点块
+    expect(protectedIds.has('b1')).toBe(true); // preserve=3 覆盖全部非检查点
+  });
+
+  it('preserveRecentBlocks=1 时只保最新非检查点块与最新检查点块', () => {
+    const snap = standardSnapshot({ totalTokens: 5000 });
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+    const protectedIds = computeProtectedBlocks(snap, cfg);
+    expect(protectedIds.has('b2')).toBe(true);
+    expect(protectedIds.has('b0')).toBe(true);
+    expect(protectedIds.has('b1')).toBe(false);
+  });
+});
+
+describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
+  const snap = standardSnapshot({ totalTokens: 5000, contextWindow: 200000 });
+  const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
+
+  it('含当前压力（总量 + 窗口占比）', () => {
+    expect(text).toContain('5000');
+    expect(text).toContain('200000');
+  });
+
+  it('列出每个 surface 块：块号、每块 token 量、保护标记', () => {
+    // b1 = user(seq4) 12 tokens，未保护；b2 12 tokens 受保护；b0 检查点 6 tokens 受保护
+    expect(text).toContain('b1');
+    expect(text).toContain('b2');
+    expect(text).toMatch(/protected/i);
+    const lines = text.split('\n');
+    const b1Line = lines.find((l) => l.includes('b1')) ?? '';
+    expect(b1Line).toContain('12');
+    expect(b1Line.toLowerCase()).not.toContain('protected');
+    const b2Line = lines.find((l) => l.includes('b2') && l.toLowerCase().includes('protected')) ?? '';
+    expect(b2Line).toContain('protected');
+  });
+
+  it('含「一次 context_compress 批量提交」要点与下一步生效口径', () => {
+    expect(text).toContain('context_compress');
+    expect(text.toLowerCase()).toMatch(/batch|one (call|submit)|一次/);
+    expect(text.toLowerCase()).toMatch(/next step|下一步/);
+  });
+
+  it('zh 档含对应要点（context_compress 标记与保护标记不随语言丢失）', () => {
+    const zh = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'zh' });
+    expect(zh).toContain('context_compress');
+    expect(zh).toContain('保护');
+    expect(zh).toContain('b1');
+  });
+});
+
+describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
+  it('触顶警示前置 + 收益最大区间在清单之前前置 + 仍含全量清单', () => {
+    // b0 小、b1 巨大(user 长文本)、b2 中；preserve=0 不保护尾区以便 b1 成最大收益
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'tiny'),
+      makeUser(2, 'huge-block '.repeat(40)), // 440 chars -> 110
+      makeUser(3, 'mid-size '.repeat(10)), // 90 -> 23
+    ]);
+    const snap = buildSnapshot(state, { totalTokens: 96000, contextWindow: 100000 });
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
+    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
+    const lines = text.split('\n');
+
+    // 首行触顶语（en 设计原文要点："上下文即将触顶——请先压缩再继续工作"）
+    expect(lines[0].toLowerCase()).toMatch(/touch|about to|exhaust|即将触顶|触顶/);
+    expect(text).toContain('context_compress');
+
+    // 收益最大区间（b1，110 tokens）前置：出现在正文清单标题行之前
+    const headerIdx = lines.findIndex((l) => /blocks|清单|list/i.test(l) && !l.includes('110'));
+    const firstB1 = lines.findIndex((l) => l.includes('b1'));
+    expect(firstB1).toBeGreaterThanOrEqual(0);
+    expect(firstB1).toBeLessThan(headerIdx === -1 ? lines.length : headerIdx + 1);
+    expect(lines[firstB1]).toContain('110');
+
+    // 全量清单仍含 b0/b2
+    expect(text).toContain('b0');
+    expect(text).toContain('b2');
+  });
+});
+
+describe('renderStatus (§8.2 全字段表)', () => {
+  function txSnapshot(meter: { totalTokens: number; contextWindow?: number }) {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-one '.repeat(4)),
+      makeAssistant(2, 'assistant-two '.repeat(4)),
+      makeUser(3, 'user-three '.repeat(4)),
+      asEv(makeCompactionStart(4, 'strata:tx9', 0)),
+      makeSummary(5, 'strata:tx9', [1], 321),
+      // 检查点正常替换 seq1-2（span 锚点在 surface 上）
+      makeReplaceCheckpoint(6, 'strata:tx9', [1, 2], 'sum'.repeat(4)),
+      asEv(makeCompactionEnd(7, 'strata:tx9', 0)),
+      makeUser(8, 'user-tail '.repeat(4)),
+    ]);
+    return buildSnapshot(state, meter);
+  }
+
+  it('压力/窗口、增长与阈值（含退避倍数）、defer、块概要、压缩事务、锁状态全在', () => {
+    const snap = txSnapshot({ totalTokens: 6000, contextWindow: 200000 });
+    // streak=3 达 deferThreshold -> 倍数 min(2^3, maxDeferBackoff=8)=8 -> 阈值 8000
+    const rt = runtimeWith({ baselineTokens: 5000, defer: { streak: 3, pending: { step: 18, turn: 0 } } });
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+
+    expect(text).toContain('6000'); // 当前压力
+    expect(text).toContain('200000'); // 窗口
+    expect(text).toContain('8000'); // 有效阈值（退避后）
+    expect(text).toMatch(/8x|×8|multiplier 8|backoff/i); // 退避倍数明示
+    expect(text).toContain('3'); // defer streak
+    // 块表概要：总数 / 可压总量 / 保护尾区大小
+    expect(text).toContain('strata:tx9'); // 最近压缩事务 id
+    expect(text).toContain('321'); // 释放量
+    expect(text.toLowerCase()).toMatch(/lock|free|无锁|空闲/);
+  });
+
+  it('orphan start 时锁状态显示 ORPHAN_START 与事务 id', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-one '.repeat(4)),
+      asEv(makeCompactionStart(2, 'native-orphan-1', 0)),
+      asEv(makeTurnEnd(3, 0)),
+    ]);
+    const snap = buildSnapshot(state, { totalTokens: 1000, contextWindow: 200000 });
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
+    expect(text).toContain('ORPHAN_START');
+    expect(text).toContain('native-orphan-1');
+  });
+
+  it('active 锁时显示 LOCKED 与事务 id', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-one '.repeat(4)),
+      asEv(makeCompactionStart(2, 'tx-active', 0)),
+    ]);
+    const snap = buildSnapshot(state, { totalTokens: 1000, contextWindow: 200000 });
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
+    expect(text).toContain('LOCKED');
+    expect(text).toContain('tx-active');
+  });
+
+  it('缺失字段标 unknown：缺窗口、计量非有限、基线未校准', () => {
+    const snap = txSnapshot({ totalTokens: Number.NaN });
+    const rt = runtimeWith({ baselineTokens: Number.NaN });
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    expect(text).toContain('unknown');
+    // 至少三处缺失面各自命中 unknown（压力/窗口/增长余量）
+    const unknownCount = text.split('unknown').length - 1;
+    expect(unknownCount).toBeGreaterThanOrEqual(3);
+  });
+
+  it('无压缩事务时事务区标 unknown/无（不编造记录）', () => {
+    const snap = standardSnapshot({ totalTokens: 5000, contextWindow: 200000 });
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
+    expect(text.toLowerCase()).toMatch(/unknown|none|no recent|无最近|暂无/);
+  });
+
+  it('zh 档状态字段同样齐全（锁/块/事务要点）', () => {
+    const snap = txSnapshot({ totalTokens: 6000, contextWindow: 200000 });
+    const rt = runtimeWith({ baselineTokens: 5000, defer: { streak: 1 } });
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
+    expect(text).toContain('6000');
+    expect(text).toContain('strata:tx9');
+    expect(text).toContain('321');
+  });
+});

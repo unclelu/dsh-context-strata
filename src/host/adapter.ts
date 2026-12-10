@@ -1,0 +1,492 @@
+/**
+ * 宿主适配层（设计 §4.1/§4.2；Task 6 落地）：唯一解释宿主契约的层，
+ * 除本文件与入口层（index.ts 的 createUserMessage/Service 基类）外，
+ * 任何 src 文件不得 import `dsh-*`（测试除外）。核心层只见译文类型。
+ *
+ * 五动作定案签名（Task 3 §4.2）：
+ * - `getSnapshot(session, agent?, intent?)` — 一份不可变快照；
+ *   `intent='step'`（默认）增量计量，`'calibrate'` 在快照构建内调一次全量
+ *   `measure()`（M-8：校准触发归快照构建，调用方永不单独调 measure）。
+ *   一处签名扩展登记：返回 `SnapshotResult = Snapshot | (GateResult & {ok:false})`
+ *   ——§4.1 硬规则 3（错误只以结构化回执越界）+ Task 6 M1 裁决（锚点缺失须回
+ *   结构化失败而非裸抛/错误块表）要求此通道；原定案裸 `Snapshot` 无法表达。
+ * - `appendBatch(session, inputs)` — 过适配层锁门（LOCKED/ORPHAN_START，
+ *   foldCompactionLock 同口径）后一次 `session.append` 批量落盘；
+ *   §10 适配层锁门归属（S4b：Session.append 零校验）。
+ * - `injectNudge(session, msg)` — 经 `ctx.agents.get(session.id)` 解析 agent
+ *   后 `agent.inject(msg)`；Session 本身无 inject（rc.5 实测），agent 未找到
+ *   时 fire-and-forget 静默跳过（§4.2 义务登记）。
+ * - `getRoute(session, agent?)` — 定义为 `getSnapshot(...).route`（单源，
+ *   第二信源直查禁止）；双缺失 → null，调用方落盘前拒 NO_ROUTE。
+ * - `registerProjectionUnit()` — 初始化时 await 注册 host-only unit
+ *   （key `context-strata:blocks`，stateVersion 1，plain JSON）。
+ *
+ * 宿主事件 → CoreEvent 翻译（`translateSessionEvent`，M5 契约）：
+ * 分段权威字段是译文 `nodeKind`（见 core/projection.ts 文件头登记）。
+ * 检查点识别：消息 source.kind === 'compact-checkpoint'（与宿主
+ * `isCompactCheckpointSource` 同口径的 kind 判定，适配层内解释一次）。
+ * 未知宿主节点形态（带 surfaceOp 或可派生消息但 type 不在已知集）→
+ * `nodeKind: 'unknown'` fail-closed（G9 兜底链的译文端）。
+ *
+ * M4 计量接线：翻译期对节点消息调用宿主 `tokenMeter.estimateMessage`
+ * 定价写入 `CoreEvent.tokens`，与 `measure().nodes[].heuristicTokens`
+ * 逐块同口径（surface-fold 的 planSurfaceTokens 同式）；tokenMeter 未装配
+ * 时 tokens 缺失，reducer 回退占位口径（纯测试路径）。
+ */
+import type { Context } from '@deepseek-ai/cordis';
+import type { UserMessage } from '@deepseek-ai/dsh-llm';
+import type { Session } from '@deepseek-ai/dsh-session';
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
+import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate';
+import { z } from 'zod';
+import {
+  ProjectionAnchorError,
+  STRATA_COMPACTION_ID_PREFIX,
+  applyCoreEvent,
+  emptyProjectionState,
+  type ProjectionState,
+} from '../core/projection.js';
+import { buildSnapshot } from '../core/snapshot.js';
+import type {
+  CoreEvent,
+  CoreNodeKind,
+  GateResult,
+  Snapshot,
+  SnapshotRoute,
+} from '../core/types.js';
+import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
+import './sources.js';
+
+/** 批量落盘输入：宿主 append 元组 `[type, data, intent?]`（意图含 surfaceOp/sourceEventSeqs）。 */
+export type AppendInput = readonly [type: string, data: unknown, intent?: unknown];
+
+/** appendBatch 五动作回执（§4.2 定案形状）。 */
+export type AppendResult = { ok: true; seqs: number[] } | (GateResult & { ok: false });
+
+/** getSnapshot 回执（签名扩展登记见文件头）。 */
+export type SnapshotResult = Snapshot | (GateResult & { ok: false });
+
+export function isGateFailure(r: SnapshotResult): r is GateResult & { ok: false } {
+  return (r as { ok?: unknown }).ok === false;
+}
+
+/** agent 入参的最小结构面（只需 options 供 route 回落；session 供调用方校验）。 */
+export interface AgentLike {
+  options?: { provider?: string | undefined; model?: string | undefined };
+  session?: Session;
+}
+
+/** 会话头最小结构面（义务 7 子会话判别登记见 isSubagentSession）。 */
+export interface SessionHeaderLike {
+  origin?: string | undefined;
+  delegationDepth?: number | undefined;
+  isSeeded?: boolean | undefined;
+}
+
+export interface SessionLike {
+  id: unknown;
+  header?: SessionHeaderLike;
+}
+
+/** 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。 */
+export function mintStrataCompactionId(): string {
+  const rand = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  return `${STRATA_COMPACTION_ID_PREFIX}${Date.now().toString(36)}-${rand}`;
+}
+
+/** 宿主会话事件的最小结构面（翻译入口；真实事件与受控样本同走此面）。 */
+export interface HostSessionEventLike {
+  seq: number;
+  type: string;
+  data?: Record<string, unknown>;
+  surfaceOp?: { op?: unknown; startSeq?: unknown; endSeq?: unknown } | string;
+  sourceEventSeqs?: readonly unknown[];
+}
+
+type MessageEstimator = (message: unknown) => number;
+
+/** 宿主 `deriveEventMessage` 同口径的消息派生（surface.ts 实测形状）：空内容系统类消息 → null。 */
+function deriveHostMessage(event: HostSessionEventLike): Record<string, unknown> | null {
+  const data = event.data ?? {};
+  switch (event.type) {
+    case 'user/message':
+      return data;
+    case 'system/message':
+    case 'developer/message':
+    case 'assistant/message': {
+      const msg = data.message as Record<string, unknown> | undefined;
+      if (msg === undefined || msg === null) return null;
+      const content = Array.isArray(msg.content) ? msg.content : [];
+      return content.length === 0 ? null : msg;
+    }
+    case 'tool/result': {
+      const msg = data.message as Record<string, unknown> | undefined;
+      return msg ?? null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** 消息文本提取：text blocks 拼接（与 side-map 原文口径一致）。 */
+function extractText(message: Record<string, unknown> | null): string {
+  if (message === null) return '';
+  const content = Array.isArray(message.content) ? (message.content as Record<string, unknown>[]) : [];
+  let out = '';
+  for (const block of content) {
+    if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+      out += block.text;
+    }
+  }
+  return out;
+}
+
+/**
+ * 宿主事件 → CoreEvent 翻译（契约解释点，adapter 测试锁定 M5 口径）。
+ * `estimateTokens` 缺省时节点 tokens 不填（reducer 占位回退）。
+ */
+export function translateSessionEvent(
+  event: HostSessionEventLike,
+  estimateTokens?: MessageEstimator,
+): CoreEvent {
+  const data: Record<string, unknown> = event.data ?? {};
+  const message = deriveHostMessage(event);
+  const source = (message?.source ?? undefined) as Record<string, unknown> | undefined;
+  const sourceKind = typeof source?.kind === 'string' ? source.kind : undefined;
+
+  let nodeKind: CoreNodeKind | undefined;
+  if (sourceKind === 'compact-checkpoint') {
+    nodeKind = 'checkpoint';
+  } else if (event.type === 'system/message') {
+    nodeKind = 'system';
+  } else if (event.type === 'developer/message') {
+    nodeKind = 'developer';
+  } else if (event.type === 'user/message') {
+    nodeKind = 'user';
+  } else if (event.type === 'assistant/message') {
+    nodeKind = 'assistant';
+  } else if (event.type === 'tool/result') {
+    nodeKind = 'tool-result';
+  } else if (event.surfaceOp !== undefined) {
+    // M5 fail-closed：带 surface 语义但 type 不在已知集 → unknown（G9 兜底）
+    nodeKind = 'unknown';
+  }
+
+  const text = extractText(message);
+
+  let tokens: number | undefined;
+  if (nodeKind !== undefined) {
+    if (message === null) {
+      tokens = 0;
+    } else if (estimateTokens !== undefined) {
+      const priced = estimateTokens(message);
+      tokens = typeof priced === 'number' && Number.isFinite(priced) && priced >= 0 ? priced : undefined;
+    }
+  }
+
+  const rawCompactionId = data.compactionId ?? source?.compactionId;
+  const compactionId = rawCompactionId !== undefined && rawCompactionId !== null
+    ? String(rawCompactionId)
+    : undefined;
+
+  const turnRaw = data.turn;
+  const turn = typeof turnRaw === 'number' ? turnRaw : turnRaw === null ? null : undefined;
+
+  const shadowedSeqs = Array.isArray(data.shadowedSeqs)
+    ? (data.shadowedSeqs as unknown[]).map((v) => Number(v))
+    : undefined;
+  const shadowedTokenCount = typeof data.shadowedTokenCount === 'number' && Number.isFinite(data.shadowedTokenCount)
+    ? data.shadowedTokenCount
+    : undefined;
+
+  const op = event.surfaceOp;
+  const surfaceOp = op !== undefined && typeof op === 'object' && op !== null && op.op === 'replace'
+    ? { op: 'replace' as const, startSeq: Number(op.startSeq), endSeq: Number(op.endSeq) }
+    : undefined;
+
+  return {
+    seq: event.seq,
+    type: event.type,
+    ...(nodeKind !== undefined ? { nodeKind } : {}),
+    text,
+    ...(event.sourceEventSeqs !== undefined
+      ? { sourceEventSeqs: [...event.sourceEventSeqs].map((v) => Number(v)) }
+      : {}),
+    ...(surfaceOp !== undefined ? { surfaceOp } : {}),
+    ...(compactionId !== undefined ? { compactionId } : {}),
+    ...(turn !== undefined ? { turn } : {}),
+    ...(shadowedSeqs !== undefined ? { shadowedSeqs } : {}),
+    ...(shadowedTokenCount !== undefined ? { shadowedTokenCount } : {}),
+    ...(data.error !== undefined ? { error: true } : {}),
+    ...(tokens !== undefined ? { tokens } : {}),
+  };
+}
+
+/** 投影状态 zod schema（注册面）：与 ProjectionState 形状逐字对齐，strict 防漂移。 */
+function projectionStateSchema() {
+  const node = z.object({ seq: z.number(), kind: z.string(), tokens: z.number() }).strict();
+  const lockRef = z.object({ compactionId: z.string(), seq: z.number() }).strict();
+  return z.object({
+    generation: z.number(),
+    openTurn: z.union([z.number(), z.null()]),
+    lock: z.object({
+      active: lockRef.optional(),
+      orphanStart: lockRef.optional(),
+    }).strict(),
+    surfaceNodes: z.array(node),
+    historyNodes: z.array(node),
+    shadowedSeqs: z.array(z.number()),
+    checkpointSources: z.record(z.string(), z.array(z.number())),
+    seenNodeEvent: z.boolean(),
+    pendingStarts: z.array(z.object({
+      compactionId: z.string(),
+      seq: z.number(),
+      sawTurnEndAfter: z.boolean(),
+      superseded: z.boolean(),
+    }).strict()),
+    pendingSummaries: z.record(z.string(), z.object({
+      shadowedSeqs: z.array(z.number()),
+      shadowedTokenCount: z.number().optional(),
+    }).strict()),
+    modelStepsCompleted: z.number(),
+    compressCompleted: z.number(),
+    nativeCompressCompleted: z.number(),
+    compressTransactions: z.array(z.object({
+      compactionId: z.string(),
+      origin: z.enum(['plugin', 'native']),
+      shadowedSeqs: z.array(z.number()),
+      shadowedTokenCount: z.number().optional(),
+      endSeq: z.number(),
+    }).strict()),
+  }).strict();
+}
+
+/** route 解析链（§9）：requestHeader().config（双非空）> agent.options；双缺失 undefined。 */
+function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | undefined {
+  try {
+    const config = session.requestHeader?.()?.config as
+      | { provider?: unknown; model?: unknown }
+      | undefined;
+    if (config !== undefined && config.provider && config.model) {
+      return { provider: String(config.provider), model: String(config.model) };
+    }
+  } catch {
+    // header 读取失败按缺失降级，走 agent 回落
+  }
+  const options = agent?.options;
+  if (options !== undefined && options.provider && options.model) {
+    return { provider: options.provider, model: options.model };
+  }
+  return undefined;
+}
+
+/**
+ * 宿主适配器（无状态门面：ctx 持有、session 显式传入，§4.2）。
+ * 构造时可注入既有 handle（测试接缝：M1 锚点错误路径以 stub handle 锁定）；
+ * 正常路径经 `registerProjectionUnit()` 取得。
+ */
+export class HostAdapter {
+  readonly #ctx: Context;
+  #handle: ProjectionHandle<ProjectionState> | undefined;
+
+  constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
+    this.#ctx = ctx;
+    this.#handle = handle;
+  }
+
+  /** tokenMeter 服务面（缺配时 undefined，计量走占位回退）。 */
+  get #tokenMeter(): any {
+    return (this.#ctx as any).tokenMeter as any;
+  }
+
+  /** 节点计量器：宿主 estimateMessage（M4）；未装配时 undefined。 */
+  get #estimator(): MessageEstimator | undefined {
+    const meter = this.#tokenMeter;
+    if (meter === undefined || typeof meter.estimateMessage !== 'function') return undefined;
+    return (message: unknown) => meter.estimateMessage(message) as number;
+  }
+
+  /** 初始化时注册投影 unit（host-only，无 wire）；重复调用返回既有 handle。 */
+  async registerProjectionUnit(): Promise<ProjectionHandle<ProjectionState>> {
+    if (this.#handle !== undefined) return this.#handle;
+    const registry = (this.#ctx as any).sessionProjections;
+    if (registry === undefined || typeof registry.register !== 'function') {
+      throw new Error('PROJECTION_REGISTRY_UNAVAILABLE: ctx.sessionProjections.register not available');
+    }
+    const definition = {
+      key: PROJECTION_UNIT_KEY,
+      stateVersion: PROJECTION_STATE_VERSION,
+      stateSchema: projectionStateSchema(),
+      init: (): ProjectionState => emptyProjectionState(),
+      apply: (state: ProjectionState, event: unknown): ProjectionState =>
+        applyCoreEvent(state, translateSessionEvent(event as HostSessionEventLike, this.#estimator)),
+    };
+    this.#handle = (await registry.register(definition)) as ProjectionHandle<ProjectionState>;
+    return this.#handle;
+  }
+
+  /** 释放投影 handle（插件 dispose 路径调用；框架保留 fold 面，见 S7）。 */
+  async dispose(): Promise<void> {
+    const handle = this.#handle;
+    this.#handle = undefined;
+    await (handle as any)?.dispose?.();
+  }
+
+  /**
+   * 子会话判别（义务 7 定案，探针证据见 adapter.test）：`header.origin ===
+   * 'subagent'`（父会话 presence 本身不分类，宿主 SessionHeader 注释定案）
+   * 或 `delegationDepth > 0`。fork 会话（isSeeded）不属此类（投影重放正常，
+   * 探针实测与父一致），工具在该类会话可见。
+   */
+  isSubagentSession(session: SessionLike): boolean {
+    const header = session.header;
+    if (header === undefined) return false;
+    if (header.origin === 'subagent') return true;
+    return typeof header.delegationDepth === 'number' && header.delegationDepth > 0;
+  }
+
+  /**
+   * 一份快照（§4.2）：`intent='step'` 增量计量（投影节点 tokens 和 + tools 估算），
+   * `'calibrate'` 改用全量 `measure().totalTokens`（快照构建内唯一校准点）。
+   * 窗口恒取 tokenMeter contextPressure 面（缺配/缺失 → meter 不带窗口）。
+   * 锚点缺失等投影错误回结构化失败（M1），不抛裸异常、不返回错误块表。
+   */
+  getSnapshot(session: Session, agent?: AgentLike, intent: 'step' | 'calibrate' = 'step'): SnapshotResult {
+    try {
+      if (this.#handle === undefined) {
+        return {
+          ok: false,
+          code: 'PROJECTION_NOT_REGISTERED',
+          detail: 'projection unit not registered; call registerProjectionUnit() first',
+          retryable: true,
+        };
+      }
+      const state = this.#handle.stateOf(session) as ProjectionState;
+
+      let contextWindow: number | undefined;
+      try {
+        const pressure = this.#tokenMeter?.contextPressure?.(session) as
+          | { contextWindow?: number }
+          | undefined;
+        if (pressure?.contextWindow !== undefined && Number.isFinite(pressure.contextWindow)) {
+          contextWindow = pressure.contextWindow;
+        }
+      } catch {
+        contextWindow = undefined;
+      }
+
+      let totalTokens: number;
+      if (intent === 'calibrate') {
+        totalTokens = this.#tokenMeter.measure(session).totalTokens as number;
+      } else {
+        const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
+        let toolsTokens = 0;
+        try {
+          const header = session.requestHeader?.() as any;
+          if (header?.tools !== undefined && header?.tools !== null) {
+            toolsTokens = estimateToolsTokens(header);
+          }
+        } catch {
+          toolsTokens = 0;
+        }
+        totalTokens = surfaceTokens + toolsTokens;
+      }
+
+      return buildSnapshot(
+        state,
+        contextWindow !== undefined ? { totalTokens, contextWindow } : { totalTokens },
+        resolveRoute(session, agent),
+      );
+    } catch (err) {
+      if (err instanceof ProjectionAnchorError) {
+        return {
+          ok: false,
+          code: 'PROJECTION_ANCHOR_MISSING',
+          detail: err.message,
+          retryable: false,
+        };
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, code: 'PROJECTION_READ_FAILED', detail, retryable: true };
+    }
+  }
+
+  /**
+   * route 单源（§4.2）：定义为 getSnapshot(session, agent).route。
+   * 快照构建失败时回 null（调用方 NO_ROUTE 前置拒绝）。
+   */
+  getRoute(session: Session, agent?: AgentLike): SnapshotRoute | null {
+    const result = this.getSnapshot(session, agent);
+    if (isGateFailure(result)) return null;
+    return result.route ?? null;
+  }
+
+  /**
+   * 批量落盘（§4.2/§10 锁门归属）：落盘前以投影 fold 锁状态过门——
+   * active → LOCKED（可重试）；orphanStart → ORPHAN_START（G4，不自补）；
+   * 过门后一次 `session.append` 批量提交（宿主整批校验，失败零落盘）。
+   */
+  appendBatch(session: Session, inputs: readonly AppendInput[]): AppendResult {
+    let state: ProjectionState;
+    try {
+      if (this.#handle === undefined) {
+        return {
+          ok: false,
+          code: 'PROJECTION_NOT_REGISTERED',
+          detail: 'projection unit not registered; call registerProjectionUnit() first',
+          retryable: true,
+        };
+      }
+      state = this.#handle.stateOf(session) as ProjectionState;
+    } catch (err) {
+      if (err instanceof ProjectionAnchorError) {
+        return { ok: false, code: 'PROJECTION_ANCHOR_MISSING', detail: err.message, retryable: false };
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, code: 'PROJECTION_READ_FAILED', detail, retryable: true };
+    }
+
+    if (state.lock.active !== undefined) {
+      return {
+        ok: false,
+        code: 'LOCKED',
+        detail: `compaction ${state.lock.active.compactionId} in flight (seq ${state.lock.active.seq})`,
+        retryable: true,
+      };
+    }
+    if (state.lock.orphanStart !== undefined) {
+      return {
+        ok: false,
+        code: 'ORPHAN_START',
+        detail: `orphan compaction start ${state.lock.orphanStart.compactionId} (seq ${state.lock.orphanStart.seq}); refusing new transaction`,
+        retryable: false,
+      };
+    }
+
+    try {
+      const committed = (session.append as (x: unknown) => unknown)(inputs as unknown);
+      const events = Array.isArray(committed) ? committed : [committed];
+      const seqs = events.map((e) => Number((e as { seq: unknown }).seq));
+      return { ok: true, seqs };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, code: 'APPEND_FAILED', detail, retryable: false };
+    }
+  }
+
+  /**
+   * nudge 注入（§4.2；wrapper around agent.inject）：经 agents 注册表以
+   * 共享 agent/session id 解析 agent；Session 无 inject（rc.5 实测）；
+   * agent 未找到（探针/无 agent 会话）时静默跳过——fire-and-forget 义务登记。
+   */
+  injectNudge(session: Session, message: UserMessage): void {
+    try {
+      const agent = (this.#ctx as any).agents?.get?.(session.id) as
+        | { inject?: (m: UserMessage) => void }
+        | undefined;
+      agent?.inject?.(message);
+    } catch {
+      // 投递失败不阻断主流程（fire-and-forget）
+    }
+  }
+}

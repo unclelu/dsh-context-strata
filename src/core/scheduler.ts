@@ -56,11 +56,32 @@ export interface DeferState {
  * 较大者，§6.1 及 decide 内注释的维护口径）；非有限值（如 NaN）表示
  * 尚未以真实计量校准，decide 首轮只校准不发送。
  */
+/** 投影累计计数的入口游标（M-1 恰一次消费账本，Task 6）：入口层差分后回写整对象。 */
+export interface IncrementsCursor {
+  modelStepsCompleted: number;
+  compressCompleted: number;
+  nativeCompressCompleted: number;
+}
+
 export interface SessionRuntime {
   baselineTokens: number;
   lastNudgeStep: number;
   defer: DeferState;
   configSnapshot: PluginConfig;
+  /**
+   * 增量游标（Task 6 M-1，入口层持有）：上次 decide 消费到的快照累计计数。
+   * 由入口层差分出 StepIncrements 后随 newRuntime「整对象携带」回写；
+   * decide 本身只透传不消费（纯函数纪律，Task 5 M-5）。首次观测时由入口层
+   * 以当次快照 counts 采纳（存量历史不回溯记 defer）。
+   */
+  incrementsCursor?: IncrementsCursor;
+  /**
+   * 投递步排除臂（Task 6 M-2，入口层持有）：true 时入口层从本次模型步增量中
+   * 扣除 1（投递步自身的完成不记 defer，S5 落点语义）。仅当某次投递发生在
+   * 无 pending 在途时置臂（布尔单臂，重复投递不叠加、不刷新——保留 I-3 紧急档
+   * 连带口径下后续步骤照常计数）。
+   */
+  deferSkipArmed?: boolean;
 }
 
 /**
@@ -72,6 +93,12 @@ export interface StepIncrements {
   modelStepsCompleted?: number;
   /** 本插件 context_compress 成功落盘数（>0 时清零 streak/pending 并重置基线）。 */
   compressCompleted?: number;
+  /**
+   * 原生压缩成功落盘数（Task 6 I-2 信号位）：>0 时仅重锚基线（§6.1 裁决），
+   * 不清 streak/pending。信号缺失（上游未接线）时按 0 处理——fail-closed
+   * 退化为「仅认本插件 compress」口径。
+   */
+  nativeCompressCompleted?: number;
 }
 
 /** 调度决策：不发 / 常规档 / 紧急档（§6.2 两档；emergency 为纯文本档，硬底线是原生自动压缩，§11）。 */
@@ -199,14 +226,21 @@ export function decide(
       // 推进（信号不丢），基线侧重锚延至首个有效计量（信号也不丢）。
       baseline = Number.NaN;
     }
-    // I-2 登记（controller 裁决，Task 6 落地）：基线侧「成功压缩」口径含原生
-    // 压缩——原生事务成功后也应重锚基线（否则压后基线停在高位、增长量被低估）。
-    // Task 6 将拆 `nativeCompressCompleted` 信号位：驱动与此处相同的基线重锚、
-    // 但不清 streak/pending（原生压缩不证明模型响应了 nudge）。本轮只登记，
-    // `compressCompleted` 仍只数本插件事务，不预支信号位。
-  } else if (pending !== undefined && modelSteps > 0) {
-    streak += 1;
-    pending = undefined;
+    // I-2 已落地（Task 6）：原生完成走下方 else 分支的信号位，只重锚基线、
+    // 不清 streak/pending；本分支（插件 compress）独占清零语义。
+  } else {
+    if (pending !== undefined && modelSteps > 0) {
+      streak += 1;
+      pending = undefined;
+    }
+    const natives = positiveCount(increments?.nativeCompressCompleted);
+    if (natives > 0) {
+      // I-2：原生压缩成功后基线须与事实计量一致（§6.1 注「不得等长过旧高基线」）：
+      // 直接以当前计量重锚（与插件分支同式），不取 max——旧基线是压前水位，
+      // max(old,total) 会把压后增长系统性低估。计量缺失时镜像 I-1 置 NaN
+      // 待校准哨兵（信号不丢、下一有效计量只校准不发送）。
+      baseline = meterValid ? total : Number.NaN;
+    }
   }
 
   const build = (decision: NudgeDecision): DecideResult => ({
@@ -219,6 +253,14 @@ export function decide(
         ...(pending !== undefined ? { pending: { ...pending } } : {}),
       },
       configSnapshot: runtime.configSnapshot,
+      // 入口层账本字段只透传（decide 不消费，Task 6 M-1/M-2）：携带缺失时不建键，
+      // 保持既有全对象断言形状不变。
+      ...(runtime.incrementsCursor !== undefined
+        ? { incrementsCursor: { ...runtime.incrementsCursor } }
+        : {}),
+      ...(runtime.deferSkipArmed !== undefined
+        ? { deferSkipArmed: runtime.deferSkipArmed }
+        : {}),
     },
   });
 

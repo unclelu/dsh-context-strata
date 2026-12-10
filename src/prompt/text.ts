@@ -1,0 +1,203 @@
+/**
+ * 文案资源（设计 §7）：宿主无 i18n 通道面，静态 section 与 nudge/status
+ * 两版文案（zh/en）由本文件提供，`promptLocale` 配置选择
+ * （`auto` 读进程 locale，读不到回退 en）。
+ *
+ * 本文件只放纯字符串资源（无宿主 import），渲染拼装在 core/render.ts。
+ * §7 纪律：常驻 section 只放四类不变文本（哲学/工具用法/摘要规范/恢复面），
+ * 动态数字一律不进 system prompt。
+ */
+import type { PluginConfig } from '../config.js';
+
+export type PromptLocale = 'zh' | 'en';
+export type PromptLocaleSetting = PluginConfig['promptLocale'];
+
+export interface NudgeTexts {
+  regularTitle: string;
+  emergencyTitle: string;
+  pressureLabel: string;
+  windowLabel: string;
+  percentLabel: string;
+  blocksHeader: string;
+  protectedMark: string;
+  tierLabel: string;
+  maxBenefitLabel: string;
+  submitHint: string;
+  effectiveHint: string;
+  tokensUnit: string;
+}
+
+export interface StatusTexts {
+  title: string;
+  pressureLabel: string;
+  windowLabel: string;
+  growthLabel: string;
+  thresholdLabel: string;
+  remainingLabel: string;
+  backoffLabel: string;
+  deferLabel: string;
+  pendingLabel: string;
+  noPending: string;
+  blocksLabel: string;
+  compressibleLabel: string;
+  protectedTailLabel: string;
+  transactionsLabel: string;
+  noTransactions: string;
+  releasedLabel: string;
+  lockLabel: string;
+  lockFree: string;
+  lockActive: string;
+  lockOrphan: string;
+}
+
+/** 字段缺失标记（§8.2）：两语言同字面 `unknown`，不编造数值。 */
+export const UNKNOWN_TEXT = 'unknown';
+
+export interface PromptTexts {
+  section: string;
+  nudge: NudgeTexts;
+  status: StatusTexts;
+  hiddenInSubagent: string;
+  unknowns: string;
+}
+
+const ZH_SECTION = [
+  '## 上下文管理（strata）',
+  '对话变长是常态。以下约定帮助你在不丢失关键信息的前提下管理上下文窗口。',
+  '',
+  '### 何时压缩',
+  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩；不确定就先留着，插件会在增长到阈值时提醒你（nudge）。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。',
+  'PTC 预设下不要直调顶层工具：经 `run_code` 以子调用形式调用同名工具（`context_compress`、`context_status` 等）。',
+  '',
+  '### 摘要写法',
+  '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。',
+  '',
+  '### 恢复面',
+  '被压原文不会消失：用 `context_retrieve` 按历史块号 `hN` 取回，也可以用 `context_search` 全局搜索定位。未知就先查，不要猜。',
+].join('\n');
+
+const EN_SECTION = [
+  '## Context management (strata)',
+  'Conversations grow. The conventions below help you manage the context window without losing key information.',
+  '',
+  '### When to compress',
+  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim); when unsure, leave it — the plugin will nudge you when growth crosses the threshold. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls.',
+  'Under the PTC preset do not call top-level tools directly: invoke the same-named tools as subcalls inside `run_code` (`context_compress`, `context_status`, etc.).',
+  '',
+  '### Writing summaries',
+  'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information.',
+  '',
+  '### Recovery surface',
+  'Compressed originals are not gone: use `context_retrieve` with history block ids `hN` to fetch them back, or `context_search` to search globally. When unsure, look it up — do not guess.',
+].join('\n');
+
+const ZH: PromptTexts = {
+  section: ZH_SECTION,
+  hiddenInSubagent: 'context_status 在子会话中不可见。',
+  unknowns: UNKNOWN_TEXT,
+  nudge: {
+    regularTitle: '上下文增长提醒：以下已消费区间可压缩。',
+    emergencyTitle: '上下文即将触顶——请先压缩再继续工作。',
+    pressureLabel: '当前压力',
+    windowLabel: '窗口',
+    percentLabel: '占比',
+    blocksHeader: '可压块清单：',
+    protectedMark: '受保护',
+    tierLabel: 'tier',
+    maxBenefitLabel: '收益最大区间（优先处理）：',
+    submitHint: '消费完毕的区间请用一次 context_compress 批量提交。',
+    effectiveHint: '本提醒自下一步起生效。',
+    tokensUnit: 'tokens',
+  },
+  status: {
+    title: 'context_status：',
+    pressureLabel: '压力',
+    windowLabel: '窗口',
+    growthLabel: '当前增长',
+    thresholdLabel: '下次提醒阈值',
+    remainingLabel: '距下次提醒还差',
+    backoffLabel: '退避倍数',
+    deferLabel: 'defer 计数',
+    pendingLabel: '待响应提醒',
+    noPending: '无',
+    blocksLabel: 'surface 块总数',
+    compressibleLabel: '可压总量',
+    protectedTailLabel: '保护尾区',
+    transactionsLabel: '最近压缩事务',
+    noTransactions: `${UNKNOWN_TEXT}（暂无最近压缩事务）`,
+    releasedLabel: '释放',
+    lockLabel: '锁状态',
+    lockFree: 'free',
+    lockActive: 'LOCKED',
+    lockOrphan: 'ORPHAN_START',
+  },
+};
+
+const EN: PromptTexts = {
+  section: EN_SECTION,
+  hiddenInSubagent: 'context_status is hidden in subagent sessions.',
+  unknowns: UNKNOWN_TEXT,
+  nudge: {
+    regularTitle: 'Context growth reminder: the consumed ranges below are compressible.',
+    emergencyTitle: 'Context nearly exhausted — compress before continuing your work.',
+    pressureLabel: 'Current pressure',
+    windowLabel: 'window',
+    percentLabel: 'of window',
+    blocksHeader: 'Blocks:',
+    protectedMark: 'protected',
+    tierLabel: 'tier',
+    maxBenefitLabel: 'Largest-benefit range (handle first):',
+    submitHint: 'Submit consumed ranges in one batched context_compress call.',
+    effectiveHint: 'This reminder takes effect from the next step.',
+    tokensUnit: 'tokens',
+  },
+  status: {
+    title: 'context_status:',
+    pressureLabel: 'pressure',
+    windowLabel: 'window',
+    growthLabel: 'growth',
+    thresholdLabel: 'next-nudge threshold',
+    remainingLabel: 'growth remaining until next nudge',
+    backoffLabel: 'backoff multiplier',
+    deferLabel: 'defer streak',
+    pendingLabel: 'pending nudge',
+    noPending: 'none',
+    blocksLabel: 'surface blocks',
+    compressibleLabel: 'compressible tokens',
+    protectedTailLabel: 'protected tail',
+    transactionsLabel: 'recent compress transactions',
+    noTransactions: `${UNKNOWN_TEXT} (no recent transactions)`,
+    releasedLabel: 'released',
+    lockLabel: 'lock',
+    lockFree: 'free',
+    lockActive: 'LOCKED',
+    lockOrphan: 'ORPHAN_START',
+  },
+};
+
+export const PROMPT_TEXTS: Record<PromptLocale, PromptTexts> = { zh: ZH, en: EN };
+
+/**
+ * 解析 locale 设置（§7）：显式 zh/en 直选；`auto` 读进程 locale
+ * （LANG/LC_ALL/LANGUAGE 或 Intl），zh* → zh，其余/读不到 → en。
+ * 纯读全局环境，不 import 宿主；读失败 fail-safe 到 en。
+ */
+export function resolvePromptLocale(setting: PromptLocaleSetting): PromptLocale {
+  if (setting === 'zh' || setting === 'en') return setting;
+  try {
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    const fromEnv = env?.LANG ?? env?.LC_ALL ?? env?.LANGUAGE;
+    if (typeof fromEnv === 'string' && fromEnv.length > 0) {
+      return fromEnv.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    }
+    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (typeof intlLocale === 'string' && intlLocale.toLowerCase().startsWith('zh')) return 'zh';
+  } catch {
+    // fall through to en
+  }
+  return 'en';
+}
+
+export function getPromptTexts(locale: PromptLocale): PromptTexts {
+  return PROMPT_TEXTS[locale];
+}
