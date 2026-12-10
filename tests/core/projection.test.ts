@@ -1,0 +1,292 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildSideMap,
+  estimateNodeTokens,
+  reduceEvents,
+} from '../../src/core/projection.js';
+import {
+  deserializeProjectionState,
+  PROJECTION_STATE_VERSION,
+  PROJECTION_UNIT_KEY,
+  projectionUnitDefinition,
+  serializeProjectionState,
+} from '../../src/host/projection-unit.js';
+import {
+  makeAssistant,
+  makeCheckpoint,
+  makeCompactionEnd,
+  makeCompactionStart,
+  makeDeveloper,
+  makeEndSeed,
+  makeReplaceCheckpoint,
+  makeSystem,
+  makeToolCall,
+  makeToolResult,
+  makeTurnEnd,
+  makeTurnStart,
+  makeUnknown,
+  makeUser,
+} from '../fixtures/fake-events.js';
+
+describe('node0 exemption (§5.1)', () => {
+  it('excludes the system head node from both views', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 2]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2]);
+  });
+
+  it('excludes a system node wherever it appears (defensive)', () => {
+    const state = reduceEvents([
+      makeUser(1, 'u1'),
+      makeSystem(2, 'late sys'),
+      makeAssistant(3, 'a1'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 3]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 3]);
+  });
+});
+
+describe('nodeKind is the sole segmentation authority (§5.1, Task 1 LESSONS 2)', () => {
+  it('routes a user/message-typed checkpoint by nodeKind, not by type', () => {
+    const ck = makeCheckpoint(3, 'c1', [1, 2]);
+    expect(ck.type).toBe('user/message');
+
+    const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1'), ck]);
+
+    expect(state.surfaceNodes.map((n) => [n.seq, n.kind])).toEqual([
+      [1, 'user'],
+      [2, 'assistant'],
+      [3, 'checkpoint'],
+    ]);
+  });
+});
+
+describe('dual-view accumulation: surface folds on replace, history only grows', () => {
+  it('replace splices the checkpoint at the span start and shadows the span in history', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeUser(3, 'u2'),
+      makeAssistant(4, 'a2'),
+      makeReplaceCheckpoint(5, 'c1', [2, 3], 'summary!'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 5, 4]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(state.shadowedSeqs).toEqual(expect.arrayContaining([2, 3]));
+    expect(state.shadowedSeqs).toEqual(expect.not.arrayContaining([1, 4, 5]));
+    expect(state.generation).toBe(1);
+  });
+
+  it('stays correct when seqs are non-monotonic after a replace (positional span, not numeric range)', () => {
+    // After the first replace the surface is [0(sys), 1, 5(ck), 4]: seq 5 sits
+    // before seq 4. The second span startSeq=5..endSeq=4 is an empty numeric
+    // range but a valid positional span; a range-based fold would miss it.
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeUser(2, 'u2'),
+      makeUser(3, 'u3'),
+      makeUser(4, 'u4'),
+      makeReplaceCheckpoint(5, 'c1', [2, 3], 'sum-one!'),
+      makeReplaceCheckpoint(6, 'c2', [5, 4], 'sum-two!'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 6]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(state.shadowedSeqs).toEqual(expect.arrayContaining([2, 3, 5, 4]));
+    expect(state.generation).toBe(2);
+  });
+});
+
+describe('replace fallback when span anchors are absent from the surface', () => {
+  it('falls back to shadowed/source seq-set removal and appends the new node', () => {
+    const orphanSpan = {
+      ...makeReplaceCheckpoint(3, 'c1', [1], 'sum!'),
+      surfaceOp: { op: 'replace' as const, startSeq: 99, endSeq: 98 },
+    };
+    const state = reduceEvents([
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      orphanSpan,
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([2, 3]);
+    expect(state.shadowedSeqs).toContain(1);
+    expect(state.generation).toBe(1);
+  });
+
+  it('empty stream folds to an empty state', () => {
+    const state = reduceEvents([]);
+    expect(state).toEqual({
+      generation: 0,
+      openTurn: null,
+      lock: {},
+      surfaceNodes: [],
+      historyNodes: [],
+      shadowedSeqs: [],
+      checkpointSources: {},
+    });
+  });
+});
+
+describe('openTurn fold (native boundary scan: turn/start|turn/end only, S2)', () => {
+  it('derives the open turn from the last turn boundary; tool/call does not participate', () => {
+    const open = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeTurnStart(1, 0),
+      makeTurnEnd(2, 0),
+      makeTurnStart(3, 2),
+      makeUser(4, 'u2'),
+      makeToolCall(5, 2),
+    ]);
+    expect(open.openTurn).toBe(2);
+
+    const toolOnlyTail = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeTurnStart(1, 0),
+      makeTurnEnd(2, 0),
+      makeToolCall(3, 5),
+    ]);
+    expect(toolOnlyTail.openTurn).toBeNull();
+  });
+
+  it('is null between turns and is not truncated by session/end-seed', () => {
+    const state = reduceEvents([
+      makeTurnStart(1, 3),
+      makeEndSeed(2),
+      makeUser(3, 'u3'),
+    ]);
+    expect(state.openTurn).toBe(3);
+
+    const closed = reduceEvents([makeTurnStart(1, 3), makeTurnEnd(2, 3)]);
+    expect(closed.openTurn).toBeNull();
+  });
+});
+
+describe('LockState competing nodes (S4 fold semantics, end-seed floor)', () => {
+  it('a matched start/end pair folds free', () => {
+    const state = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeCompactionEnd(2, 'c1', 0),
+    ]);
+    expect(state.lock).toEqual({});
+  });
+
+  it('an unmatched tail start is an active (in-flight) transaction', () => {
+    const state = reduceEvents([
+      makeUser(1, 'u1'),
+      makeCompactionStart(2, 'c1', 0),
+    ]);
+    expect(state.lock).toEqual({ active: { compactionId: 'c1', seq: 2 } });
+  });
+
+  it('an unmatched start buried under a later turn/end is an orphanStart', () => {
+    const state = reduceEvents([
+      makeTurnStart(1, 0),
+      makeCompactionStart(2, 'c1', 0),
+      makeTurnEnd(3, 0),
+    ]);
+    expect(state.lock).toEqual({ orphanStart: { compactionId: 'c1', seq: 2 } });
+  });
+
+  it('session/end-seed is the lock floor: earlier unmatched starts no longer count', () => {
+    const freed = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeEndSeed(2),
+      makeUser(3, 'u3'),
+    ]);
+    expect(freed.lock).toEqual({});
+
+    const reHeld = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeEndSeed(2),
+      makeCompactionStart(3, 'c2', null),
+    ]);
+    expect(reHeld.lock).toEqual({ active: { compactionId: 'c2', seq: 3 } });
+  });
+
+  it('an end with a different id does not free the pending start', () => {
+    const state = reduceEvents([
+      makeCompactionStart(1, 'c1', 0),
+      makeCompactionEnd(2, 'other', 0),
+    ]);
+    expect(state.lock.active?.compactionId).toBe('c1');
+  });
+});
+
+describe('plain-JSON persistent state & volatile side-map (§10)', () => {
+  const SECRET = 'SECRET-FULL-TEXT-should-not-be-persisted';
+
+  it('ProjectionState carries no full text and survives a JSON round trip', () => {
+    const state = reduceEvents([
+      makeSystem(0, SECRET),
+      makeUser(1, SECRET),
+      makeAssistant(2, SECRET),
+      makeDeveloper(3, SECRET),
+      makeUnknown(4, SECRET),
+      makeToolResult(5, SECRET),
+    ]);
+
+    expect(JSON.stringify(state)).not.toContain(SECRET);
+    expect(JSON.parse(JSON.stringify(state))).toEqual(state);
+  });
+
+  it('buildSideMap indexes node texts by seq (including nodes later shadowed)', () => {
+    const events = [
+      makeSystem(0, 'sys-text'),
+      makeUser(1, 'orig-u1'),
+      makeAssistant(2, 'orig-a1'),
+      makeReplaceCheckpoint(3, 'c1', [1, 2], 'the-summary'),
+    ];
+    const state = reduceEvents(events);
+    const sideMap = buildSideMap(events);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3]);
+    expect(sideMap[0]).toBe('sys-text');
+    expect(sideMap[1]).toBe('orig-u1');
+    expect(sideMap[2]).toBe('orig-a1');
+    expect(sideMap[3]).toBe('the-summary');
+  });
+});
+
+describe('checkpoint sources & token estimate', () => {
+  it('copies sourceEventSeqs into state (no aliasing of the caller array)', () => {
+    const sources = [1, 2];
+    const ck = makeReplaceCheckpoint(3, 'c1', [1, 2], 'sum!', sources);
+    const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1'), ck]);
+    sources.push(99);
+
+    expect(state.checkpointSources[3]).toEqual([1, 2]);
+    expect(state.checkpointSources[3]).not.toBe(sources);
+  });
+
+  it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
+    expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
+    expect(PROJECTION_STATE_VERSION).toBe(1);
+    expect(projectionUnitDefinition()).toEqual({
+      key: 'context-strata:blocks',
+      stateVersion: 1,
+    });
+
+    const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
+    expect(deserializeProjectionState(serializeProjectionState(state))).toEqual(state);
+    expect(() => deserializeProjectionState('{"generation":0}')).toThrow(/missing field/);
+    expect(() => deserializeProjectionState('[1,2]')).toThrow(/plain object/);
+  });
+
+  it('estimateNodeTokens is a deterministic ceil(len/4) heuristic, 0 for empty', () => {
+    expect(estimateNodeTokens('')).toBe(0);
+    expect(estimateNodeTokens('a')).toBe(1);
+    expect(estimateNodeTokens('aaaaaaaa')).toBe(2);
+    expect(estimateNodeTokens('aaaaaaaaa')).toBe(3);
+  });
+});

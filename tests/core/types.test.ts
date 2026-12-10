@@ -61,7 +61,7 @@ describe('Snapshot bridge type', () => {
     >();
   });
 
-  it('carries generation, blocks, meter, lock and optional route', () => {
+  it('carries generation, blocks, meter, lock, openTurn and optional route', () => {
     const snapshot: Snapshot = {
       generation: 1,
       surfaceBlocks: [
@@ -73,11 +73,36 @@ describe('Snapshot bridge type', () => {
       bridge: new Map<SurfaceBlockId, HistoryBlockId[]>([['b0', ['h0']]]),
       meter: { totalTokens: 10, contextWindow: 200000 },
       lock: {},
+      openTurn: 2,
     };
 
     expect(snapshot.bridge.get('b0')).toEqual(['h0']);
     expect(snapshot.lock.active).toBeUndefined();
     expect(snapshot.route).toBeUndefined();
+    expect(snapshot.openTurn).toBe(2);
+    expect(Object.keys(snapshot).sort()).toEqual([
+      'bridge',
+      'generation',
+      'historyBlocks',
+      'lock',
+      'meter',
+      'openTurn',
+      'surfaceBlocks',
+    ]);
+  });
+
+  it('openTurn is null between turns', () => {
+    expectTypeOf<Snapshot['openTurn']>().toEqualTypeOf<number | null>();
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: { totalTokens: 0 },
+      lock: {},
+      openTurn: null,
+    };
+    expect(snapshot.openTurn).toBeNull();
   });
 });
 

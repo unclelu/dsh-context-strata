@@ -56,6 +56,8 @@ export interface Snapshot {
   bridge: ReadonlyMap<SurfaceBlockId, HistoryBlockId[]>;
   meter: { totalTokens: number; contextWindow?: number };
   lock: LockState;
+  /** 当前 open turn 的投影 fold 派生值（原生 boundary 扫描口径，设计 §4.2/§9）；两轮间为 null。 */
+  openTurn: number | null;
   route?: SnapshotRoute;
 }
 

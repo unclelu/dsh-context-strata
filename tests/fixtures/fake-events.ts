@@ -16,6 +16,67 @@ export function makeToolResult(seq: number, text: string): CoreEvent {
   return { seq, type: 'tool/result', nodeKind: 'tool-result', text };
 }
 
+export function makeSystem(seq: number, text: string): CoreEvent {
+  return { seq, type: 'system/message', nodeKind: 'system', text };
+}
+
+export function makeDeveloper(seq: number, text: string): CoreEvent {
+  return { seq, type: 'developer/message', nodeKind: 'developer', text };
+}
+
+export function makeUnknown(seq: number, text: string): CoreEvent {
+  return { seq, type: 'vendor/message', nodeKind: 'unknown', text };
+}
+
+export function makeTurnStart(seq: number, turn: number): CoreEvent {
+  return { seq, type: 'turn/start', turn, text: '' };
+}
+
+export function makeTurnEnd(seq: number, turn: number): CoreEvent {
+  return { seq, type: 'turn/end', turn, text: '' };
+}
+
+export function makeCompactionStart(seq: number, compactionId: string, turn: number | null): CoreEvent {
+  return { seq, type: 'compaction/start', compactionId, turn, text: '' };
+}
+
+export function makeCompactionEnd(seq: number, compactionId: string, turn: number | null): CoreEvent {
+  return { seq, type: 'compaction/end', compactionId, turn, text: '' };
+}
+
+export function makeEndSeed(seq: number): CoreEvent {
+  return { seq, type: 'session/end-seed', text: '' };
+}
+
+export function makeToolCall(seq: number, turn: number): CoreEvent {
+  return { seq, type: 'tool/call', turn, text: '' };
+}
+
+/**
+ * 带 replace surfaceOp 的检查点节点：span 为被替换的 surface 节点 seq（surface 序）。
+ * sourceEventSeqs 默认取 shadowed-only 拼写（= span 全节点 seq，设计 §5.2）；
+ * 可显式传入原生拼写（含事务 seq）验证 tier 派生对其的容忍。
+ * type 仍为 `user/message`（双重分类，reducer 须以 nodeKind 为准）。
+ */
+export function makeReplaceCheckpoint(
+  seq: number,
+  compactionId: string,
+  spanSeqs: number[],
+  text: string,
+  sourceEventSeqs?: number[],
+): CoreEvent {
+  return {
+    seq,
+    type: 'user/message',
+    nodeKind: 'checkpoint',
+    text,
+    compactionId,
+    sourceEventSeqs: sourceEventSeqs ? [...sourceEventSeqs] : [...spanSeqs],
+    surfaceOp: { op: 'replace', startSeq: spanSeqs[0], endSeq: spanSeqs[spanSeqs.length - 1] },
+    shadowedSeqs: [...spanSeqs],
+  };
+}
+
 export function makeCheckpoint(
   seq: number,
   compactionId: string,
