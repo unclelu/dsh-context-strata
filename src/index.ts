@@ -50,6 +50,19 @@ export async function installStrata(
   const store = new SessionRuntimeStore();
   const cleanups: Array<() => unknown> = [];
 
+  // 会话销毁回收易失态（Important-2）：session/disposed 的 payload 为 Session
+  // 对象（dsh-session 事件声明 + emitDisposed callbackArgs=[session]，与投影
+  // 缓存服务同用法）；store.dispose 同清 scheduler 态与原文索引两表，后续同
+  // id 调用由 getOrCreate/setOriginIndex 懒重建。退订入既有 cleanups 随销毁退订。
+  const onDisposed = (ctx as any).on;
+  if (typeof onDisposed === 'function') {
+    const off = onDisposed.call(ctx, 'session/disposed', (session: any) => {
+      const id = session?.id;
+      if (id !== undefined && id !== null) store.dispose(String(id));
+    });
+    if (typeof off === 'function') cleanups.push(off);
+  }
+
   // 静态 section（服务面可缺配，缺配时不注册）
   const promptService = (ctx as any).systemPrompt;
   if (promptService !== undefined && typeof promptService.section === 'function') {

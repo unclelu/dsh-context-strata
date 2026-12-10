@@ -26,6 +26,7 @@ import {
   translateSessionEvent,
   type SnapshotResult,
 } from '../../src/host/adapter.js';
+import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from '../../src/host/projection-unit.js';
 import { installStrata } from '../../src/index.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
@@ -47,7 +48,9 @@ import {
   createMeterStack,
   createProbeSession,
   loadHost,
+  loadHostModule,
   probeLog,
+  toolCallStream,
   PROBE_MODEL,
   PROBE_PROVIDER,
   type HostBundle,
@@ -116,7 +119,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
       expect(summaryBlock).toBeDefined();
 
       // adapter 易失捕获：真实折叠期原文逐字（含已 shadow 的两条）
-      const texts = adapter.getOriginTexts(session);
+      const texts = await adapter.getOriginTexts(session);
       expect(texts).toBeDefined();
       expect(texts?.get(ex1.userSeq)).toBe(USER_ORIG);
       expect(texts?.get(ex1.assistantSeq)).toBe(LONG_TEXT);
@@ -191,37 +194,33 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
     }
   });
 
-  it('重建期：捕获面不可得（stub handle 直出状态）→ INDEX_REBUILDING 结构化回执', async () => {
-    const { host, ctx, dispose } = await makeAdapterOnMeterStack();
-    try {
-      const { session } = await createProbeSession('t9-rebuilding');
-      seedSession(session, host);
+  it('heal 不可达（无 registry 的 stub 上下文）→ 仍 INDEX_REBUILDING 结构化回执（fail-closed）', async () => {
+    const host: HostBundle = await loadHost();
+    const { session } = await createProbeSession('t9-rebuilding');
+    seedSession(session, host);
 
-      // stub handle：stateOf 直出 reducer 全量折叠（绕过 unit apply 捕获），
-      // 模拟 checkpoint 恢复前缀/冷启动未走完一遍 apply 的重建中态。
-      const stubHandle = {
-        stateOf: () =>
-          reduceEvents(session.snapshotEvents().map((e: any) => translateSessionEvent(e))),
-      };
-      const adapter = new HostAdapter(ctx, stubHandle as never);
-      expect(asSnap(adapter.getSnapshot(session)).historyBlocks.length).toBeGreaterThan(0);
-      expect(adapter.getOriginTexts(session)).toBeUndefined();
+    // stub handle：stateOf 直出 reducer 全量折叠（绕过 unit apply 捕获）；
+    // ctx 无 sessionProjections 注册表 → heal 重注册不可达 → fail-closed。
+    const stubHandle = {
+      stateOf: () =>
+        reduceEvents(session.snapshotEvents().map((e: any) => translateSessionEvent(e))),
+    };
+    const adapter = new HostAdapter({} as never, stubHandle as never);
+    expect(asSnap(adapter.getSnapshot(session)).historyBlocks.length).toBeGreaterThan(0);
+    expect(await adapter.getOriginTexts(session)).toBeUndefined();
 
-      const retrieveTool = createContextRetrieveTool({
-        adapter,
-        store: new SessionRuntimeStore(),
-        config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' },
-      });
-      const exec = { agent: { session }, session } as never;
-      const rv = (await retrieveTool.execute({ ref: 'h0' }, exec)) as ContextRetrieveValue;
-      expect(rv.ok).toBe(false);
-      expect(rv.code).toBe('INDEX_REBUILDING');
-      expect(rv.retryable).toBe(true);
-      expect(rv.content).toBeUndefined();
-      probeLog('[T9] rebuilding receipt locked when origin capture unavailable');
-    } finally {
-      await dispose();
-    }
+    const retrieveTool = createContextRetrieveTool({
+      adapter,
+      store: new SessionRuntimeStore(),
+      config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' },
+    });
+    const exec = { agent: { session }, session } as never;
+    const rv = (await retrieveTool.execute({ ref: 'h0' }, exec)) as ContextRetrieveValue;
+    expect(rv.ok).toBe(false);
+    expect(rv.code).toBe('INDEX_REBUILDING');
+    expect(rv.retryable).toBe(true);
+    expect(rv.content).toBeUndefined();
+    probeLog('[T9] rebuilding receipt locked when origin capture unavailable');
   });
 });
 
@@ -277,6 +276,235 @@ describe('registration via shared when exit (subagent hidden, fork visible)', ()
       probeLog('[T9] when-gated visibility: parent+fork contain retrieve/search, subagent excludes both');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
+    } finally {
+      await stack.dispose();
+    }
+  });
+});
+
+/**
+ * Critical-2 — hydrate 行播种后 heal-on-incomplete（§10：重建完成 = 冷重放返回）。
+ * 以真实 registry `hydrate(session, 行@中段 seq, 全事件, 0)` 播种：行内状态
+ * 经 schema 解析 + 后缀折叠安装，前缀 apply 被跳过（宿主 restore 语义）。
+ * 播种后、修复前：捕获面缺前缀 → 工具 INDEX_REBUILDING；修复后 adapter 在
+ * `getOriginTexts` 内释放注册并同 unit 重注册触发全量重折，捕获完整。
+ */
+async function makeHydratedSetup(label: string) {
+  const host: HostBundle = await loadHost();
+  const { ctx, dispose } = await createMeterStack(host);
+  const { session } = await createProbeSession(label);
+  const { ex1 } = seedSession(session, host);
+  appendOurTransaction(session, host, {
+    compactionId: 'sm1-tx-heal',
+    shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
+    turn: null,
+    summaryText: SUMMARY_TEXT,
+  });
+  const adapter = new HostAdapter(ctx);
+  await adapter.registerProjectionUnit();
+  // 注册后、任何 stateOf 触碰前 hydrate：strata unit 行播种（中段 seq 行）
+  const events = session.snapshotEvents();
+  const coreEvents = events.map((e: any) => translateSessionEvent(e));
+  const midIdx = events.findIndex((e: any) => e.seq === ex1.assistantSeq);
+  expect(midIdx).toBeGreaterThan(0);
+  const midState = JSON.parse(
+    JSON.stringify(reduceEvents(coreEvents.slice(0, midIdx + 1))),
+  ) as unknown;
+  (ctx as any).sessionProjections.hydrate(session, {
+    [PROJECTION_UNIT_KEY]: {
+      ver: PROJECTION_STATE_VERSION,
+      seq: events[midIdx].seq,
+      val: midState,
+    },
+  }, events, 0);
+  return { host, ctx, adapter, session, ex1, dispose };
+}
+
+function hydratedDeps(adapter: HostAdapter) {
+  return {
+    adapter,
+    store: new SessionRuntimeStore(),
+    config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' as const },
+  };
+}
+
+describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
+  it('行播种后 retrieve/search 经 heal 全量重折逐字成功（含已压原文与摘要）', async () => {
+    const s = await makeHydratedSetup('t9-heal');
+    try {
+      const snap = asSnap(s.adapter.getSnapshot(s.session));
+      expect(snap.historyBlocks.length).toBeGreaterThan(0);
+      const hUser = snap.historyBlocks.find((b) => b.seqs.includes(s.ex1.userSeq))!.id;
+      const hSummary = snap.historyBlocks.find((b) => b.kind === 'checkpoint')!.id;
+
+      const deps = hydratedDeps(s.adapter);
+      const retrieveTool = createContextRetrieveTool(deps);
+      const searchTool = createContextSearchTool(deps);
+      const exec = { agent: { session: s.session }, session: s.session } as never;
+
+      const rv = (await retrieveTool.execute({ ref: hUser }, exec)) as ContextRetrieveValue;
+      expect(rv.ok, JSON.stringify(rv)).toBe(true);
+      expect(rv.content).toBe(USER_ORIG);
+      expect(rv.shadowed).toBe(true);
+
+      const sv = (await searchTool.execute({ query: 'needle-sm' }, exec)) as ContextSearchValue;
+      expect(sv.ok, JSON.stringify(sv)).toBe(true);
+      expect(sv.hits?.[0]).toMatchObject({ historyRef: hUser, surfaceRef: null, shadowed: true });
+
+      const sv2 = (await searchTool.execute({ query: 'zeta-marker' }, exec)) as ContextSearchValue;
+      expect(sv2.hits?.[0]).toMatchObject({ historyRef: hSummary, surfaceRef: 'b0', shadowed: false });
+      probeLog('[T9-fix] hydrate-seeded session healed: verbatim retrieve/search after refold');
+    } finally {
+      await s.dispose();
+    }
+  });
+
+  it('heal 后新增事件继续增量捕获完整（后缀 apply 路径回归）', async () => {
+    const s = await makeHydratedSetup('t9-heal-late');
+    try {
+      const deps = hydratedDeps(s.adapter);
+      const retrieveTool = createContextRetrieveTool(deps);
+      const exec = { agent: { session: s.session }, session: s.session } as never;
+
+      // 先触发 heal（任一读工具调用），再追加新轮事件
+      const first = (await retrieveTool.execute({ ref: 'h0' }, exec)) as ContextRetrieveValue;
+      expect(first.ok, JSON.stringify(first)).toBe(true);
+
+      append1(s.session, ['turn/start', { turn: 1 }]);
+      const ex3 = appendExchange(s.session, s.host, {
+        turn: 1, step: 1, userText: 'SM1-late-user', assistantText: 'SM1-late-asst',
+      });
+      append1(s.session, ['turn/end', { turn: 1 }]);
+
+      const snap = asSnap(s.adapter.getSnapshot(s.session));
+      const hLate = snap.historyBlocks.find((b) => b.seqs.includes(ex3.userSeq))!.id;
+      const rv = (await retrieveTool.execute({ ref: hLate }, exec)) as ContextRetrieveValue;
+      expect(rv.ok, JSON.stringify(rv)).toBe(true);
+      expect(rv.content).toBe('SM1-late-user');
+
+      const texts = await s.adapter.getOriginTexts(s.session);
+      expect(texts).toBeDefined();
+      for (const hb of snap.historyBlocks) {
+        for (const seq of hb.seqs) expect(texts?.has(seq), `${hb.id}@${seq}`).toBe(true);
+      }
+      probeLog('[T9-fix] post-heal appends keep incremental capture complete');
+    } finally {
+      await s.dispose();
+    }
+  });
+});
+
+describe('output schema vs host dispatch validation (Critical-1)', () => {
+  it('validateJsonSchemaValue 对真实回执恒零违规（nextOffset=null / 数值、surfaceRef null/有值）', async () => {
+    const { host, adapter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      const toolsMod: any = await loadHostModule('dsh-tools/lib/index.js');
+      expect(typeof toolsMod.validateJsonSchemaValue).toBe('function');
+      const validate = toolsMod.validateJsonSchemaValue as (
+        schema: unknown, value: unknown,
+      ) => string[];
+
+      const { session } = await createProbeSession('t9-schema');
+      const { ex1 } = seedSession(session, host);
+      appendOurTransaction(session, host, {
+        compactionId: 'sm1-tx-schema',
+        shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
+        turn: null,
+        summaryText: SUMMARY_TEXT,
+      });
+      const snap = asSnap(adapter.getSnapshot(session));
+      const hUser = snap.historyBlocks.find((b) => b.seqs.includes(ex1.userSeq))!.id;
+      const hAsst = snap.historyBlocks.find((b) => b.seqs.includes(ex1.assistantSeq))!.id;
+
+      const deps = hydratedDeps(adapter);
+      const retrieveTool = createContextRetrieveTool(deps);
+      const searchTool = createContextSearchTool(deps);
+      const exec = { agent: { session }, session } as never;
+
+      // 非截断：nextOffset=null（单类型 number schema 必违规的构型）
+      const rvSmall = (await retrieveTool.execute({ ref: hUser }, exec)) as ContextRetrieveValue;
+      expect(rvSmall.ok).toBe(true);
+      expect(rvSmall.nextOffset).toBeNull();
+      expect(validate(retrieveTool.output.schema, rvSmall)).toEqual([]);
+
+      // 截断：nextOffset 为数值
+      const rvBig = (await retrieveTool.execute({ ref: hAsst, limit: 50 }, exec)) as ContextRetrieveValue;
+      expect(rvBig.ok).toBe(true);
+      expect(rvBig.nextOffset).toBe(50);
+      expect(validate(retrieveTool.output.schema, rvBig)).toEqual([]);
+
+      // search：surfaceRef null（已压）与 'b0'（摘要存活）双构型
+      const svNull = (await searchTool.execute({ query: 'needle-sm' }, exec)) as ContextSearchValue;
+      expect(svNull.hits?.[0].surfaceRef).toBeNull();
+      expect(validate(searchTool.output.schema, svNull)).toEqual([]);
+      const svB0 = (await searchTool.execute({ query: 'zeta-marker' }, exec)) as ContextSearchValue;
+      expect(svB0.hits?.[0].surfaceRef).toBe('b0');
+      expect(validate(searchTool.output.schema, svB0)).toEqual([]);
+      probeLog('[T9-fix] host value validation clean for null-valued receipt fields');
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('真实 dispatch：非截断 retrieve 经宿主管线执行无 ToolOutputError、回执达模型', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, {
+      label: 't9-dispatch',
+      genForCall: (n: number) =>
+        n === 1 ? toolCallStream('c1', CONTEXT_RETRIEVE_TOOL_NAME, { ref: 'h0' }) : undefined,
+    });
+    try {
+      await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      const agent = stack.agent;
+      agent.followup(host.createUserMessage({
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: 'DISPATCH-USER-TEXT-42' }],
+      }));
+      await agent.whenIdle();
+
+      expect(stack.calls.length).toBeGreaterThanOrEqual(2);
+      const second = stack.calls[1].messages.join('\n');
+      // 次调用消息含用户原消息（标记出现 1 次）+ 工具回执正文（再出现）；
+      // dispatch 输出校验拒绝时宿主以错误结果替代、标记仅剩原消息 1 次
+      const markerCount = second.split('DISPATCH-USER-TEXT-42').length - 1;
+      expect(markerCount).toBeGreaterThanOrEqual(2);
+      expect(second).not.toContain('ToolOutputError');
+      expect(second).not.toContain('must be a number');
+      probeLog('[T9-fix] real dispatch of non-truncated retrieve reaches model cleanly');
+    } finally {
+      await stack.dispose();
+    }
+  });
+});
+
+describe('session/disposed wiring (Important-2)', () => {
+  it('session/disposed 订阅接线：事件 → store 两表回收，后续同 id 调用重建', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't9-disposed' });
+    try {
+      const handlers = new Map<string, (session: any) => void>();
+      const origOn = stack.ctx.on.bind(stack.ctx);
+      stack.ctx.on = (name: string, cb: (session: any) => void, ...rest: unknown[]) => {
+        if (name === 'session/disposed') handlers.set(name, cb);
+        return origOn(name, cb, ...rest);
+      };
+
+      const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      inst.store.getOrCreate('sess-disp-1', inst.config, 0, 1);
+      inst.store.setOriginIndex('sess-disp-1', { texts: new Map([[1, 'x']]), ready: true });
+      expect(inst.store.get('sess-disp-1')).toBeDefined();
+      expect(inst.store.isOriginIndexReady('sess-disp-1')).toBe(true);
+
+      const handler = handlers.get('session/disposed');
+      expect(handler).toBeDefined();
+      handler!({ id: 'sess-disp-1' });
+      expect(inst.store.get('sess-disp-1')).toBeUndefined();
+      expect(inst.store.getOriginIndex('sess-disp-1')).toBeUndefined();
+
+      const rebuilt = inst.store.getOrCreate('sess-disp-1', inst.config, 0, 1);
+      expect(rebuilt).toBeDefined();
+      await inst.dispose();
+      probeLog('[T9-fix] session/disposed subscription reclaims both store tables');
     } finally {
       await stack.dispose();
     }

@@ -291,6 +291,9 @@ function projectionStateSchema() {
   }).strict();
 }
 
+/** 空历史时的共享空捕获面（覆盖真空成立，避免 undefined 误判重建期）。 */
+const EMPTY_ORIGIN_TEXTS: ReadonlyMap<number, string> = new Map();
+
 /** route 解析链（§9）：requestHeader().config（双非空）> agent.options；双缺失 undefined。 */
 function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | undefined {
   try {
@@ -320,10 +323,15 @@ export class HostAdapter {
   #handle: ProjectionHandle<ProjectionState> | undefined;
   /** apply 折叠期捕获的原文索引（状态对象身份键；随状态链自然回收，§10 易失）。 */
   #originTexts = new WeakMap<ProjectionState, Map<number, string>>();
+  /** heal 单飞（Critical-2）：在途 heal 的合并面；完成后自清。 */
+  #healFlight: Promise<void> | undefined;
+  /** 是否曾成功注册过（heal 失败后 handle 为空时区分「从未注册」与「待重试注册」）。 */
+  #everRegistered = false;
 
   constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
     this.#ctx = ctx;
     this.#handle = handle;
+    this.#everRegistered = handle !== undefined;
   }
 
   /** tokenMeter 服务面（缺配时 undefined，计量走占位回退）。 */
@@ -341,6 +349,15 @@ export class HostAdapter {
   /** 初始化时注册投影 unit（host-only，无 wire）；重复调用返回既有 handle。 */
   async registerProjectionUnit(): Promise<ProjectionHandle<ProjectionState>> {
     if (this.#handle !== undefined) return this.#handle;
+    if (this.#healFlight !== undefined) {
+      try { await this.#healFlight; } catch { /* heal 失败面由下方重注册处置 */ }
+      if (this.#handle !== undefined) return this.#handle;
+    }
+    return this.#registerFresh();
+  }
+
+  /** 新注册一轮（首次注册与 heal 共用）：注册面缺配时抛 PROJECTION_REGISTRY_UNAVAILABLE。 */
+  async #registerFresh(): Promise<ProjectionHandle<ProjectionState>> {
     const registry = (this.#ctx as any).sessionProjections;
     if (registry === undefined || typeof registry.register !== 'function') {
       throw new Error('PROJECTION_REGISTRY_UNAVAILABLE: ctx.sessionProjections.register not available');
@@ -356,8 +373,8 @@ export class HostAdapter {
         // side-map 捕获（§10）：nodeKind 事件原文按 seq 存入易失索引，与状态
         // 链同行（next 继承同一 Map；内容只增、原文不可变）。applyCoreEvent
         // 抛错（锚点缺失）时先行退出、不记录。框架的检查点恢复路径若以解析
-        // 态续折，前缀无捕获条目——消费方按快照 seq 覆盖校验后回重建期回执，
-        // 永不残缺（见 getOriginTexts）。
+        // 态续折，前缀无捕获条目——getOriginTexts 按状态 history seqs 覆盖
+        // 校验，不足时 heal 重注册全量重折补齐（见 getOriginTexts）。
         if (core.nodeKind !== undefined) {
           let texts = this.#originTexts.get(state) ?? this.#originTexts.get(next);
           if (texts === undefined) texts = new Map();
@@ -372,6 +389,7 @@ export class HostAdapter {
       },
     };
     this.#handle = (await registry.register(definition)) as ProjectionHandle<ProjectionState>;
+    this.#everRegistered = true;
     return this.#handle;
   }
 
@@ -484,18 +502,77 @@ export class HostAdapter {
   /**
    * 原文易失索引只读面（Task 9，§4.3 扩 adapter 先行）：触发一次 `stateOf`
    * 折叠后返回捕获的 seq→原文 Map（活引用，只读消费；内容随后续折叠只增）。
-   * 未注册 / 折叠失败 / 无捕获（冷启动未走完一遍 apply，或检查点恢复态
-   * 缺失前缀捕获）→ undefined；工具层再按快照 history seq 覆盖校验，
-   * 未覆盖回 INDEX_REBUILDING，永不残缺（§10）。
+   *
+   * heal-on-incomplete（Critical-2，Task 9 修复轮）：检查点行播种会话的
+   * 前缀 apply 被框架跳过（restore/hydrate 行播种语义），捕获面永久缺
+   * 前缀——覆盖不足时释放当前注册并以同 unit 定义重注册：框架对新注册
+   * 在首次 `stateOf` 全量重折日志（buildCell），apply 覆盖整日志后捕获
+   * 完整，后续调用走覆盖命中快路径。覆盖判定与既有消费口径一致：当前
+   * 状态 historyNodes 每条 seq 均在捕获 Map 中（history 块 seq 并集 ≡
+   * historyNodes seqs）。heal 失败（含同步面/注册面不可达）fail-closed
+   * 回 undefined，消费方回 INDEX_REBUILDING，永不残缺（§10）。
    */
-  getOriginTexts(session: Session): ReadonlyMap<number, string> | undefined {
-    if (this.#handle === undefined) return undefined;
-    try {
-      const state = this.#handle.stateOf(session) as ProjectionState;
-      return this.#originTexts.get(state);
-    } catch {
-      return undefined;
+  async getOriginTexts(session: Session): Promise<ReadonlyMap<number, string> | undefined> {
+    if (this.#healFlight !== undefined) {
+      try { await this.#healFlight; } catch { /* heal 失败 → 下方按面现状处置（fail-closed） */ }
     }
+    if (this.#handle === undefined) {
+      if (!this.#everRegistered) return undefined;
+      await this.#heal();
+    }
+    const read = (): { state: ProjectionState; texts: Map<number, string> | undefined } | undefined => {
+      const handle = this.#handle;
+      if (handle === undefined) return undefined;
+      try {
+        const state = handle.stateOf(session) as ProjectionState;
+        return { state, texts: this.#originTexts.get(state) };
+      } catch {
+        return undefined;
+      }
+    };
+    const covered = (r: { state: ProjectionState; texts: Map<number, string> | undefined }): boolean =>
+      r.state.historyNodes.every((n) => r.texts?.has(n.seq) === true);
+    let current = read();
+    if (current === undefined) return undefined;
+    if (covered(current)) return current.texts ?? EMPTY_ORIGIN_TEXTS;
+    await this.#heal();
+    current = read();
+    if (current === undefined) return undefined;
+    return covered(current) ? current.texts ?? EMPTY_ORIGIN_TEXTS : undefined;
+  }
+
+  /**
+   * 单飞 heal（Critical-2）：释放旧注册 → 同 unit 重注册。框架 acquire 对
+   * refs=0 的既有 Registration 建全新 cells（WeakMap），首次 stateOf 触碰
+   * 即全量重折——旧 Registration 对任何会话的 cells 不再可达、由懒重折
+   * 自然恢复（其他会话下次触碰时同样全量重建捕获）。并发调用合并同一
+   * Promise：heal 是 unit 全局注册动作，按 adapter 维度单飞天然涵盖同
+   * 会话合并要求，且避免多会话并发 dispose/register 竞态。旧 handle
+   * dispose 失败时重注册将共享旧 cells——覆盖复检必然不过，fail-closed；
+   * 注册失败回滚持有旧 handle（其可读面由框架保留），待下次调用重试。
+   */
+  #heal(): Promise<void> {
+    if (this.#healFlight !== undefined) return this.#healFlight;
+    const flight = (async (): Promise<void> => {
+      const old = this.#handle;
+      this.#handle = undefined;
+      try {
+        await (old as any)?.dispose?.();
+      } catch { /* 释放失败：见上注，覆盖复检 fail-closed */ }
+      try {
+        this.#handle = await this.#registerFresh();
+      } catch {
+        // 注册失败回滚持有旧 handle：框架保留已释放 handle 的可读面（stateOf
+        // 仍经原 Registration 折叠），快照面不受损；本次覆盖复检必不过
+        // fail-closed，下次调用重试 heal
+        this.#handle = old;
+      }
+    })();
+    this.#healFlight = flight;
+    void flight.finally(() => {
+      if (this.#healFlight === flight) this.#healFlight = undefined;
+    });
+    return flight;
   }
 
   /**

@@ -9,7 +9,7 @@
  *   既有 seq→text 索引改名 `buildSeqTextMap` 行为不变（含 node0 system）。
  * - retrieve：hN 直取逐字原文（含已压/shadowed 块）；bN 仅当存活且 bridge 唯一
  *   映射时受理并标注实际 hN，否则 `DUAL_NAMESPACE_REF` 结构化拒绝指引改用 hN；
- *   未知 hN → `UNKNOWN_BLOCK`；分页 `offset/limit` 与 `mode: head|tail|window`，
+ *   未知 hN → `HISTORY_BLOCK_NOT_FOUND`（retrieve 侧码，与 G9 `UNKNOWN_BLOCK` 分立）；
  *   回执带截断标志/总长/nextOffset；入参非法 → `INVALID_RETRIEVE_ARGS`。
  * - search：子串扫全部原文块 + 摘要块；回执含 hN、片段（上下文截断）、shadowed
  *   状态、`bN|null`（逆 bridge）、occurrences；超限截断并标注；空查询 →
@@ -41,6 +41,7 @@ import {
   CONTEXT_RETRIEVE_TOOL_NAME,
   CONTEXT_SEARCH_TOOL_NAME,
   DEFAULT_RETRIEVE_LIMIT_CHARS,
+  HISTORY_BLOCK_NOT_FOUND_CODE,
   createContextRetrieveTool,
   createContextSearchTool,
   type ContextRetrieveValue,
@@ -238,6 +239,23 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
       expect(typeof tool.execute).toBe('function');
     }
   });
+
+  it('可空字段 schema 以 oneOf 联合声明（nextOffset 数|null、hits.surfaceRef 字|null）；新码常量字面锁定', () => {
+    const adapter = new StubAdapter(snapOf(scenarioEvents()), seqTextsOf(scenarioEvents()));
+    const { tool: retrieve } = makeRetrieve(adapter);
+    const { tool: search } = makeSearch(adapter);
+
+    // Critical-1：宿主 dispatch 对回执值逐值校验（pipeline），null 对单类型 number 必违规；
+    // type 数组注册期即被拒——合法联合写法为 exact-one oneOf（≥2 分支）
+    expect(HISTORY_BLOCK_NOT_FOUND_CODE).toBe('HISTORY_BLOCK_NOT_FOUND');
+    const rProps = (retrieve.output.schema.properties ?? {}) as Record<string, unknown>;
+    expect(rProps.nextOffset).toEqual({ oneOf: [{ type: 'number' }, { type: 'null' }] });
+    const sProps = (search.output.schema.properties ?? {}) as Record<string, any>;
+    expect(sProps.hits?.type).toBe('array');
+    expect(sProps.hits?.items?.properties?.surfaceRef).toEqual({
+      oneOf: [{ type: 'string' }, { type: 'null' }],
+    });
+  });
 });
 
 describe('context_retrieve 取回（§8.3）', () => {
@@ -276,6 +294,20 @@ describe('context_retrieve 取回（§8.3）', () => {
     expect(value.text).toContain('h2');
   });
 
+  it('Minor-1：b0（检查点表面块）唯一映射摘要 hN 时受理并标注', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieve(adapter);
+
+    const value = await runRetrieve(tool, { ref: 'b0' });
+    expect(value.ok).toBe(true);
+    expect(value.ref).toBe('b0');
+    expect(value.resolvedRef).toBe('h4');
+    expect(value.kind).toBe('checkpoint');
+    expect(value.content).toBe('SUMMARY with zeta-marker inside');
+    expect(value.text).toContain('b0 resolved to h4');
+  });
+
   it('bN 不存活（压后旧表面块号/越界）→ DUAL_NAMESPACE_REF 结构化拒绝并指引 hN', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
@@ -304,15 +336,17 @@ describe('context_retrieve 取回（§8.3）', () => {
     expect(value.detail).toContain('h2');
   });
 
-  it('未知 hN → UNKNOWN_BLOCK（retryable=false）；畸形/缺失 ref → INVALID_RETRIEVE_ARGS', async () => {
+  it('未知 hN → HISTORY_BLOCK_NOT_FOUND（retryable=false，与 G9 UNKNOWN_BLOCK 分立）；畸形/缺失 ref → INVALID_RETRIEVE_ARGS', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool } = makeRetrieve(adapter);
 
     const unknown = await runRetrieve(tool, { ref: 'h99' });
     expect(unknown.ok).toBe(false);
-    expect(unknown.code).toBe('UNKNOWN_BLOCK');
+    expect(unknown.code).toBe('HISTORY_BLOCK_NOT_FOUND');
+    expect(unknown.code).toBe(HISTORY_BLOCK_NOT_FOUND_CODE);
     expect(unknown.retryable).toBe(false);
+    expect(unknown.detail).toContain('h0..h4');
 
     for (const args of [{ ref: 'x1' }, { ref: '' }, {}, { ref: 3 }, null]) {
       const value = await runRetrieve(tool, args);
@@ -559,6 +593,21 @@ describe('context_search（§8.4）', () => {
     const some = await runSearch(tool, { query: 'needle' });
     expect(some.hits).toHaveLength(1);
     expect(some.hits?.[0].occurrences).toBe(2);
+  });
+
+  it('Minor-2：occurrences 为非重叠计数（split 语义：aaaa/aa → 2 而非重叠 3）', async () => {
+    const events = [
+      makeSystem(0, 'SYS'),
+      makeUser(1, 'aaaa'),
+      makeAssistant(2, 'plain reply'),
+    ];
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeSearch(adapter);
+
+    const value = await runSearch(tool, { query: 'aa' });
+    expect(value.ok).toBe(true);
+    expect(value.hits).toHaveLength(1);
+    expect(value.hits?.[0].occurrences).toBe(2);
   });
 
   it('空查询/非法 limit → INVALID_SEARCH_ARGS；limit 超限截断并标注', async () => {

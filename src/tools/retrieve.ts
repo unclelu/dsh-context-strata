@@ -28,7 +28,7 @@
  *   入参形态/分页窗口非法（detail 携带可修正信息）。
  * - `RETRIEVE_INTERNAL_ERROR` / `SEARCH_INTERNAL_ERROR`（retryable=false）：
  *   入口整体兜底（COMPRESS_INTERNAL_ERROR 同口径，裸异常不越界）。
- * - 未知 hN 复用既有 `UNKNOWN_BLOCK`（false）；快照面失败按 adapter 码
+ * - 未知 hN → `HISTORY_BLOCK_NOT_FOUND`（false，retrieve 侧新码，与 G9 门 `UNKNOWN_BLOCK` 分立——门码定义/触发面不动）；快照面失败按 adapter 码
  *   透传；NO_SESSION/SUBAGENT_SESSION 复用 compress 口径。
  */
 import type { PluginConfig } from '../config.js';
@@ -50,6 +50,8 @@ export const CONTEXT_SEARCH_TOOL_NAME = 'context_search';
 export const INDEX_REBUILDING_CODE = 'INDEX_REBUILDING';
 /** §8.3 双命名空间拒绝码（Task 9 定案，登记供 §8.5 回填）。 */
 export const DUAL_NAMESPACE_REF_CODE = 'DUAL_NAMESPACE_REF';
+/** retrieve 侧未知 hN（G9 门的 UNKNOWN_BLOCK 定义/触发面保持不动，两码分立）。 */
+export const HISTORY_BLOCK_NOT_FOUND_CODE = 'HISTORY_BLOCK_NOT_FOUND';
 export const INVALID_RETRIEVE_ARGS_CODE = 'INVALID_RETRIEVE_ARGS';
 export const INVALID_SEARCH_ARGS_CODE = 'INVALID_SEARCH_ARGS';
 export const RETRIEVE_INTERNAL_ERROR_CODE = 'RETRIEVE_INTERNAL_ERROR';
@@ -70,7 +72,7 @@ export const SEARCH_SNIPPET_CONTEXT_CHARS = 40;
 export interface ContextReadAdapter {
   getSnapshot(session: any, agent?: any, intent?: 'step' | 'calibrate'): SnapshotResult;
   isSubagentSession(session: any): boolean;
-  getOriginTexts(session: any): ReadonlyMap<number, string> | undefined;
+  getOriginTexts(session: any): Promise<ReadonlyMap<number, string> | undefined>;
 }
 
 export interface ContextRetrieveDeps {
@@ -181,15 +183,16 @@ function coversSnapshot(
 /**
  * 原文面解析（§10）：adapter 捕获就绪且覆盖当次快照 → 写通 runtime 索引
  * 并返回；否则已就绪 runtime 索引覆盖时返回之；皆无 → undefined
- * （调用方回 INDEX_REBUILDING）。
+ * （调用方回 INDEX_REBUILDING）。adapter 面内部对检查点播种会话执行
+ * heal-on-incomplete 全量重折（Critical-2），覆盖快照 seqs 校验口径不变。
  */
-function resolveOriginTexts(
+async function resolveOriginTexts(
   adapter: ContextReadAdapter,
   store: SessionRuntimeStore,
   session: any,
   snapshot: Snapshot,
-): ReadonlyMap<number, string> | undefined {
-  const live = adapter.getOriginTexts(session);
+): Promise<ReadonlyMap<number, string> | undefined> {
+  const live = await adapter.getOriginTexts(session);
   if (live !== undefined && coversSnapshot(snapshot, live)) {
     store.setOriginIndex(String(session.id), { texts: live, ready: true });
     return live;
@@ -285,6 +288,7 @@ function parseSearchArgs(
     return { ok: false, detail: 'args must be an object with query' };
   }
   const a = args as Record<string, unknown>;
+  // query 原样用于 indexOf/split 搜索（与原文子串口径一致，首尾空白计入查询）；trim 仅判空
   if (typeof a.query !== 'string' || a.query.trim().length === 0) {
     return { ok: false, detail: 'args.query must be a non-empty string (substring)' };
   }
@@ -343,7 +347,8 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
           returnedChars: { type: 'number' },
           totalChars: { type: 'number' },
           truncated: { type: 'boolean' },
-          nextOffset: { type: 'number' },
+          // 非截断时回 null：宿主子集不支持 type 数组（注册期拒），exact-one oneOf 为合法联合写法
+          nextOffset: { oneOf: [{ type: 'number' }, { type: 'null' }] },
         },
         required: ['text', 'visible', 'ok'],
         additionalProperties: true,
@@ -398,7 +403,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
         const { ref, offset, limit, mode } = parsed.value;
 
         // §10 重建期：原文索引未就绪 → 结构化回执，永不残缺
-        const texts = resolveOriginTexts(adapter, store, session, snapshot);
+        const texts = await resolveOriginTexts(adapter, store, session, snapshot);
         if (texts === undefined) {
           return retrieveFailure({
             code: INDEX_REBUILDING_CODE,
@@ -416,7 +421,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
           block = snapshot.historyBlocks.find((b) => b.id === ref);
           if (block === undefined) {
             return retrieveFailure({
-              code: 'UNKNOWN_BLOCK',
+              code: HISTORY_BLOCK_NOT_FOUND_CODE,
               detail: `history block ${ref} not in current snapshot (valid ${historyRange(snapshot)})`,
               retryable: false,
               ref,
@@ -449,7 +454,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
           block = snapshot.historyBlocks.find((b) => b.id === resolvedRef);
           if (block === undefined) {
             return retrieveFailure({
-              code: 'UNKNOWN_BLOCK',
+              code: HISTORY_BLOCK_NOT_FOUND_CODE,
               detail: `history block ${resolvedRef} (via ${ref}) not in current snapshot (valid ${historyRange(snapshot)})`,
               retryable: false,
               ref,
@@ -557,7 +562,23 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
           detail: { type: 'string' },
           retryable: { type: 'boolean' },
           query: { type: 'string' },
-          hits: { type: 'array' },
+          hits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                historyRef: { type: 'string' },
+                // shadowed 块无存活表面块 → null（exact-one oneOf 合法联合，禁 type 数组）
+                surfaceRef: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+                shadowed: { type: 'boolean' },
+                kind: { type: 'string' },
+                snippet: { type: 'string' },
+                occurrences: { type: 'number' },
+              },
+              required: ['historyRef', 'surfaceRef', 'shadowed', 'kind', 'snippet', 'occurrences'],
+              additionalProperties: true,
+            },
+          },
           truncated: { type: 'boolean' },
         },
         required: ['text', 'visible', 'ok'],
@@ -610,7 +631,7 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
         }
         const { query, limit } = parsed.value;
 
-        const texts = resolveOriginTexts(adapter, store, session, snapshot);
+        const texts = await resolveOriginTexts(adapter, store, session, snapshot);
         if (texts === undefined) {
           return searchFailure({
             code: INDEX_REBUILDING_CODE,
@@ -633,6 +654,7 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
           const text = historyBlockText(block, texts);
           const idx = text.indexOf(query);
           if (idx < 0) continue;
+          // occurrences 为非重叠出现次数（split 语义：'aaaa'/'aa' → 2 而非重叠滑动计 3）
           const occurrences = text.split(query).length - 1;
           const s = Math.max(0, idx - SEARCH_SNIPPET_CONTEXT_CHARS);
           const e = Math.min(text.length, idx + query.length + SEARCH_SNIPPET_CONTEXT_CHARS);
