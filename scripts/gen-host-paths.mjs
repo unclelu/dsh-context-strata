@@ -6,9 +6,11 @@
  * 1. 环境变量 DSH_HOST_MODULES（约定同 tests/host-contract/harness.ts 的 HOST_ROOT）；
  * 2. `npm root -g` + /@deepseek-ai/dsh/node_modules/@deepseek-ai。
  *
- * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-llm / dsh-session /
- * dsh-session-projection / dsh-token-meter/estimate / zod 六条；前瞻性的
- * dsh-token-meter 主入口、dsh-tools、dsh-system-prompt、dsh-agent 已删除）。
+ * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
+ * dsh-session / dsh-session-projection / dsh-token-meter/estimate / zod 七条；
+ * dsh-compaction 自 Task 8 起由入口层 compress 转换点引用检查点 source 构造，
+ * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
+ * dsh-system-prompt、dsh-agent 已删除）。
  *
  * 找不到宿主根或任一目标文件缺失 → 明确报错退出（exit 1、不写文件），
  * 禁止静默产出空映射假绿。由 package.json 的 typecheck/test 脚本前置运行。
@@ -24,6 +26,7 @@ const OUT_FILE = join(ROOT_DIR, 'tsconfig.host.json');
 /** specifier → 宿主根相对路径（类型声明入口）。 */
 const MAPPINGS = [
   ['@deepseek-ai/cordis', 'cordis/lib/types/index.d.ts'],
+  ['@deepseek-ai/dsh-compaction', 'dsh-compaction/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-llm', 'dsh-llm/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-session', 'dsh-session/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-session-projection', 'dsh-session-projection/lib/types/index.d.ts'],

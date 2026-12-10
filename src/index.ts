@@ -27,6 +27,7 @@ import { STRATA_NUDGE_SOURCE } from './host/sources.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
+import { createContextCompressTool } from './tools/compress.js';
 import { createContextStatusTool, strataToolRegistrationOptions } from './tools/status.js';
 
 export interface StrataInstallation {
@@ -55,14 +56,21 @@ export async function installStrata(
     if (typeof off === 'function') cleanups.push(off);
   }
 
-  // context_status 工具：条件激活真隐藏 subagent（Important-1，共用出口）
+  // context_status / context_compress 工具：条件激活真隐藏 subagent（Important-1，
+  // 共用出口 strataToolRegistrationOptions）；compress 为 exclusive 声明（§8 首段，
+  // 不声明 isConcurrencySafe），PTC 子调用入口翻译归 Task 10
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
-    const off = toolsService.register(
+    const offStatus = toolsService.register(
       createContextStatusTool({ adapter, store, config }),
       strataToolRegistrationOptions(adapter),
     );
-    if (typeof off === 'function') cleanups.push(off);
+    if (typeof offStatus === 'function') cleanups.push(offStatus);
+    const offCompress = toolsService.register(
+      createContextCompressTool({ adapter, store, config }),
+      strataToolRegistrationOptions(adapter),
+    );
+    if (typeof offCompress === 'function') cleanups.push(offCompress);
   }
 
   /**

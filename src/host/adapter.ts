@@ -1,7 +1,11 @@
 /**
  * 宿主适配层（设计 §4.1/§4.2；Task 6 落地）：唯一解释宿主契约的层，
- * 除本文件与入口层（index.ts 的 createUserMessage/Service 基类）外，
- * 任何 src 文件不得 import `dsh-*`（测试除外）。核心层只见译文类型。
+ * 除本文件与入口层（index.ts 的 createUserMessage/Service 基类、
+ * tools/compress.ts 的检查点消息组装）外，任何 src 文件不得 import
+ * `dsh-*`（测试除外）。核心层只见译文类型。入口层组装检查点的依据是
+ * §4.2 M-8 定案（UserMessage 由入口层在调用点构造、宿主类型只许出现于
+ * 入口/适配边界）；本层五动作不变，落盘只经 `appendBatch`。
+ * §16 只读检测面（Task 8 增补，非落盘动作）：`isSelectorPrunerPresent`。
  *
  * 五动作定案签名（Task 3 §4.2）：
  * - `getSnapshot(session, agent?, intent?)` — 一份不可变快照；
@@ -87,6 +91,17 @@ export interface SessionLike {
   id: unknown;
   header?: SessionHeaderLike;
 }
+
+/**
+ * §16 同装双压检测信号（Task 8 定案）：improved 选择器 pruner 注册的检索工具名。
+ * 取证：上游 README 公开面（`dsh-context-compression-improved` 注册
+ * `context_compression_retrieve`）；真实同装环境未在本机复现，信号登记为
+ * 「上游公开注册名」口径，局限见检测方法注释。
+ */
+export const SELECTOR_PRUNER_TOOL_NAME = 'context_compression_retrieve';
+
+/** §16 拒执行错误码（Task 8 定案，登记报告供设计 §8.5/§16 回填）。 */
+export const SELECTOR_PRUNER_PRESENT_CODE = 'SELECTOR_PRUNER_PRESENT';
 
 /** 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。 */
 export function mintStrataCompactionId(): string {
@@ -494,6 +509,59 @@ export class HostAdapter {
       }
       const detail = err instanceof Error ? err.message : String(err);
       return { ok: false, code: 'APPEND_FAILED', detail, retryable: false };
+    }
+  }
+
+  /**
+   * §16 同装双压检测（Task 8 定案：拒执行提示）：经 `ctx.tools.definitions(agent)`
+   * 枚举当前 agent 的端点工具声明集（S8/S12 探针验证面，尊重 preset restrict），
+   * 任一工具名为 improved 的 `context_compression_retrieve` 即判定选择器在场；
+   * agent 解析不出时补检 global 面（无参 definitions）。
+   *
+   * fail-open 纪律：tools 服务面缺配、agent 未找到、definitions 抛错一律回
+   * false——检测是防双压的提示闸而非安全边界，宿主面不可用时不阻断本插件
+   * 自身的合法压缩（回执语义由编排层给 `SELECTOR_PRUNER_PRESENT`）。
+   * 已知局限登记：(1) 信号名取自上游 README 公开面，未以真实同装环境实测；
+   * (2) 若 improved 工具被 preset restrict 对当前 agent 隐藏，声明集枚举不到
+   * → false negative（双压风险残存，靠 unhide 场景自然显形）；(3) global 补检
+   * 可能在 agent-restricted 场景偏严（工具全局注册但当前 agent 不可见时误判
+   * 在场）——偏严方向与 §16「防叠加伤害」目标一致，取舍登记报告。
+   */
+  isSelectorPrunerPresent(session?: SessionLike): boolean {
+    try {
+      const tools = (this.#ctx as any).tools as
+        | { definitions?: (agent?: unknown) => unknown }
+        | undefined;
+      if (tools === undefined || typeof tools.definitions !== 'function') return false;
+      const hasSelectorTool = (defs: unknown): boolean =>
+        Array.isArray(defs) && defs.some(
+          (d) => d !== null && typeof d === 'object'
+            && (d as { name?: unknown }).name === SELECTOR_PRUNER_TOOL_NAME,
+        );
+
+      let agent: unknown;
+      if (session !== undefined && session !== null) {
+        try {
+          agent = (this.#ctx as any).agents?.get?.(session.id) as unknown;
+        } catch {
+          agent = undefined;
+        }
+      }
+      if (agent !== undefined && agent !== null) {
+        try {
+          if (hasSelectorTool(tools.definitions(agent))) return true;
+        } catch {
+          // 单面失败不阻断 global 补检；双面皆败落回 fail-open false
+        }
+      }
+      try {
+        if (hasSelectorTool(tools.definitions(undefined))) return true;
+      } catch {
+        // fail-open（见方法注释）
+      }
+      return false;
+    } catch {
+      return false;
     }
   }
 
