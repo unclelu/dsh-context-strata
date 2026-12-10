@@ -1,11 +1,14 @@
 /**
- * Host-contract probe harness (Task 2 / M1 Spike S1–S6).
+ * Host-contract probe harness (Task 2 S1–S6 / Task 3 S7–S12, M1 Spike).
  *
  * Loads the installed DSH rc.5 host packages by absolute file URL (the
  * project intentionally has no host dependencies in package.json) and
  * builds detached in-memory Sessions to exercise the real Session.append /
  * surface / compaction-engine surfaces. No real model is ever called:
- * summarizers are subclass stubs and S5 uses a fake LlmRuntime service.
+ * summarizers are subclass stubs (createProbeEngine) or the native
+ * summarize path wired to a recording fake llm (createSummarizerProbe,
+ * S6/S9), and agent-stack probes (S5/S8/S9/S12) use a fake LlmRuntime
+ * service (createAgentStack).
  *
  * Host root resolution: env DSH_HOST_MODULES overrides, else the standard
  * npm-global install location for this machine.
@@ -36,6 +39,20 @@ let hostPromise: Promise<HostBundle> | undefined;
 function hostUrl(rel: string): string {
   return `file:///${HOST_ROOT}/${rel}`;
 }
+
+/** Import any installed host package file by package-relative path (lib entry, nested deps like zod). */
+export function loadHostModule(rel: string): Promise<any> {
+  return import(hostUrl(rel));
+}
+
+/** Probe evidence logging (tsconfig lib has no DOM/node console declaration). */
+export const probeLog: (...args: unknown[]) => void = (...args) => {
+  (globalThis as any).console?.log(...args);
+};
+
+/** Millisecond clock for cost probes (performance is not in the tsconfig lib either). */
+export const performanceNow = (): number =>
+  typeof (globalThis as any).performance?.now === 'function' ? (globalThis as any).performance.now() : Date.now();
 
 export function loadHost(): Promise<HostBundle> {
   hostPromise ??= (async () => {
@@ -409,13 +426,26 @@ export async function createSummarizerProbe(
   return { ctx, engine, streamCalls };
 }
 
+export interface AgentStackOptions {
+  /** 'native' (default) mounts the native executor globally; 'ptc' mounts the concrete local backends + NodePtcRuntime and applies the PTC executor on the agent scope. */
+  executor?: 'native' | 'ptc';
+  /** Per-call fake-llm script: return the stream chunks generator for call number `callNo` (1-based), or undefined for the default text reply. */
+  genForCall?: (callNo: number, options: AnyRecord) => AsyncGenerator<any> | undefined;
+  /** Reply text factory for default text replies (callNo-based). */
+  replyText?: (callNo: number) => string;
+  /** Session id label (uniqueness suffix appended from Date.now()). */
+  label?: string;
+}
+
 /**
  * Stand up the real agent stack (sessionProjections, sessions,
- * systemPrompt, tools + native executor, agents, agent-loop) with a fake
- * LlmRuntime service — used only by S5. The fake llm counts calls and
- * records each request's message texts; zero real inference.
+ * systemPrompt, tools + executor, agents, agent-loop) with a fake
+ * LlmRuntime service. The fake llm counts calls and records each
+ * request's message texts; zero real inference. Used by S5 (native,
+ * default reply), S8/S12 (ptc executor + scripted tool-call streams),
+ * and S9 (native + scripted long replies).
  */
-export async function createAgentStack(host: HostBundle): Promise<{
+export async function createAgentStack(host: HostBundle, opts: AgentStackOptions = {}): Promise<{
   ctx: any;
   agent: any;
   calls: { messages: string[] }[];
@@ -440,7 +470,10 @@ export async function createAgentStack(host: HostBundle): Promise<{
       }
     });
     calls.push({ messages: texts });
-    const reply = `fake-reply-${calls.length}`;
+    const callNo = calls.length;
+    const scripted = opts.genForCall?.(callNo, options);
+    if (scripted !== undefined) return scripted;
+    const reply = opts.replyText?.(callNo) ?? `fake-reply-${callNo}`;
     return (async function* () {
       yield { type: 'block-start', index: 0, blockType: 'text' };
       yield { type: 'text-delta', index: 0, text: reply };
@@ -453,6 +486,11 @@ export async function createAgentStack(host: HostBundle): Promise<{
     constructor(ctx: any) { super(ctx, 'llm'); }
     async prepareCall(config: AnyRecord) { return { config, stream: (options: AnyRecord) => gen(options) }; }
     async resolveModelInfo() { return { context: { contextWindow: 200_000 }, defaultMaxTokens: undefined }; }
+    // TokenMeter._routeImagePricing calls ctx.get('llm')?.imageRequestPricing(...)
+    // unguarded on the method: without it measure() throws inside the
+    // native engine's pre-step listener and compaction silently never
+    // fires (S9 probe-verified). Text-only fake: no image pricing.
+    imageRequestPricing() { return undefined; }
     stream(options: AnyRecord) { return gen(options); }
   }
 
@@ -463,14 +501,81 @@ export async function createAgentStack(host: HostBundle): Promise<{
   await ctx.plugin(toolsMod.default ?? toolsMod.ToolsService);
   await ctx.plugin(agentMod.default ?? agentMod.AgentRegistry);
   await ctx.plugin(FakeLlm);
-  await ctx.plugin(execMod);
+  // TokenMeter resident (S9's native engine injects it; harmless elsewhere).
+  await ctx.plugin(host.TokenMeter);
+  let ptcMod: any;
+  if (opts.executor === 'ptc') {
+    // Concrete local backends behind the abstract fs/subprocess/sandbox
+    // services (probe-verified mount order; the abstract base packages
+    // alone leave resolve/resolveExecutable/confine unimplemented).
+    await ctx.plugin((await imp('dsh-fs-local/lib/index.js')).default);
+    await ctx.plugin((await imp('dsh-subprocess-local/lib/index.js')).default);
+    await ctx.plugin((await imp('dsh-sandbox-local/lib/index.js')).default);
+    await ctx.plugin((await imp('dsh-sandbox-policy/lib/index.js')).default);
+    await ctx.plugin((await imp('dsh-working-directory/lib/index.js')).default);
+    await ctx.plugin((await imp('dsh-ptc-runtime-node/lib/index.js')).default);
+    ptcMod = await imp('dsh-tool-executor-ptc/lib/index.js');
+  } else {
+    await ctx.plugin(execMod);
+  }
   await ctx.plugin(loopMod.default ?? loopMod.AgentLoop);
 
-  const id = host.SessionId(`probe-s5-${Date.now()}`);
+  const id = host.SessionId(`${opts.label ?? 'probe-s5'}-${Date.now()}`);
   const agent = await ctx.agentLoop.create(id, { provider: PROBE_PROVIDER, model: PROBE_MODEL }, {});
+  if (ptcMod !== undefined) ptcMod.apply(agent.ctx, {});
   const dispose = async () => {
     try { await agent.dispose?.(); } catch { /* best effort probe teardown */ }
     try { await ctx.dispose?.(); } catch { /* best effort probe teardown */ }
   };
   return { ctx, agent, calls, dispose };
+}
+
+/** Stream one tool-call from the scripted fake llm (assembler chunk contract, dsh-llm types.ts StreamChunk). */
+export async function* toolCallStream(callId: string, name: string, args: AnyRecord): AsyncGenerator<any> {
+  const raw = JSON.stringify(args);
+  yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+  yield { type: 'tool-call-delta', index: 0, id: callId, name, argumentsDelta: raw };
+  yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: callId, name, arguments: raw } };
+  yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } };
+  yield { type: 'finish', reason: { kind: 'tool-calls' } };
+}
+
+/** Minimal valid ToolDefinition (host register() mandates output{,_schema,render}). */
+export function makeProbeToolDef(
+  name: string,
+  execute: (args: any, exec: any) => Promise<any>,
+): AnyRecord {
+  return {
+    name,
+    description: `probe tool ${name}`,
+    parameters: { type: 'object', properties: { hello: { type: 'string' } } },
+    output: {
+      schema: { type: 'object', properties: { pong: { type: 'string' } }, required: ['pong'] },
+      render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    execute,
+  };
+}
+
+/**
+ * Bare ctx with the projection registry + TokenMeter plugin awaited
+ * (S10 proper meter face). Unlike createProbeEngine (which constructs
+ * TokenMeter directly on a ctx without a registry), this mounts the
+ * registry first so TokenMeter.init can register its units and both
+ * measure() and contextPressure() answer from real projection state.
+ */
+export async function createMeterStack(host: HostBundle): Promise<{
+  ctx: any;
+  meter: any;
+  dispose: () => Promise<void>;
+}> {
+  const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+  const ctx = new host.Context();
+  await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+  await ctx.plugin(host.TokenMeter);
+  const meter = ctx.tokenMeter;
+  const dispose = async () => {
+    try { await ctx.dispose?.(); } catch { /* best effort probe teardown */ }
+  };
+  return { ctx, meter, dispose };
 }
