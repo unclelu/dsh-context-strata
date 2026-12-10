@@ -121,7 +121,11 @@ describe('S10 metering: measure() drop, pressureTokens non-drop, measure() cost'
         const med = median(samples);
         const surfaceNodes = (s.session.surface.nodes as any[]).length;
         probeLog(`[S10] measure() cost exchanges=${n} surfaceNodes=${surfaceNodes} medianMs=${med.toFixed(3)} avgMs=${(samples.reduce((a, b) => a + b, 0) / samples.length).toFixed(3)}`);
-        expect(med).toBeLessThan(250);
+        // M-5: meaningful magnitude guard — observed medians ≤0.211ms at
+        // ≤121 nodes (evidence/s10); a per-step hot-path call must stay
+        // in the low-single-digit ms even on NOISY machines. 250ms was a
+        // vacuous bound; 5ms still leaves >20x headroom.
+        expect(med).toBeLessThan(5);
       }
     } finally {
       await meterStack.dispose();

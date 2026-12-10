@@ -105,21 +105,13 @@ describe('S11 multi-transaction descending batch + replay parity + typed core pa
       turn: null,
       summaryText: 's11 asc summary B',
     });
-    let outcome: string;
-    try {
-      appendAndFold(session, host, [...txA, ...txB] as AppendInput[]);
-      outcome = 'accepted';
-    } catch (error) {
-      outcome = `rejected: ${(error as Error).message}`;
-    }
-    probeLog('[S11] ascending batch outcome:', outcome);
-    if (outcome === 'accepted') {
-      const liveSeqs = [...(session.surface.nodes as readonly number[])];
-      expect(liveSeqs).toEqual([0, base + 2, ex2.userSeq, ex2.assistantSeq, base + 6]);
-    } else {
-      // Pinned rejection: descending order is load-bearing, not cosmetic.
-      expect(outcome).toContain('rejected');
-    }
+    // M-3 locked branch: ascending batches are ACCEPTED by the host
+    // (design §8.1 note). A rejection here throws and fails the test —
+    // no dual-outcome branch to stay green either way.
+    appendAndFold(session, host, [...txA, ...txB] as AppendInput[]);
+    probeLog('[S11] ascending batch outcome: accepted (locked)');
+    const liveSeqs = [...(session.surface.nodes as readonly number[])];
+    expect(liveSeqs).toEqual([0, base + 2, ex2.userSeq, ex2.assistantSeq, base + 6]);
   });
 
   it('typed core path: FourConnectedOptions -> buildFourConnected -> appendAndFold + CoreEvent translation', async () => {

@@ -128,21 +128,38 @@ describe('S9 pre-step listener order vs native auto-compaction', () => {
       expect(p1).toBeDefined();
       expect(p2).toBeDefined();
       // Native compaction's durable start landed between P1 and P2 at
-      // turn2/step1 (seq + compaction-count witnesses; the surface
-      // projection itself catches up by step end, see finalNodes).
+      // turn2/step1 (seq + compaction-count witnesses).
       expect(p1!.compactions).toBe(0);
       expect(p2!.compactions).toBeGreaterThan(p1!.compactions);
       expect(p2!.seq).toBeGreaterThan(p1!.seq);
+      // I-1 locked behavior (observed + asserted): P2's entry already sees
+      // the POST-compaction surface — the native listener awaits the whole
+      // transaction before next(), so generation has advanced AND the
+      // checkpoint node is in P2's surface seq list (and shadowed nodes
+      // are gone from it). There is no live-surface lag to key on.
+      expect(p2!.generation).toBeGreaterThan(p1!.generation);
+      const checkpointSeqs = events
+        .filter((e: any) => e.type === 'user/message' && e.surfaceOp?.op === 'replace')
+        .map((e: any) => e.seq as number);
+      expect(checkpointSeqs.length).toBeGreaterThanOrEqual(1);
+      for (const s of checkpointSeqs) {
+        expect(p2!.surfaceSeqs).toContain(s);
+        expect(p1!.surfaceSeqs).not.toContain(s);
+      }
       // The replace landed by turn end.
       expect(finalGeneration).toBeGreaterThan(0);
       expect(finalNodes).not.toContain(p1!.surfaceSeqs.find((s) => s !== 4));
-      // G8 mirror: P1's turn-2 seq list is stale by step end — acting on
-      // it afterwards would compress already-shadowed nodes.
+      // G8 mirror: P1's turn-2 seq list overlaps the shadowed set (observed).
+      // "Acting on the stale list would mis-compress" is a design inference
+      // from this overlap, not a directly observed mis-compression (M-1).
       const shadowed = new Set(
         events.filter((e: any) => e.type === 'compaction/summary').flatMap((e: any) => e.data.shadowedSeqs ?? []),
       );
       const staleHit = p1!.surfaceSeqs.some((s) => shadowed.has(s));
       expect(staleHit).toBe(true);
+      for (const s of shadowed) {
+        expect(p2!.surfaceSeqs).not.toContain(s);
+      }
       probeLog('[S9-A] engine between markers: start landed P1→P2; P1 list stale (shadowed overlap)');
     } finally {
       await dispose();
@@ -166,6 +183,19 @@ describe('S9 pre-step listener order vs native auto-compaction', () => {
       // …and nothing appends between P1 and P2 (engine already ran).
       expect(p2!.seq).toBe(p1!.seq);
       expect(p2!.compactions).toBe(p1!.compactions);
+      // I-1 locked behavior: P1 already enters post-compaction (generation
+      // advanced, checkpoint node in its surface seq list); P2 sees the
+      // identical post-compaction surface.
+      expect(p1!.generation).toBeGreaterThan(0);
+      expect(p2!.generation).toBe(p1!.generation);
+      expect(p2!.surfaceSeqs).toEqual(p1!.surfaceSeqs);
+      const checkpointSeqs = events
+        .filter((e: any) => e.type === 'user/message' && e.surfaceOp?.op === 'replace')
+        .map((e: any) => e.seq as number);
+      expect(checkpointSeqs.length).toBeGreaterThanOrEqual(1);
+      for (const s of checkpointSeqs) {
+        expect(p1!.surfaceSeqs).toContain(s);
+      }
       expect(finalGeneration).toBeGreaterThan(0);
       probeLog('[S9-B] engine first: P1/P2 both post-start; order flip confirmed');
     } finally {

@@ -115,14 +115,26 @@ describe('S12 preset tool tables + section order', () => {
       probeLog('[S12] run_code reserved + restrict guards throw as documented');
 
       const sp = ctx.systemPrompt;
+      // M-4: enumerate the FULL host SECTION_ORDERS table (35 names,
+      // transcribed from dsh-system-prompt/src/index.ts:136-172 — the
+      // const itself is not exported). Every name must resolve, all
+      // orders distinct, and 700 absent from the whole table.
       const builtinNames = [
         'HARNESS_IDENTITY', 'DEPLOYMENT_PERSONA_PREFIX', 'PLAN_POLICY', 'TEAM_POLICY',
-        'PTC_ONLY', 'FILE_REFERENCE', 'TOOL_BASH', 'TOOL_PWSH', 'TOOL_READ', 'MCP_SERVERS',
-        'TOOLS_SDK', 'DELIVERABLE_FILE_REFERENCES', 'STRUCTURED_OUTPUT', 'HARNESS_SOURCE',
+        'PTC_ONLY', 'FILE_REFERENCE', 'TOOL_BASH', 'TOOL_PWSH', 'TOOL_READ', 'TOOL_WRITE',
+        'TOOL_EDIT', 'TOOL_APPLY_PATCH', 'TOOL_GLOB', 'TOOL_GREP', 'TOOL_JOBS',
+        'TOOL_PTY', 'TOOL_PTY_PANEL', 'TOOL_WEB_SEARCH', 'TOOL_WEB_FETCH', 'TOOL_LSP',
+        'TOOL_SESSION_QUERY', 'TOOL_GOAL', 'TOOL_SCHEDULE', 'TOOL_WORKFLOW', 'TOOL_RALPH',
+        'TOOL_SUBAGENT', 'TOOL_REPORT', 'TOOL_COMPUTER_USE', 'MCP_SERVERS', 'TOOLS_SDK',
+        'DELIVERABLE_FILE_REFERENCES', 'STRUCTURED_OUTPUT', 'HARNESS_SOURCE',
         'WEB_SURFACE', 'DEPLOYMENT_PERSONA_SUFFIX',
       ] as const;
+      expect(builtinNames.length).toBe(35);
       const orders = builtinNames.map((n) => sp.getSectionOrder(n) as number);
       probeLog('[S12] builtin orders:', builtinNames.map((n, i) => `${n}=${orders[i]}`).join(' '));
+      for (const o of orders) {
+        expect(typeof o).toBe('number');
+      }
       expect(new Set(orders).size).toBe(orders.length);
       expect(orders).not.toContain(STRATA_SECTION_ORDER);
 
