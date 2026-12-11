@@ -33,7 +33,12 @@ import {
   translateSessionEvent,
   type SnapshotResult,
 } from '../../src/host/adapter.js';
-import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from '../../src/host/projection-unit.js';
+import {
+  deserializeProjectionState,
+  PROJECTION_STATE_VERSION,
+  PROJECTION_UNIT_KEY,
+  serializeProjectionState,
+} from '../../src/host/projection-unit.js';
 import { STRATA_SECTION_NAME, STRATA_SECTION_ORDER } from '../../src/prompt/section.js';
 import { ContextStrata, installStrata } from '../../src/index.js';
 import { createContextStatusTool, strataToolRegistrationOptions } from '../../src/tools/status.js';
@@ -625,8 +630,8 @@ describe('obligation 7: fork/subagent session policy', () => {
   });
 });
 
-describe('restart count parity (checkpoint restore)', () => {
-  it('checkpoint 中段行 hydrate 恢复重折后 counts.modelStepsCompleted 不回退', async () => {
+describe('restart count parity (serialization round trip hydrate)', () => {
+  it('中段行经 serialize→deserialize 往返后 hydrate 重折，counts.modelStepsCompleted 与重折前值等值（不回退、不双计）', async () => {
     const host: HostBundle = await loadHost();
     const { ctx, dispose } = await createMeterStack(host);
     try {
@@ -653,14 +658,18 @@ describe('restart count parity (checkpoint restore)', () => {
 
       const adapter = new HostAdapter(ctx);
       await adapter.registerProjectionUnit();
-      // checkpoint 恢复：中段行（至 ex2 assistant 事件）播种进真实 registry；
-      // stateOf 首触时框架以行内状态为基折叠后缀事件（宿主 restore 语义，
-      // 前缀 apply 被跳过，同 hydrate 夹具形态），计数须由行内值单调续进、不回退。
+      // 序列化往返恢复：中段行（至 ex2 assistant 事件）状态经真实
+      // serializeProjectionState→deserializeProjectionState 往返（deserialize
+      // 逐字段校验 counts 等字段类型，见 projection-unit.ts）后播种进真实
+      // registry；stateOf 首触时框架以行内状态为基折叠后缀事件（宿主 restore
+      // 语义，前缀 apply 被跳过，同 hydrate 夹具形态），恢复值须与钉住的前值
+      // 等值——回退或双重计数都会偏离 preCounts，等值断言同时排除两者。
       const midIdx = events.findIndex((e: any) => e.seq === ex2.assistantSeq);
       expect(midIdx).toBeGreaterThan(0);
-      const midState = JSON.parse(
-        JSON.stringify(reduceEvents(coreEvents.slice(0, midIdx + 1))),
-      ) as unknown;
+      const midState = deserializeProjectionState(
+        serializeProjectionState(reduceEvents(coreEvents.slice(0, midIdx + 1))),
+      );
+      expect(midState.modelStepsCompleted).toBe(2);
       (ctx as any).sessionProjections.hydrate(session, {
         [PROJECTION_UNIT_KEY]: {
           ver: PROJECTION_STATE_VERSION,
@@ -670,7 +679,7 @@ describe('restart count parity (checkpoint restore)', () => {
       }, events, 0);
 
       const restored = asSnap(adapter.getSnapshot(session));
-      expect(restored.counts.modelStepsCompleted).toBeGreaterThanOrEqual(preCounts);
+      expect(restored.counts.modelStepsCompleted).toBe(preCounts);
       probeLog('[T6] restart count parity: pre=', preCounts,
         'restored=', restored.counts.modelStepsCompleted);
       await adapter.dispose();
