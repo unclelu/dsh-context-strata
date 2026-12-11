@@ -18,9 +18,9 @@ export interface PluginConfig {
   preserveRecentBlocks: number;
   /** nudge 最小间隔步数。 */
   nudgeCooldownSteps: number;
-  /** defer 连续次数达此值后开始翻倍退避。 */
+  /** 文案升级门槛：defer streak 达此值后提醒出升级行（设计 §5.3）；不再影响增长阈值。 */
   deferThreshold: number;
-  /** 有效增长阈值退避上限倍数。 */
+  /** @deprecated 保留兼容键：退避退役（设计 §5.2）后 decide 不再读取，既有用户配置不失效。 */
   maxDeferBackoff: number;
   /** 静态文案语言：`auto|zh|en`。 */
   promptLocale: PromptLocale;

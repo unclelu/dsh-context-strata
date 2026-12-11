@@ -35,7 +35,6 @@ export interface StatusTexts {
   growthLabel: string;
   thresholdLabel: string;
   remainingLabel: string;
-  backoffLabel: string;
   deferLabel: string;
   pendingLabel: string;
   noPending: string;
@@ -116,7 +115,6 @@ const ZH: PromptTexts = {
     growthLabel: '当前增长',
     thresholdLabel: '下次提醒阈值',
     remainingLabel: '距下次提醒还差',
-    backoffLabel: '退避倍数',
     deferLabel: 'defer 计数',
     pendingLabel: '待响应提醒',
     noPending: '无',
@@ -158,7 +156,6 @@ const EN: PromptTexts = {
     growthLabel: 'growth',
     thresholdLabel: 'next-nudge threshold',
     remainingLabel: 'growth remaining until next nudge',
-    backoffLabel: 'backoff multiplier',
     deferLabel: 'defer streak',
     pendingLabel: 'pending nudge',
     noPending: 'none',

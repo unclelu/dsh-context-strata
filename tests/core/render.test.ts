@@ -6,7 +6,7 @@
  *   「用一次 context_compress 批量提交」要点；
  * - 紧急档须含：触顶警示行 + 收益最大区间前置（出现在清单之前）+ 全量清单。
  * renderStatus(snapshot, runtime, config, opts)：§8.2 全字段——压力/窗口、距下次
- * nudge 增长量（含退避倍数）、defer 计数、块表概要、最近压缩事务、锁状态；
+ * nudge 增长量（阈值恒为基数，无倍数显示）、defer 计数、块表概要、最近压缩事务、锁状态；
  * 缺失标 `unknown`，含 orphan 显示。
  *
  * 全部用 fake 事件流经真实 reducer/snapshot 构建（零宿主 import）。
@@ -255,16 +255,18 @@ describe('renderStatus (§8.2 全字段表)', () => {
     return buildSnapshot(state, dualMeter);
   }
 
-  it('压力/窗口、增长与阈值（含退避倍数）、defer、块概要、压缩事务、锁状态全在', () => {
+  it('压力/窗口、增长与阈值（恒基数，无倍数显示）、defer、块概要、压缩事务、锁状态全在', () => {
     const snap = txSnapshot({ tokens: 6000, contextWindow: 200000 });
-    // streak=3 达 deferThreshold -> 倍数 min(2^3, maxDeferBackoff=8)=8 -> 阈值 8000
+    // streak=3：退避已退役，阈值恒为基数 growthTokens=1000，不再显示任何倍数
     const rt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 3, pending: { step: 18, turn: 0 } } });
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
 
     expect(text).toContain('6000'); // 当前压力
     expect(text).toContain('200000'); // 窗口
-    expect(text).toContain('8000'); // 有效阈值（退避后）
-    expect(text).toMatch(/8x|×8|multiplier 8|backoff/i); // 退避倍数明示
+    const thresholdLine = text.split('\n').find((l) => l.includes('threshold')) ?? '';
+    expect(thresholdLine).toMatch(/threshold: 1000/); // 有效阈值 = 基数
+    expect(thresholdLine).not.toContain('8000'); // 不再是退避后的 8 倍值
+    expect(text).not.toMatch(/退避倍数|multiplier|backoff/i); // 全文无倍数显示
     expect(text).toContain('3'); // defer streak
     // 块表概要：总数 / 可压总量 / 保护尾区大小
     expect(text).toContain('strata:tx9'); // 最近压缩事务 id

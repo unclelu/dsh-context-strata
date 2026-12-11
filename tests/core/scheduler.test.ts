@@ -235,32 +235,36 @@ describe('defer state machine: pending resolution and streak (§6.3)', () => {
   });
 });
 
-describe('backoff: threshold multiplier from defer streak (§6.3)', () => {
-  it('no doubling below deferThreshold', () => {
+describe('growth threshold stays at base regardless of defer streak (§5.2)', () => {
+  it('no raising below deferThreshold', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 2 } });
     expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
   });
 
-  it('doubles from deferThreshold on: streak 3 => 2^3 = 8x the base growth', () => {
+  it('stays at base from deferThreshold on: streak 3 still fires at base growth', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 3 } });
-    expect(decide(snap(1799, 100000), rt, BASE, 30).decision).toBe('none');
-    expect(decide(snap(1800, 100000), rt, BASE, 30).decision).toBe('regular');
+    expect(decide(snap(1099, 100000), rt, BASE, 30).decision).toBe('none');
+    expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
+    // streak=10 同样恒基数（规格 §7 纯函数层钉子）
+    const rt10 = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 10 } });
+    expect(decide(snap(1100, 100000), rt10, BASE, 30).decision).toBe('regular');
   });
 
-  it('caps the multiplier at maxDeferBackoff', () => {
+  it('ignores maxDeferBackoff entirely: streak 3 fires at base growth whatever the cap', () => {
     const capped: PluginConfig = { ...BASE, maxDeferBackoff: 4 };
     const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 3 } });
-    // min(2^3, 4) = 4 => effective 400, not 800
-    expect(decide(snap(1399, 100000), rt, capped, 30).decision).toBe('none');
-    expect(decide(snap(1400, 100000), rt, capped, 30).decision).toBe('regular');
+    // 退避退役后阈值恒为基数 100，不再有封顶倍数参与计算
+    expect(decide(snap(1099, 100000), rt, capped, 30).decision).toBe('none');
+    expect(decide(snap(1100, 100000), rt, capped, 30).decision).toBe('regular');
   });
 
-  it('effectiveGrowthThreshold: backoff table and cap extremes', () => {
-    expect(effectiveGrowthThreshold(BASE, 100000, 0)).toBe(100);
-    expect(effectiveGrowthThreshold(BASE, 100000, 2)).toBe(100);
-    expect(effectiveGrowthThreshold(BASE, 100000, 3)).toBe(800);
-    expect(effectiveGrowthThreshold(BASE, 100000, 4)).toBe(800); // min(16, 8)
-    expect(effectiveGrowthThreshold(BASE, 100000, 30)).toBe(800); // min(2^30, 8)
+  it('effectiveGrowthThreshold: constant base for missing, large and small windows', () => {
+    const cfg: PluginConfig = { ...BASE, growthTokens: 1000 };
+    // 窗口不可用时恒为 growthTokens
+    expect(effectiveGrowthThreshold(cfg, undefined)).toBe(1000);
+    expect(effectiveGrowthThreshold(BASE, 100000)).toBe(100);
+    // 小窗（300 < 4×100）恒为 contextWindow/4
+    expect(effectiveGrowthThreshold(BASE, 300)).toBe(75);
   });
 });
 
@@ -276,14 +280,14 @@ describe('small window derivation (§6.1)', () => {
   });
 
   it('keeps growthTokens when the window reaches 4x growthTokens', () => {
-    expect(effectiveGrowthThreshold(BASE, 400, 0)).toBe(100);
-    expect(effectiveGrowthThreshold(BASE, 399, 0)).toBe(99.75);
-    expect(effectiveGrowthThreshold(BASE, 100000, 0)).toBe(100);
+    expect(effectiveGrowthThreshold(BASE, 400)).toBe(100);
+    expect(effectiveGrowthThreshold(BASE, 399)).toBe(99.75);
+    expect(effectiveGrowthThreshold(BASE, 100000)).toBe(100);
   });
 
-  it('multiplies the small-window base by the backoff multiplier', () => {
-    // window 300 => base 75; streak 3 => 8x => 600
-    expect(effectiveGrowthThreshold(BASE, 300, 3)).toBe(600);
+  it('keeps the small-window base at contextWindow/4', () => {
+    // window 300 => base 75，无倍数参与
+    expect(effectiveGrowthThreshold(BASE, 300)).toBe(75);
   });
 });
 
@@ -334,8 +338,8 @@ describe('emergency tier (§6.2)', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     expect(decide(snap(5000, -5), rt, BASE, 20).decision).toBe('regular');
     expect(decide(snap(5000, Number.NaN), rt, BASE, 20).decision).toBe('regular');
-    expect(effectiveGrowthThreshold(BASE, -5, 0)).toBe(100);
-    expect(effectiveGrowthThreshold(BASE, Number.NaN, 0)).toBe(100);
+    expect(effectiveGrowthThreshold(BASE, -5)).toBe(100);
+    expect(effectiveGrowthThreshold(BASE, Number.NaN)).toBe(100);
   });
 
   it('records pending.turn as null between turns (openTurn null, M-3)', () => {
@@ -421,8 +425,8 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
   });
 });
 
-describe('end-to-end: three defers arm the backoff, compress disarms it (§6.3)', () => {
-  it('threads newRuntime through a full nudge/defer/backoff/compress sequence', () => {
+describe('end-to-end: three defers leave the threshold at base, compress clears the streak (§5.2)', () => {
+  it('threads newRuntime through a full nudge/defer/threshold/compress sequence', () => {
     let rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
     const step = (
       total: number,
@@ -438,25 +442,25 @@ describe('end-to-end: three defers arm the backoff, compress disarms it (§6.3)'
     expect(step(1110, 11, { modelStepsCompleted: 1 }).decision).toBe('none'); // defer 1
     expect(rt.defer.streak).toBe(1);
 
-    expect(step(1200, 16).decision).toBe('regular'); // nudge 2 (streak 1 < 3: no backoff)
+    expect(step(1200, 16).decision).toBe('regular'); // nudge 2
     expect(step(1210, 17, { modelStepsCompleted: 1 }).decision).toBe('none'); // defer 2
 
     expect(step(1300, 22).decision).toBe('regular'); // nudge 3
-    expect(step(1310, 23, { modelStepsCompleted: 1 }).decision).toBe('none'); // defer 3 => armed
+    expect(step(1310, 23, { modelStepsCompleted: 1 }).decision).toBe('none'); // defer 3
     expect(rt.defer.streak).toBe(3);
 
-    // effective threshold is now 100 * 8 = 800 above baseline 1300
-    expect(step(2099, 30).decision).toBe('none');
-    expect(step(2100, 31).decision).toBe('regular'); // nudge 4 at the backed-off line
+    // 三次 defer 后阈值仍为基数 100（不需 8 倍量）：基线 1300，增长满 100 即再次 emit
+    expect(step(1399, 28).decision).toBe('none');
+    expect(step(1400, 29).decision).toBe('regular'); // nudge 4 at the base line
 
     // the model finally compresses: streak clears, baseline re-anchors
-    const cleared = step(2110, 32, { compressCompleted: 1 });
+    const cleared = step(1410, 30, { compressCompleted: 1 });
     expect(cleared.decision).toBe('none');
     expect(rt.defer).toEqual({ streak: 0 });
-    expect(rt.stepBaselineTokens).toBe(2110);
+    expect(rt.stepBaselineTokens).toBe(1410);
 
-    // back to the plain 100-token growth line
-    expect(step(2210, 37).decision).toBe('regular');
+    // plain 100-token growth line as before
+    expect(step(1510, 35).decision).toBe('regular');
   });
 });
 

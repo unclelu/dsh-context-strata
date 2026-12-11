@@ -120,6 +120,9 @@ export interface DecideResult {
  * 在首次观测时传入即时计量；传非有限值则留待 decide 首轮校准），
  * `lastNudgeStep` 置为 `step - nudgeCooldownSteps` 使首个冷却窗口恰好放行，
  * defer 清零。configSnapshot 拷贝并冻结，调用方后改入参不影响快照（§10）。
+ * `step` 语义为投影累计模型步数（`counts.modelStepsCompleted`，单调不减、
+ * 跨轮不重置，设计 §5.1）：冷却差分只在此口径下成立，轮内步号永不进入
+ * 调度状态；首次观测以当次累计值初始化游标，首个冷却窗恰放行。
  */
 export function createSessionRuntime(
   config: PluginConfig,
@@ -143,33 +146,20 @@ function usableWindow(contextWindow: number | undefined): number | undefined {
 }
 
 /**
- * defer 退避乘数（§6.3 单源，Task 6 修复轮 Minor-7）：`streak >= deferThreshold`
- * 后乘数 `min(2^streak, maxDeferBackoff)`，未达门槛恒 1。
- * `effectiveGrowthThreshold` 与 render 的 status 展示共用此导出，禁止第二份公式。
- */
-export function deferBackoffMultiplier(config: PluginConfig, streak: number): number {
-  return streak >= config.deferThreshold
-    ? Math.min(2 ** streak, config.maxDeferBackoff)
-    : 1;
-}
-
-/**
- * 有效增长阈值派生（§6.1 小窗 + §6.3 退避，纯函数，供 status 复用）：
+ * 有效增长阈值派生（§6.1 小窗，纯函数，供 status 复用）：
  * - 小窗：`contextWindow < 4 × growthTokens` 时基数取 `contextWindow / 4`；
  *   窗口缺失（undefined 或不可用）时基数为 `growthTokens` 本身（不派生）；
- * - 退避：乘数见 `deferBackoffMultiplier`；两项组合为「基数 × 乘数」（定案）。
+ * - 恒基数：阈值不再随 defer streak 变化——退避已退役（设计 §5.2），
+ *   streak 只影响提醒文案档位与 status 可见性，不拉长节拍。
  */
 export function effectiveGrowthThreshold(
   config: PluginConfig,
   contextWindow: number | undefined,
-  streak: number,
 ): number {
   const usable = usableWindow(contextWindow);
-  const base =
-    usable !== undefined && usable < 4 * config.growthTokens
-      ? usable / 4
-      : config.growthTokens;
-  return base * deferBackoffMultiplier(config, streak);
+  return usable !== undefined && usable < 4 * config.growthTokens
+    ? usable / 4
+    : config.growthTokens;
 }
 
 /** 压力比净化（结构修复 §3.3）：非有限/负值一律归 undefined（adapter 面同规，此为 decide 内第二道防御，防 Infinity 误触发）。 */
@@ -197,18 +187,18 @@ function positiveCount(value: number | undefined): number {
  *    一次 defer；定案）。基线非有限（未校准）→ 以当前计量校准基线、本轮不发。
  * 4. 紧急档优先（结构修复 §3.3 解耦）：独立入参 `pressureRatio`（最近请求
  *    压力比）达线 → 'emergency'（`pressureRatio` 缺失/无效则永不触发）。
- *    定案：紧急档绕过冷却与退避——§6.2 紧急行条件未提冷却，常规行提了；
+ *    定案：紧急档绕过冷却与增长阈值——§6.2 紧急行条件未提冷却，常规行提了；
  *    原生自动压缩是硬兜底（§11），持续 ≥95% 的窗口由原生先行解除。
  *    例外：压缩后抑制窗内跳过紧急档——消费到 compress/原生压缩增量置
  *    `emergencySuppressArmed`，覆盖该轮及直至首个完成步轮（含该轮），
  *    窗口结束次轮起恢复（陈旧 `pressureTokens` 样本压后不回落，防连发误报）。
  *    发出时与常规档同样记 pending、推进基线（max 口径）与 lastNudgeStep。
- * 5. 常规档：增长量（当前计量 − 基线）≥ 有效阈值（当前 streak 派生，含步骤 2
- *    刚推进的退避）且冷却已过（`step - lastNudgeStep >= nudgeCooldownSteps`）。
+ * 5. 常规档：增长量（当前计量 − 基线）≥ 有效阈值（恒基数，与 streak 无关，
+ *    §5.2）且冷却已过（`step - lastNudgeStep >= nudgeCooldownSteps`）。
  * 6. 任一档发出：基线 = max(旧基线, 当前计量)（§6.1「较大者」；nudge 投递
  *    本身占位 surface，基线在投递判定时刻以快照计量近似更新，防自触发，
  *    定案），lastNudgeStep = step，pending = {step, turn: snapshot.openTurn}；
- *    streak 不因发出而变（退避只在 compress 时清零）。
+ *    streak 不因发出而变（只在 compress 时清零）。
  *
  * 基线在 compress 时经步骤 2 重置为下一次 decide 的快照计量而非落盘即刻值
  * （其间多出的一步增长计入基线，量级远小于阈值；定案，见报告顾虑）。
@@ -319,9 +309,10 @@ export function decide(
   if (!suppressedThisRound && pr !== undefined && pr >= config.emergencyPct) {
     // I-3 登记（连带效应，接受与否属 Task 6 接线前确认义务）：持续高压且模型
     // 不响应 compress 时，pending 每步被 emit 的新值覆盖、次步模型步完成即可
-    // 再记一次 streak+1——退避在僵持期持续累积至 maxDeferBackoff 封顶；原生
-    // 自动压缩只拉低步进总量、不清 streak（见 I-2 的信号位拆分），故高压解除后
-    // 退避仍滞留，直至一次本插件 compress 才清零。当前定案接受此连带效应
+    // 再记一次 streak+1——streak 在僵持期持续累积（只影响后续文案档位与
+    // status 可见性，不再拉长阈值，§5.2）；原生自动压缩只拉低步进总量、
+    // 不清 streak（见 I-2 的信号位拆分），故高压解除后 streak 仍滞留，直至
+    // 一次本插件 compress 才清零。当前定案接受此连带效应
     // （硬兜底是原生压缩本身，僵持期多发的是无害文本），若评审裁决不接受，
     // 改法须落设计 §6 再改此分支。另注意（结构修复 §3.3）：pressureRatio 源于
     // 最近请求压力比、无步级新鲜度——抑制窗只覆盖 compress 后至首个完成步，
@@ -329,7 +320,7 @@ export function decide(
     return emit('emergency');
   }
 
-  const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow, streak);
+  const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
   const growth = total - baseline;
   const cooldownPassed = step - lastNudgeStep >= config.nudgeCooldownSteps;
   if (growth >= threshold && cooldownPassed) {

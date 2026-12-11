@@ -16,7 +16,7 @@ import {
   getPromptTexts,
   type PromptLocale,
 } from '../prompt/text.js';
-import { deferBackoffMultiplier, effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 
 export interface RenderOptions {
@@ -167,10 +167,8 @@ export function renderNudgeList(
   return lines.join('\n');
 }
 
-// 退避乘数单源在 scheduler.deferBackoffMultiplier（Minor-7），此处不复制公式。
-
 /**
- * context_status 全字段渲染（§8.2）：压力/窗口、距下次 nudge 增长量（含退避倍数）、
+ * context_status 全字段渲染（§8.2）：压力/窗口、距下次 nudge 增长量（阈值恒为基数）、
  * defer 计数、块表概要（总数/可压总量/保护尾区大小）、最近压缩事务、锁状态。
  * 缺失字段标 `unknown`，不编造数值（基线未校准、计量无效、窗口缺失等）。
  */
@@ -199,20 +197,19 @@ export function renderStatus(
   const total = finiteNumber(snapshot.meter.stepTokens);
   const baseline = finiteNumber(runtime.stepBaselineTokens);
   const streak: number = runtime.defer.streak;
-  const multiplier = deferBackoffMultiplier(config, streak);
-  const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow, streak);
+  const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
   const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
   if (total !== undefined && baseline !== undefined) {
     const growth = total - baseline;
     const remaining = Math.max(0, threshold - growth);
     lines.push(
       `${s.growthLabel}: ${Math.round(growth)} · ${s.thresholdLabel}: ${thresholdText} `
-      + `(${s.backoffLabel} ${multiplier}x) · ${s.remainingLabel}: ${Math.round(remaining)}`,
+      + `· ${s.remainingLabel}: ${Math.round(remaining)}`,
     );
   } else {
     lines.push(
       `${s.growthLabel}: ${UNKNOWN_TEXT} · ${s.thresholdLabel}: ${thresholdText} `
-      + `(${s.backoffLabel} ${multiplier}x) · ${s.remainingLabel}: ${UNKNOWN_TEXT}`,
+      + `· ${s.remainingLabel}: ${UNKNOWN_TEXT}`,
     );
   }
 
