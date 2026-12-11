@@ -25,6 +25,7 @@ describe('S13 exhaustive surface classification', () => {
       'system/message': 'system', 'developer/message': 'developer',
       'user/message': 'user', 'assistant/message': 'assistant', 'tool/result': 'tool-result',
     };
+    const eligibleSeen: string[] = [];
     for (const type of known) {
       const ev = translateSessionEvent({
         seq: 1, type,
@@ -33,9 +34,12 @@ describe('S13 exhaustive surface classification', () => {
           content: [{ type: 'text', text: 'probe' }],
         },
       } as never);
+      if (eligible(type)) eligibleSeen.push(type);
       expect(ev.nodeKind !== undefined, type).toBe(eligible(type));
       if (type in KIND_OF) expect(ev.nodeKind, type).toBe(KIND_OF[type]);
     }
+    expect(known.size).toBeGreaterThan(0);
+    expect([...eligibleSeen].sort()).toEqual(Object.keys(KIND_OF).sort());
     probeLog(`[S13] enumerated ${known.size} known event types`);
   });
 
