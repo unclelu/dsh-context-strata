@@ -20,6 +20,7 @@ export interface NudgeTexts {
   percentLabel: string;
   blocksHeader: string;
   protectedMark: string;
+  uncompressibleMark: string;
   tierLabel: string;
   maxBenefitLabel: string;
   submitHint: string;
@@ -101,6 +102,7 @@ const ZH: PromptTexts = {
     percentLabel: '占比',
     blocksHeader: '可压块清单：',
     protectedMark: '受保护',
+    uncompressibleMark: '不可压',
     tierLabel: 'tier',
     maxBenefitLabel: '收益最大区间（优先处理）：',
     submitHint: '消费完毕的区间请用一次 context_compress 批量提交。',
@@ -142,6 +144,7 @@ const EN: PromptTexts = {
     percentLabel: 'of window',
     blocksHeader: 'Blocks:',
     protectedMark: 'protected',
+    uncompressibleMark: 'uncompressible',
     tierLabel: 'tier',
     maxBenefitLabel: 'Largest-benefit range (handle first):',
     submitHint: 'Submit consumed ranges in one batched context_compress call.',

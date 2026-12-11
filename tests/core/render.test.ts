@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
-import { computeProtectedBlocks, renderNudgeList, renderStatus } from '../../src/core/render.js';
+import { computeProtectedBlocks, maxBenefitInterval, renderNudgeList, renderStatus } from '../../src/core/render.js';
 import { createSessionRuntime, type SessionRuntime } from '../../src/core/scheduler.js';
 import { mintCalibrateTokens, mintStepTokens } from '../../src/core/types.js';
 import {
@@ -26,6 +26,7 @@ import {
   makeSystem,
   makeToolResult,
   makeTurnEnd,
+  makeUnknown,
   makeUser,
 } from '../fixtures/fake-events.js';
 
@@ -178,6 +179,57 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
     // 全量清单仍含 b0/b2
     expect(text).toContain('b0');
     expect(text).toContain('b2');
+  });
+});
+
+describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块行加不可压标注)', () => {
+  /** 块序 [assistant 大块, unknown 块, assistant 块]；preserve=0 无保护尾区干扰。 */
+  function unknownMiddleSnapshot() {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeAssistant(1, 'assistant-large '.repeat(40)), // 左块为两侧中大块（160 tokens 量级）
+      makeUnknown(2, 'unknown-x '.repeat(10)),
+      makeAssistant(3, 'assistant-small '.repeat(10)),
+    ]);
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(96000),
+      calibrateTokens: mintCalibrateTokens(96000),
+      contextWindow: 100000,
+    });
+    expect(snap.surfaceBlocks.map((b) => [b.id, b.kind])).toEqual([
+      ['b0', 'assistant'],
+      ['b1', 'unknown'],
+      ['b2', 'assistant'],
+    ]);
+    return snap;
+  }
+
+  it('maxBenefitInterval 返回区间不含 unknown 块（两侧取大者：左侧大块）', () => {
+    const snap = unknownMiddleSnapshot();
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
+    const best = maxBenefitInterval(snap, computeProtectedBlocks(snap, cfg));
+    expect(best).toBeDefined();
+    expect(best?.blockIds).not.toContain('b1');
+    expect(best?.blockIds).toEqual(['b0']);
+  });
+
+  it.each([
+    ['zh', '不可压'],
+    ['en', 'uncompressible'],
+  ] as const)('renderNudgeList %s: unknown 块行含不可压标注、相邻普通块行不含', (locale, mark) => {
+    const snap = unknownMiddleSnapshot();
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale });
+    const lines = text.split('\n');
+    const unknownLine = lines.find((l) => l.includes('[unknown]')) ?? '';
+    // unknown 块本体保留在清单中（模型仍知缺口），仅行尾加标注
+    expect(unknownLine).toContain('b1');
+    expect(unknownLine).toContain(mark);
+    for (const ordinaryId of ['b0', 'b2']) {
+      const ordinaryLine = lines.find((l) => l.includes(`${ordinaryId} [`)) ?? '';
+      expect(ordinaryLine).toContain(ordinaryId);
+      expect(ordinaryLine).not.toContain(mark);
+    }
   });
 });
 

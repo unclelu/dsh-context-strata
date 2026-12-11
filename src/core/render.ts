@@ -56,8 +56,9 @@ export interface BenefitInterval {
 }
 
 /**
- * 收益最大可压区间：非保护块的最长连续段中 tokens 总和最大者（紧急档前置用）。
- * 无非保护块时返回 undefined。
+ * 收益最大可压区间：非保护、非 unknown 块的最长连续段中 tokens 总和最大者（紧急档前置用）。
+ * unknown 块与保护块同界处理（§5.5）：任何返回区间永不含 unknown 块。
+ * 无符合条件块时返回 undefined。
  */
 export function maxBenefitInterval(
   snapshot: Snapshot,
@@ -79,7 +80,7 @@ export function maxBenefitInterval(
     run = [];
   };
   for (const block of snapshot.surfaceBlocks) {
-    if (protectedIds.has(block.id)) flush();
+    if (protectedIds.has(block.id) || block.kind === 'unknown') flush();
     else run.push(block);
   }
   flush();
@@ -107,13 +108,14 @@ function pressureText(snapshot: Snapshot, opts: { label: string; windowLabel: st
 function blockLine(
   block: SurfaceBlock,
   protectedIds: ReadonlySet<SurfaceBlockId>,
-  texts: { protectedMark: string; tierLabel: string; tokensUnit: string },
+  texts: { protectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
 ): string {
   const seqs = block.seqs;
   const seqRange = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : '';
   const tier = block.kind === 'checkpoint' && block.tier > 0 ? ` ${texts.tierLabel}=${block.tier}` : '';
   const mark = protectedIds.has(block.id) ? ` · ${texts.protectedMark}` : '';
-  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})${mark}`;
+  const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
+  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})${mark}${uncompressibleMark}`;
 }
 
 /**
