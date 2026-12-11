@@ -11,6 +11,14 @@
  *  - 投影计数 compressCompleted 与落盘事务一致（管线与顶层直调同源）。
  * 全绿即裁决「S8 结论下无需改动 src/tools/compress.ts」；红则按 §4.3 仅在
  * 入口层翻译补齐并登记。
+ *
+ * 建史改写（PTC surface 分类修复 Task 3）：废弃旧「纯文本史」建史——纯文本
+ * 历史无 `tool/ptc-dispatch` 事件，旧翻译层形状派生误把 dispatch 载荷译成
+ * `unknown` 节点的假绿不可见。现行建史先经两组 `run_code` 步（成功子调用
+ * `context_status` 的 hist-1、子调用后抛错的 hist-2），dispatch 事件与失败
+ * 工具结果真实入史；压缩前快照断言无 `unknown` 块且存在块内 seq 数 >1 的
+ * assistant 折叠块（工具步已折叠），双区间须跨工具步落盘——分类修复回退
+ * （如 adapter eligibility 门撤销）时本测试应红。
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
@@ -41,8 +49,8 @@ const SUMMARY_1 = 'User asked for the Beta cache TTL policy and the Gamma report
   + '60 seconds; Gamma exports are CSV files named gamma-report-YYYYMMDD.csv containing one row '
   + 'per day. Open item: confirm the timezone used for the daily boundary before enabling.';
 
-describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real calls)', () => {
-  it('子调用 compress 成功落盘双区间事务且回执经 run_code 返回', async () => {
+describe('T10 PTC: context_compress via run_code sub-call over prior run_code steps (FakeLlm, zero real calls)', () => {
+  it('含 prior run_code 步史下子调用 compress 成功落盘跨工具步双区间事务', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
       ...DEFAULT_PLUGIN_CONFIG,
@@ -55,25 +63,56 @@ describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real ca
     let agent: any;
     let stage = 0;
 
+    // 压缩前快照前置条件（阶段 8 现场捕获，ask 全部完成后于测试顶层断言，
+    // 使分类回退时失败点名落在前置断言而非下游落盘断言）。
+    let preSnapshotTaken = false;
+    let preUnknownIds: string[] = [];
+    let preFoldedAssistantIds: string[] = [];
+    let pickedRanges: Array<{ fromBlock: string; toBlock: string }> = [];
+    let pickedRangeHasFolded: boolean[] = [];
+
     const runCodeCall = (callId: string, code: string) =>
       toolCallStream(callId, 'run_code', { code, description: 'ptc sub-call' });
 
+    // 阶段表（probeLog 每调用一行现场打印，定版映射见 task-3-report）：
+    //  阶段 1（ask1 首调）run_code hist-1：子调用 context_status 成功返回；
+    //  阶段 2 undefined —— 工具结果后的文本收束调用（harness 每轮工具结果后
+    //    还会再调一次 gen 产文本）；
+    //  阶段 3（ask2 首调）run_code hist-2：子调用 context_status 后抛错
+    //    （dispatch 已落日志、外层错误结果）；
+    //  阶段 4 undefined（hist-2 的文本收束）；阶段 5–7 undefined（ask3–ask5
+    //    纯文本三轮）；阶段 8（ask6 首调）取快照捕获前置条件（顶层断言）并
+    //    返回压缩 run_code 子调用，其后收束调用（阶段 9）不作要求。
     const genForCall = () => {
       stage += 1;
-      // 建史五轮纯文本回复（无工具块污染块表，区间挑选同 T8 smoke 口径）
-      if (stage === 6) {
+      probeLog(`[T10-PTC] genForCall stage=${stage}`);
+      if (stage === 1) {
+        return runCodeCall('hist-1', 'const r = await tools.context_status({}); return r;');
+      }
+      if (stage === 3) {
+        return runCodeCall('hist-2', 'const r = await tools.context_status({}); throw new Error("hist boom");');
+      }
+      if (stage === 8) {
         const snapResult = installation!.adapter.getSnapshot(agent.session, agent, 'step');
         if ((snapResult as { ok?: boolean }).ok === false) {
           throw new Error(`ptc-compress: snapshot failed ${JSON.stringify(snapResult)}`);
         }
         const snap = snapResult as SnapshotOk;
         const blocks = snap.surfaceBlocks;
-        probeLog(`[T10-PTC] stage7 blocks: ${blocks.map((b) => `${b.id}:${b.kind}`).join(' ')}`);
+        preSnapshotTaken = true;
+        preUnknownIds = blocks.filter((b) => b.kind === 'unknown').map((b) => b.id);
+        preFoldedAssistantIds = blocks
+          .filter((b) => b.kind === 'assistant' && b.seqs.length > 1)
+          .map((b) => b.id);
+        probeLog(`[T10-PTC] pre-compress blocks: ${blocks.map((b) => `${b.id}:${b.kind}:${b.seqs.length}seq`).join(' ')}`);
+        probeLog(`[T10-PTC] pre-compress unknown=${preUnknownIds.join(',') || '(none)'} foldedAssistant=${preFoldedAssistantIds.join(',') || '(none)'}`);
+        const hasFoldedAssistant = (b: { kind: string; seqs: readonly number[] }) =>
+          b.kind === 'assistant' && b.seqs.length > 1;
         let start = -1;
         for (let s = 0; s + 7 < blocks.length; s += 1) {
           const window = blocks.slice(s, s + 8);
           if (s + 7 > blocks.length - 3) break;
-          if (window.every((b) => b.kind === 'user' || b.kind === 'assistant')) {
+          if (window.every((b) => b.kind === 'user' || b.kind === 'assistant') && window.some(hasFoldedAssistant)) {
             start = s;
             break;
           }
@@ -85,7 +124,13 @@ describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real ca
           { fromBlock: blocks[start].id, toBlock: blocks[start + 3].id, topic: 'Alpha logging + Beta/Gamma', summary: SUMMARY_0 },
           { fromBlock: blocks[start + 4].id, toBlock: blocks[start + 7].id, summary: SUMMARY_1 },
         ];
-        probeLog(`[T10-PTC] picked ranges ${ranges[0].fromBlock}..${ranges[0].toBlock} and ${ranges[1].fromBlock}..${ranges[1].toBlock}`);
+        pickedRanges = ranges.map((r) => ({ fromBlock: r.fromBlock, toBlock: r.toBlock }));
+        pickedRangeHasFolded = ranges.map((r) => {
+          const from = blocks.findIndex((b) => b.id === r.fromBlock);
+          const to = blocks.findIndex((b) => b.id === r.toBlock);
+          return blocks.slice(from, to + 1).some(hasFoldedAssistant);
+        });
+        probeLog(`[T10-PTC] picked ranges ${ranges[0].fromBlock}..${ranges[0].toBlock} and ${ranges[1].fromBlock}..${ranges[1].toBlock} rangeHasFolded=${pickedRangeHasFolded.join(',')}`);
         const code = 'const r = await tools.context_compress(' + JSON.stringify({ ranges }) + '); return r;';
         return runCodeCall('ptc-compress-call', code);
       }
@@ -99,6 +144,7 @@ describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real ca
       const session = agent.session;
 
       const ask = async (text: string) => {
+        probeLog(`[T10-PTC] ask "${text.slice(0, 24)}..." (genCalls so far=${stage})`);
         agent.followup(host.createUserMessage({
           source: { kind: 'user' }, content: [{ type: 'text', text }],
         }));
@@ -112,6 +158,16 @@ describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real ca
       await ask('Question epsilon: recap the Alpha logging decisions and the Beta TTL numbers once more, verbatim, for the record.');
       await ask('Now via run_code sub-call tools.context_compress, compress the two consumed early ranges in one batched call with self-written summaries, verbatim facts preserved.');
 
+      // 压缩前快照前置条件（分类修复回归面）：含 prior run_code 步的史中
+      // 不得有 unknown 块（dispatch 等非 eligible 事件不得成节点），且工具步
+      // 已折叠为块内 seqs>1 的 assistant 块；双区间须各自跨工具步。
+      expect(preSnapshotTaken).toBe(true);
+      expect(preUnknownIds).toEqual([]);
+      expect(preFoldedAssistantIds.length).toBeGreaterThan(0);
+      expect(pickedRanges).toHaveLength(2);
+      expect(pickedRangeHasFolded).toEqual([true, true]);
+      probeLog(`[T10-PTC] pre-compress preconditions ok: no unknown blocks, folded assistants ${preFoldedAssistantIds.join(',')}`);
+
       const events = session.snapshotEvents() as any[];
       const starts = events.filter(
         (e) => e.type === 'compaction/start' && String(e.data?.compactionId ?? '').startsWith('strata:'),
@@ -124,6 +180,22 @@ describe('T10 PTC: context_compress via run_code sub-call (FakeLlm, zero real ca
       expect(dispatch).toBeDefined();
       expect(dispatch?.data?.isError).toBe(false);
       probeLog(`[T10-PTC] ptc-dispatch context_compress isError=${dispatch?.data?.isError}`);
+
+      // 建史两组 run_code 步的子调用确已执行并落 dispatch 日志：
+      // hist-1 成功返回、hist-2 子调用后抛错（外层错误结果）。
+      const statusDispatches = events.filter(
+        (e: any) => e.type === 'tool/ptc-dispatch' && e.data?.name === 'context_status',
+      );
+      expect(statusDispatches.length).toBeGreaterThanOrEqual(2);
+      const hist1Result = events.find(
+        (e: any) => e.type === 'tool/result' && e.data.message?.toolCallId === 'hist-1',
+      );
+      expect(hist1Result?.data?.message?.isError).toBe(false);
+      const hist2Result = events.find(
+        (e: any) => e.type === 'tool/result' && e.data.message?.toolCallId === 'hist-2',
+      );
+      expect(hist2Result?.data?.message?.isError).toBe(true);
+      probeLog(`[T10-PTC] hist context_status dispatches=${statusDispatches.length} hist-1 ok hist-2 error`);
 
       const runCodeResult = events.find(
         (e: any) => e.type === 'tool/result' && e.data.message?.toolCallId === 'ptc-compress-call',
