@@ -25,7 +25,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 |---|---|
 | standard | 模型直调顶层工具：`context_status` / `context_compress` / `context_retrieve` / `context_search` |
 | minimal | 同 standard：直调顶层工具 |
-| ptc | 模型仅见 `run_code`；在 `run_code` 程序内以子调用形态调用同名工具（`tools.context_compress(...)` 等），同一核心管线 |
+| ptc | 模型仅见 `run_code`；在 `run_code` 程序内以子调用形态调用同名工具（`tools.context_compress(...)` 等），同一核心管线（surface 分类修复后，2026-12-11） |
 
 附带口径：
 
