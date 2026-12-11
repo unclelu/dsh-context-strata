@@ -157,7 +157,7 @@ export async function installStrata(
       const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
       const calibrated = adapter.getSnapshot(session, agent, 'calibrate');
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
-      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale });
+      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale, streak: newRuntime.defer.streak });
       try {
         const message = createUserMessage({
           source: STRATA_NUDGE_SOURCE,

@@ -15,6 +15,7 @@ export type PromptLocaleSetting = PluginConfig['promptLocale'];
 export interface NudgeTexts {
   regularTitle: string;
   emergencyTitle: string;
+  escalatedLine: string;
   pressureLabel: string;
   windowLabel: string;
   percentLabel: string;
@@ -96,6 +97,7 @@ const ZH: PromptTexts = {
   nudge: {
     regularTitle: '上下文增长提醒：以下已消费区间可压缩。',
     emergencyTitle: '上下文即将触顶——请先压缩再继续工作。',
+    escalatedLine: '已连续忽略提醒 {streak} 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。',
     pressureLabel: '当前压力',
     windowLabel: '窗口',
     percentLabel: '占比',
@@ -137,6 +139,7 @@ const EN: PromptTexts = {
   nudge: {
     regularTitle: 'Context growth reminder: the consumed ranges below are compressible.',
     emergencyTitle: 'Context nearly exhausted — compress before continuing your work.',
+    escalatedLine: 'Ignored {streak} nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin\'s structured summaries or retrieval surface.',
     pressureLabel: 'Current pressure',
     windowLabel: 'window',
     percentLabel: 'of window',

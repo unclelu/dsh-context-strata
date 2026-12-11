@@ -22,6 +22,7 @@ import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 export interface RenderOptions {
   decision?: 'regular' | 'emergency';
   locale?: PromptLocale;
+  streak?: number;
 }
 
 /** G5 保护集：最近 K 个非检查点块 + 最新检查点块（surface 序）。 */
@@ -153,6 +154,10 @@ export function renderNudgeList(
     lines.push(n.regularTitle);
   }
 
+  if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
+    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak)));
+  }
+
   lines.push(pressureText(snapshot, {
     label: n.pressureLabel,
     windowLabel: n.windowLabel,
@@ -221,7 +226,7 @@ export function renderStatus(
 
   const protectedIds = computeProtectedBlocks(snapshot, config);
   const compressibleTokens = snapshot.surfaceBlocks
-    .filter((b) => !protectedIds.has(b.id))
+    .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
     .reduce((sum, b) => sum + b.tokens, 0);
   const protectedBlocks = snapshot.surfaceBlocks.filter((b) => protectedIds.has(b.id));
   const protectedTokens = protectedBlocks.reduce((sum, b) => sum + b.tokens, 0);

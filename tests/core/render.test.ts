@@ -360,3 +360,82 @@ describe('展示同口径（结构修复 §3.4：增长行走 stepTokens − ste
     expect(text).toMatch(/growth: 500 /);
   });
 });
+
+describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 regular 档）', () => {
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+  // CONFIG.deferThreshold 为默认值 3
+  const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+  const EN_ESCALATED_3 =
+    "Ignored 3 nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin's structured summaries or retrieval surface.";
+  const ZH_ESCALATED_3 =
+    '已连续忽略提醒 3 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。';
+
+  it('(a) regular + streak=3（达阈值）→ 标题行后、压力行前插入升级行且 {streak} 已替换', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
+    const lines = text.split('\n');
+    expect(text).toContain(EN_ESCALATED_3);
+    expect(text).not.toContain('{streak}');
+    // 插入位置：第 2 行（lines[1]），压力行在其后
+    expect(lines[1]).toContain('Ignored 3 nudges in a row');
+    expect(lines[2]).toContain('Current pressure');
+  });
+
+  it('(b) regular + streak=2（未达阈值）→ 不含升级行', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 2 });
+    expect(text).not.toContain('Ignored');
+    expect(text).not.toContain('nudges in a row');
+    expect(text).not.toContain('{streak}');
+  });
+
+  it('(c) emergency + streak=9 → 不含升级行', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en', streak: 9 });
+    expect(text).not.toContain('Ignored');
+    expect(text).not.toContain('nudges in a row');
+    expect(text).not.toContain('{streak}');
+  });
+
+  it('(d) decision=undefined + streak=9 → 不含升级行（显式判据钉住）', () => {
+    const text = renderNudgeList(snap, cfg, { locale: 'en', streak: 9 });
+    expect(text).not.toContain('Ignored');
+    expect(text).not.toContain('nudges in a row');
+    expect(text).not.toContain('{streak}');
+  });
+
+  it('(e) zh 档 streak=3 → 含 zh 定稿升级行（{streak} 已替换为 3）', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', streak: 3 });
+    expect(text).toContain(ZH_ESCALATED_3);
+    expect(text).not.toContain('{streak}');
+  });
+
+  it('(e) en 档 streak=3 → 含 en 定稿升级行（{streak} 已替换为 3）', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
+    expect(text).toContain(EN_ESCALATED_3);
+    expect(text).not.toContain('{streak}');
+  });
+});
+
+describe('renderStatus 可压总量排除 unknown 块（与 nudge 不可压口径一致）', () => {
+  it('(f) 含 unknown 块（25 tokens）的快照：可压总量 = 手算排除 unknown 后之和（160+40=200，非 225）', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeAssistant(1, 'assistant-large '.repeat(40)), // 640 chars -> 160 tokens
+      makeUnknown(2, 'unknown-x '.repeat(10)), // 100 chars -> 25 tokens（不可压，须排除）
+      makeAssistant(3, 'assistant-small '.repeat(10)), // 160 chars -> 40 tokens
+    ]);
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(96000),
+      calibrateTokens: mintCalibrateTokens(96000),
+      contextWindow: 100000,
+    });
+    expect(snap.surfaceBlocks.map((b) => [b.id, b.kind, b.tokens])).toEqual([
+      ['b0', 'assistant', 160],
+      ['b1', 'unknown', 25],
+      ['b2', 'assistant', 40],
+    ]);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
+    const text = renderStatus(snap, runtimeWith({}), cfg, { locale: 'en' });
+    const blocksLine = text.split('\n').find((l) => l.includes('compressible tokens')) ?? '';
+    expect(blocksLine).toMatch(/compressible tokens: 200(?!\d)/);
+    expect(blocksLine).not.toMatch(/compressible tokens: 225(?!\d)/);
+  });
+});
