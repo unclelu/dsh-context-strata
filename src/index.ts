@@ -3,7 +3,7 @@
  * 不含调度判断（判断在 `core/scheduler.decide`，渲染在 `core/render`）。
  *
  * pre-step 处理器职责（§6/§6.3，判定点只在 pre-step）：
- * 1. subagent 会话跳过（义务 7 定案；fork 会话正常调度）；
+ * 1. 不按会话类型分流：subagent/fork/普通会话同权调度（结构修复定案）；
  * 2. 取 step 快照；GateResult 失败时原样 `next(payload)` 放行（不阻断模型步）；
  * 3. M-1 游标差分：runtime.incrementsCursor 与快照累计计数之差即本轮增量，
  *    恰一次消费（消费后游标随整对象回写）；首次观测无游标时采纳当次计数
@@ -70,8 +70,8 @@ export async function installStrata(
     if (typeof off === 'function') cleanups.push(off);
   }
 
-  // context_status / context_compress 工具：条件激活真隐藏 subagent（Important-1，
-  // 共用出口 strataToolRegistrationOptions）；compress 为 exclusive 声明（§8 首段，
+  // context_status / context_compress 工具：条件激活走共用出口
+  // strataToolRegistrationOptions（when 恒放行，子会话同权定案）；compress 为 exclusive 声明（§8 首段，
   // 不声明 isConcurrencySafe），PTC 子调用入口翻译归 Task 10
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
@@ -117,8 +117,8 @@ export async function installStrata(
     const agent = payload?.agent;
     const session = agent?.session;
     if (session === undefined || session === null) return;
-    // 义务 7：subagent 会话不调度（不建 runtime、不发 nudge）
-    if (adapter.isSubagentSession(session)) return;
+    // 结构修复定案（2026-12-11）：子会话同权调度——不按会话类型分流，
+    // subagent/fork/普通会话同走本路径（基线恒以步进口径建）。
 
     const step = typeof payload.step === 'number' ? payload.step : 0;
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
@@ -126,7 +126,7 @@ export async function installStrata(
     const snapshot = snapshotResult;
 
     const sessionId = String(session.id);
-    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.totalTokens, step);
+    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, step);
 
     // M-1：累计计数差分（首次观测采纳当次计数为游标）
     const cursor = runtime.incrementsCursor ?? { ...snapshot.counts };
@@ -144,7 +144,7 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, step, increments);
+    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, step, increments, adapter.pressureRatio(session));
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
     const finalRuntime: SessionRuntime = {

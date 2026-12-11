@@ -31,6 +31,7 @@ import type {
   SnapshotRoute,
   SurfaceBlockId,
 } from '../../src/core/types.js';
+import { mintStepTokens } from '../../src/core/types.js';
 
 const bid = (n: number): SurfaceBlockId => `b${n}` as SurfaceBlockId;
 
@@ -69,7 +70,7 @@ function makeSnap(opts: SnapOpts = {}): Snapshot {
     surfaceBlocks,
     historyBlocks,
     bridge: new Map(surfaceBlocks.map((b, i) => [b.id, [historyBlocks[i].id]])),
-    meter: { totalTokens: specs.reduce((sum, s) => sum + s.tokens, 0) },
+    meter: { stepTokens: mintStepTokens(specs.reduce((sum, s) => sum + s.tokens, 0)) },
     lock: {},
     openTurn: opts.openTurn === undefined ? 7 : opts.openTurn,
     counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },

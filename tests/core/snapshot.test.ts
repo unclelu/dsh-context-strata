@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCheckpoint,
@@ -19,7 +20,7 @@ import {
 const t = (label: string): string => label.padEnd(8, '.');
 
 function snapshotOf(events: Parameters<typeof reduceEvents>[0], route?: { provider: string; model: string }) {
-  return buildSnapshot(reduceEvents(events), { totalTokens: 123, contextWindow: 200000 }, route);
+  return buildSnapshot(reduceEvents(events), { stepTokens: mintStepTokens(123), contextWindow: 200000 }, route);
 }
 
 describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unknown', () => {
@@ -93,7 +94,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
         makeUser(1, t('u1')),
         makeCompactionStart(2, 'cX', 0),
       ]),
-      { totalTokens: 2 },
+      { stepTokens: mintStepTokens(2) },
       { provider: 'p1', model: 'm1' },
     );
     expect(Object.isFrozen(snap)).toBe(true);
@@ -258,7 +259,7 @@ describe('tier derivation (§5.4): checkpoint tier = 1 + max source history tier
 
 describe('snapshot assembly: meter, route, lock, openTurn, generation', () => {
   it('carries meter (copied), route, lock, openTurn and generation from state', () => {
-    const meter = { totalTokens: 999, contextWindow: 50000 };
+    const meter = { stepTokens: mintStepTokens(999), contextWindow: 50000 };
     const state = reduceEvents([
       makeTurnStart(1, 2),
       makeUser(2, t('u1')),
@@ -267,9 +268,9 @@ describe('snapshot assembly: meter, route, lock, openTurn, generation', () => {
       makeCompactionStart(5, 'cX', 2),
     ]);
     const snap = buildSnapshot(state, meter, { provider: 'p1', model: 'm1' });
-    meter.totalTokens = -1;
+    meter.stepTokens = mintStepTokens(-1);
 
-    expect(snap.meter).toEqual({ totalTokens: 999, contextWindow: 50000 });
+    expect(snap.meter).toEqual({ stepTokens: 999, contextWindow: 50000 });
     expect(snap.route).toEqual({ provider: 'p1', model: 'm1' });
     expect(snap.lock).toEqual({ active: { compactionId: 'cX', seq: 5 } });
     expect(snap.openTurn).toBe(2);
@@ -277,11 +278,11 @@ describe('snapshot assembly: meter, route, lock, openTurn, generation', () => {
   });
 
   it('omits route when not supplied and defaults meter without a window', () => {
-    const snap = buildSnapshot(reduceEvents([makeUser(1, t('u1'))]), { totalTokens: 2 });
+    const snap = buildSnapshot(reduceEvents([makeUser(1, t('u1'))]), { stepTokens: mintStepTokens(2) });
 
     expect(snap.route).toBeUndefined();
     expect('route' in snap).toBe(false);
-    expect(snap.meter).toEqual({ totalTokens: 2 });
+    expect(snap.meter).toEqual({ stepTokens: 2 });
     expect(snap.openTurn).toBeNull();
     expect(snap.generation).toBe(0);
   });

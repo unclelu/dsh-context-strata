@@ -17,6 +17,7 @@ import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
 import { computeProtectedBlocks, renderNudgeList, renderStatus } from '../../src/core/render.js';
 import { createSessionRuntime, type SessionRuntime } from '../../src/core/scheduler.js';
+import { mintCalibrateTokens, mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCompactionEnd,
@@ -57,7 +58,13 @@ const asEv = (e: unknown): Ev => e as Ev;
  * b2=user(seq4)，压后检查点 b2'=checkpoint(seq5)，b3=user(seq6)。
  * tokens 为 ceil(len/4) 占位口径（核心单测层不接宿主计量，M4 在 adapter 层）。
  */
-function standardSnapshot(meter: { totalTokens: number; contextWindow?: number }) {
+function standardSnapshot(meter: { tokens: number; contextWindow?: number }) {
+  // 旧单数夹具等价翻译：同一数同时作 step 与 calibrate 双口径（保义，原断言数值不变）。
+  const dualMeter = {
+    stepTokens: mintStepTokens(meter.tokens),
+    calibrateTokens: mintCalibrateTokens(meter.tokens),
+    ...(meter.contextWindow !== undefined ? { contextWindow: meter.contextWindow } : {}),
+  };
   const state = reduceEvents([
     makeSystem(0, 'sys!'),
     makeUser(1, 'user-alpha '.repeat(4)), // 48 chars -> 12
@@ -67,17 +74,25 @@ function standardSnapshot(meter: { totalTokens: number; contextWindow?: number }
     makeReplaceCheckpoint(5, 'strata:tx1', [1, 2, 3], 'summary-one '.repeat(2)), // 24 -> 6
     makeUser(6, 'user-delta! '.repeat(4)), // 48 -> 12
   ]);
-  return buildSnapshot(state, meter);
+  return buildSnapshot(state, dualMeter);
 }
 
-function runtimeWith(over: Partial<SessionRuntime>, total = 5000): SessionRuntime {
-  const base = createSessionRuntime(CONFIG, total, 20);
-  return { ...base, ...over };
+function runtimeWith(
+  over: Partial<Omit<SessionRuntime, 'stepBaselineTokens'>> & { stepBaselineTokens?: number },
+  total = 5000,
+): SessionRuntime {
+  const { stepBaselineTokens, ...rest } = over;
+  const base = createSessionRuntime(CONFIG, mintStepTokens(total), 20);
+  return {
+    ...base,
+    ...rest,
+    ...(stepBaselineTokens !== undefined ? { stepBaselineTokens: mintStepTokens(stepBaselineTokens) } : {}),
+  };
 }
 
 describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)', () => {
   it('保护最近 preserveRecentBlocks 个非检查点块 + 最新检查点块', () => {
-    const snap = standardSnapshot({ totalTokens: 5000 });
+    const snap = standardSnapshot({ tokens: 5000 });
     // surface: b0 checkpoint(seq5), b1 user(seq4), b2 user(seq6)
     const protectedIds = computeProtectedBlocks(snap, CONFIG);
     expect(protectedIds.has('b0')).toBe(true); // 最新（唯一）检查点
@@ -86,7 +101,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
   });
 
   it('preserveRecentBlocks=1 时只保最新非检查点块与最新检查点块', () => {
-    const snap = standardSnapshot({ totalTokens: 5000 });
+    const snap = standardSnapshot({ tokens: 5000 });
     const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
     const protectedIds = computeProtectedBlocks(snap, cfg);
     expect(protectedIds.has('b2')).toBe(true);
@@ -96,7 +111,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
 });
 
 describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
-  const snap = standardSnapshot({ totalTokens: 5000, contextWindow: 200000 });
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
 
   it('含当前压力（总量 + 窗口占比）', () => {
@@ -140,7 +155,11 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
       makeUser(2, 'huge-block '.repeat(40)), // 440 chars -> 110
       makeUser(3, 'mid-size '.repeat(10)), // 90 -> 23
     ]);
-    const snap = buildSnapshot(state, { totalTokens: 96000, contextWindow: 100000 });
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(96000),
+      calibrateTokens: mintCalibrateTokens(96000),
+      contextWindow: 100000,
+    });
     const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
     const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
     const lines = text.split('\n');
@@ -163,7 +182,12 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
 });
 
 describe('renderStatus (§8.2 全字段表)', () => {
-  function txSnapshot(meter: { totalTokens: number; contextWindow?: number }) {
+  function txSnapshot(meter: { tokens: number; contextWindow?: number }) {
+    const dualMeter = {
+      stepTokens: mintStepTokens(meter.tokens),
+      calibrateTokens: mintCalibrateTokens(meter.tokens),
+      ...(meter.contextWindow !== undefined ? { contextWindow: meter.contextWindow } : {}),
+    };
     const state = reduceEvents([
       makeSystem(0, 'sys!'),
       makeUser(1, 'user-one '.repeat(4)),
@@ -176,13 +200,13 @@ describe('renderStatus (§8.2 全字段表)', () => {
       asEv(makeCompactionEnd(7, 'strata:tx9', 0)),
       makeUser(8, 'user-tail '.repeat(4)),
     ]);
-    return buildSnapshot(state, meter);
+    return buildSnapshot(state, dualMeter);
   }
 
   it('压力/窗口、增长与阈值（含退避倍数）、defer、块概要、压缩事务、锁状态全在', () => {
-    const snap = txSnapshot({ totalTokens: 6000, contextWindow: 200000 });
+    const snap = txSnapshot({ tokens: 6000, contextWindow: 200000 });
     // streak=3 达 deferThreshold -> 倍数 min(2^3, maxDeferBackoff=8)=8 -> 阈值 8000
-    const rt = runtimeWith({ baselineTokens: 5000, defer: { streak: 3, pending: { step: 18, turn: 0 } } });
+    const rt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 3, pending: { step: 18, turn: 0 } } });
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
 
     expect(text).toContain('6000'); // 当前压力
@@ -203,7 +227,7 @@ describe('renderStatus (§8.2 全字段表)', () => {
       asEv(makeCompactionStart(2, 'native-orphan-1', 0)),
       asEv(makeTurnEnd(3, 0)),
     ]);
-    const snap = buildSnapshot(state, { totalTokens: 1000, contextWindow: 200000 });
+    const snap = buildSnapshot(state, { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200000 });
     const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
     expect(text).toContain('ORPHAN_START');
     expect(text).toContain('native-orphan-1');
@@ -215,15 +239,15 @@ describe('renderStatus (§8.2 全字段表)', () => {
       makeUser(1, 'user-one '.repeat(4)),
       asEv(makeCompactionStart(2, 'tx-active', 0)),
     ]);
-    const snap = buildSnapshot(state, { totalTokens: 1000, contextWindow: 200000 });
+    const snap = buildSnapshot(state, { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200000 });
     const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
     expect(text).toContain('LOCKED');
     expect(text).toContain('tx-active');
   });
 
   it('缺失字段标 unknown：缺窗口、计量非有限、基线未校准', () => {
-    const snap = txSnapshot({ totalTokens: Number.NaN });
-    const rt = runtimeWith({ baselineTokens: Number.NaN });
+    const snap = txSnapshot({ tokens: Number.NaN });
+    const rt = runtimeWith({ stepBaselineTokens: Number.NaN });
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
     expect(text).toContain('unknown');
     // 至少三处缺失面各自命中 unknown（压力/窗口/增长余量）
@@ -232,17 +256,53 @@ describe('renderStatus (§8.2 全字段表)', () => {
   });
 
   it('无压缩事务时事务区标 unknown/无（不编造记录）', () => {
-    const snap = standardSnapshot({ totalTokens: 5000, contextWindow: 200000 });
+    const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
     expect(text.toLowerCase()).toMatch(/unknown|none|no recent|无最近|暂无/);
   });
 
   it('zh 档状态字段同样齐全（锁/块/事务要点）', () => {
-    const snap = txSnapshot({ totalTokens: 6000, contextWindow: 200000 });
-    const rt = runtimeWith({ baselineTokens: 5000, defer: { streak: 1 } });
+    const snap = txSnapshot({ tokens: 6000, contextWindow: 200000 });
+    const rt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 1 } });
     const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
     expect(text).toContain('6000');
     expect(text).toContain('strata:tx9');
     expect(text).toContain('321');
+  });
+});
+
+describe('展示同口径（结构修复 §3.4：增长行走 stepTokens − stepBaseline，压力行读 calibrateTokens）', () => {
+  function divergentSnapshot(meter: {
+    stepTokens: number;
+    calibrateTokens?: number;
+    contextWindow?: number;
+  }) {
+    const state = reduceEvents([makeSystem(0, 'sys!'), makeUser(1, 'user-alpha '.repeat(4))]);
+    return buildSnapshot(state, {
+      stepTokens: mintStepTokens(meter.stepTokens),
+      ...(meter.calibrateTokens !== undefined
+        ? { calibrateTokens: mintCalibrateTokens(meter.calibrateTokens) }
+        : {}),
+      ...(meter.contextWindow !== undefined ? { contextWindow: meter.contextWindow } : {}),
+    });
+  }
+
+  it('step 与 calibrate 悬殊时增长行按步进口径（2000−1500=500），压力行显示 calibrate 数', () => {
+    const snap = divergentSnapshot({ stepTokens: 2000, calibrateTokens: 99999, contextWindow: 200000 });
+    const rt = runtimeWith({ stepBaselineTokens: 1500 });
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    expect(text).toMatch(/growth: 500 /);
+    expect(text).toContain('99999'); // pressure row reads calibrate caliber
+    expect(text).not.toContain('98499'); // calibrate-minus-baseline must never appear
+  });
+
+  it('calibrate 缺失时压力行标 unknown 不回落 stepTokens，增长行仍按步进口径', () => {
+    const snap = divergentSnapshot({ stepTokens: 2000, contextWindow: 200000 });
+    const rt = runtimeWith({ stepBaselineTokens: 1500 });
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    const pressureLine = text.split('\n').find((l) => l.startsWith('pressure:')) ?? '';
+    expect(pressureLine).toContain('unknown');
+    expect(pressureLine).not.toMatch(/\b2000\b/); // stepTokens 数值不得回落进压力行
+    expect(text).toMatch(/growth: 500 /);
   });
 });

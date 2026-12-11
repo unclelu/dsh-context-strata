@@ -7,6 +7,7 @@ import type {
   Snapshot,
   SurfaceBlockId,
 } from '../../src/core/types.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCheckpoint,
@@ -71,7 +72,7 @@ describe('Snapshot bridge type', () => {
         { id: 'h0', kind: 'user', seqs: [1], tokens: 10, tier: 0, shadowed: false },
       ],
       bridge: new Map<SurfaceBlockId, HistoryBlockId[]>([['b0', ['h0']]]),
-      meter: { totalTokens: 10, contextWindow: 200000 },
+      meter: { stepTokens: mintStepTokens(10), contextWindow: 200000 },
       lock: {},
       openTurn: 2,
       counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
@@ -102,7 +103,7 @@ describe('Snapshot bridge type', () => {
       surfaceBlocks: [],
       historyBlocks: [],
       bridge: new Map(),
-      meter: { totalTokens: 0 },
+      meter: { stepTokens: mintStepTokens(0) },
       lock: {},
       openTurn: null,
       counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },

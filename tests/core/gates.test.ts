@@ -35,6 +35,7 @@ import type {
   Snapshot,
   SurfaceBlockId,
 } from '../../src/core/types.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeSystem,
@@ -78,7 +79,7 @@ function makeSnap(specs: BlockSpec[], lock: LockState = {}): Snapshot {
     surfaceBlocks,
     historyBlocks,
     bridge,
-    meter: { totalTokens: surfaceBlocks.reduce((sum, b) => sum + b.tokens, 0) },
+    meter: { stepTokens: mintStepTokens(surfaceBlocks.reduce((sum, b) => sum + b.tokens, 0)) },
     lock,
     openTurn: null,
     counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
@@ -184,7 +185,7 @@ describe('G2 受保护节点（node0 system 头节点）', () => {
       makeAssistant(2, 'a'.repeat(64)),
       makeUser(3, 'u'.repeat(64)),
       makeUser(4, 'u'.repeat(64)),
-    ]), { totalTokens: 100 });
+    ]), { stepTokens: mintStepTokens(100) });
     // 结构性保证：node0 system 已豁免出块表，b0 就是 seq1 的 user 块
     expect(snap.surfaceBlocks[0]).toMatchObject({ id: 'b0', kind: 'user', seqs: [1] });
     expect(snap.surfaceBlocks.some((b) => b.kind === 'system' as BlockKind)).toBe(false);
@@ -607,7 +608,7 @@ describe('多区间聚合与纯度', () => {
       makeToolResult(2, 't'.repeat(64)), // 无 assistant 前置
       makeUser(3, 'u'.repeat(64)),
       makeUser(4, 'u'.repeat(64)),
-    ]), { totalTokens: 100 });
+    ]), { stepTokens: mintStepTokens(100) });
     expect(snap.surfaceBlocks[1]).toMatchObject({ kind: 'unknown', seqs: [2] });
     const r = runGates(snap, [range('b0', 'b2')], cfg());
     expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');

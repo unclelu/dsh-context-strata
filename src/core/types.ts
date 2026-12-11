@@ -73,6 +73,29 @@ export interface CompressTransactionRecord {
 }
 
 /**
+ * 计量口径品牌类型（结构修复设计 §3.1）：步进口径（表面节点 tokens 和 +
+ * 工具估算，不含系统提示）与校准口径（宿主 `measure()` 总量）同为裸
+ * `number`，用品牌类型在编译期分家——把 `CalibrateTokens` 传给
+ * `StepTokens` 参数直接编译失败。品牌能力边界如实登记：防的是品牌值
+ * 之间的跨口径赋值，防不了铸造点用错原始数（构造器入参同为裸 `number`），
+ * 铸造点仍须逐处核销口径定义。
+ */
+export type StepTokens = number & { readonly __stepTokens: unique symbol };
+
+/** 校准口径品牌值（`measure()` 总量；见 `StepTokens` 注）。 */
+export type CalibrateTokens = number & { readonly __calibrateTokens: unique symbol };
+
+/** 步进口径铸造器（纯核心单源；adapter 与 `decide()` 内部共用同一铸造口）。 */
+export function mintStepTokens(n: number): StepTokens {
+  return n as StepTokens;
+}
+
+/** 校准口径铸造器（纯核心单源；仅 adapter 的 calibrate 构造点使用）。 */
+export function mintCalibrateTokens(n: number): CalibrateTokens {
+  return n as CalibrateTokens;
+}
+
+/**
  * 一次判定使用的不可变快照（设计 §4.1 硬规则 1：一份快照走到底）。
  * `bridge`：当前存活的 surface 块 ↔ 其组成的 history 块集合。
  * `counts`/`compressTransactions` 为 Task 6 增补的必备字段（M-1 计数贯通），
@@ -83,7 +106,7 @@ export interface Snapshot {
   surfaceBlocks: SurfaceBlock[];
   historyBlocks: HistoryBlock[];
   bridge: ReadonlyMap<SurfaceBlockId, HistoryBlockId[]>;
-  meter: { totalTokens: number; contextWindow?: number };
+  meter: { stepTokens: StepTokens; calibrateTokens?: CalibrateTokens; contextWindow?: number };
   lock: LockState;
   /** 当前 open turn 的投影 fold 派生值（原生 boundary 扫描口径，设计 §4.2/§9）；两轮间为 null。 */
   openTurn: number | null;

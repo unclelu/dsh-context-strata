@@ -12,7 +12,7 @@ export interface PluginConfig {
   enabled: boolean;
   /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1）。 */
   growthTokens: number;
-  /** 紧急档触发线（即时计量 / 窗口）。 */
+  /** 紧急档触发线（最近请求压力比 pressureTokens / 窗口）。 */
   emergencyPct: number;
   /** 尾区保护的非检查点块数（设计 §8.5 G5）。 */
   preserveRecentBlocks: number;

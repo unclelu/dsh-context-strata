@@ -3,10 +3,10 @@
  * 只读校准快照 + 运行态 → `renderStatus` 全字段回执。parallel-safe
  * （只读同一不可变快照，§8）。
  *
- * subagent 真隐藏（Important-1）：注册走宿主条件激活 `when`
- * （`strataToolRegistrationOptions`，M3/M4 工具同走此出口）——subagent 会话的
- * 步进声明集与 dispatch 双双排除本工具；fork 会话（isSeeded，投影重放正常）
- * 工具可见。execute 内 `visible:false` 回执保留作纵深防御（直调/旧面）。
+ * 子会话同权（2026-12-11 反转旧排除定案）：注册走宿主条件激活 `when`
+ * （`strataToolRegistrationOptions`，四工具同走此出口）恒放行——父/fork/
+ * subagent 会话步进声明集均含本工具；execute 无子会话防御，子会话走正常
+ * 路径返回其自身会话状态。
  *
  * execute 的 session 解析：优先 `exec.agent.session`（S8 实测 PTC 子调用在场），
  * 回落 `exec.session`。快照走 adapter calibrate 意图（§5.3 校准口径）；
@@ -17,7 +17,7 @@ import type { PluginConfig } from '../config.js';
 import { renderStatus } from '../core/render.js';
 import type { HostAdapter, SessionLike } from '../host/adapter.js';
 import { isGateFailure } from '../host/adapter.js';
-import { getPromptTexts, resolvePromptLocale } from '../prompt/text.js';
+import { resolvePromptLocale } from '../prompt/text.js';
 import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_STATUS_TOOL_NAME = 'context_status';
@@ -33,15 +33,12 @@ export interface StrataToolRegistrationOptions {
 }
 
 /**
- * strata 工具共用注册出口（Important-1）：`when` 全函数——无 agent/session
- * 时放行（global 面），subagent 会话排除、其余放行。M3/M4 工具注册同走此口。
+ * strata 工具共用注册出口：`when` 全函数恒放行（结构修复定案：不按会话
+ * 类型分流）。形参保留 adapter 以维持既有调用面，内部不再判别会话类型。
  */
-export function strataToolRegistrationOptions(adapter: HostAdapter): StrataToolRegistrationOptions {
+export function strataToolRegistrationOptions(_adapter: HostAdapter): StrataToolRegistrationOptions {
   return {
-    when: (context: StrataToolActivationContext): boolean => {
-      const session = context?.agent?.session;
-      return session == null || !adapter.isSubagentSession(session);
-    },
+    when: (_context: StrataToolActivationContext): boolean => true,
   };
 }
 
@@ -86,11 +83,6 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       if (session === undefined || session === null) {
         return { text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: no session in execution context`, visible: true };
       }
-      // 纵深防御：when 条件激活已在注册层排除 subagent，此处兜底直调面
-      if (adapter.isSubagentSession(session)) {
-        const locale0 = resolvePromptLocale(config.promptLocale);
-        return { text: getPromptTexts(locale0).hiddenInSubagent, visible: false };
-      }
       const snapshot = adapter.getSnapshot(session, exec?.agent, 'calibrate');
       if (isGateFailure(snapshot)) {
         return {
@@ -100,7 +92,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       }
       const sessionId = String(session.id);
       const runtime = store.get(sessionId)
-        ?? store.getOrCreate(sessionId, config, snapshot.meter.totalTokens, 0);
+        ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, 0);
       const effectiveConfig = runtime.configSnapshot ?? config;
       const locale = resolvePromptLocale(effectiveConfig.promptLocale);
       return { text: renderStatus(snapshot, runtime, effectiveConfig, { locale }), visible: true };

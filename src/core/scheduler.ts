@@ -6,9 +6,11 @@
  * （§6.3「不在工具执行中发」由入口层装配保证，本模块只做纯决策）。
  *
  * 信号口径（定案）：
- * - 只读 `snapshot.meter.totalTokens`（即时计量，§6.1）。禁用 `pressureTokens`
- *   差分：S10 实测其压后不降（§1.3/§5.3）；Snapshot 计量面本就没有该字段，
- *   本模块也不另行读取。
+ * - 增长判定只读 `snapshot.meter.stepTokens`（步进口径，§6.1；结构修复 §3.2
+ *   基线单所有者）。禁用校准口径差分：其与步进口径之差为系统提示恒定成本，
+ *   混用即系统性推迟提醒（结构修复 §1.3 根因）。紧急档改读独立入参
+ *   `pressureRatio`（最近请求压力比，§3.3）；`pressureTokens` 差分仍禁用：
+ *   S10 实测其压后不降（§1.3/§5.3），仅其比值形态作紧急档信号源并配抑制窗。
  * - 调度层不读 `snapshot.lock`：§6 未定义调度读锁，nudge 只是 inject 文本、
  *   无落盘动作；互斥由 G4（§8.5）与 adapter 锁门（§4.2）负责。若将来要在锁
  *   定期改发 nudge，须先改设计 §6 再在此落字，不在此自创。
@@ -35,7 +37,7 @@
  * 已登记面（非有限即降级或按 0）。
  */
 import type { PluginConfig } from '../config.js';
-import type { Snapshot } from './types.js';
+import { mintStepTokens, type Snapshot, type StepTokens } from './types.js';
 
 /** 一次已投递 nudge 的待判定记录（§6.3 pendingNudge{投递步号, 轮次}）。 */
 export interface PendingNudge {
@@ -52,9 +54,12 @@ export interface DeferState {
 /**
  * per-session 易失运行态（§4.4/§10：runtime.ts 按 sessionId 分键持有，
  * 重启重置、dispose 清理，不入持久投影）。
- * `baselineTokens` 为基线（上次成功压缩后或上次 nudge 投递后即时计量的
- * 较大者，§6.1 及 decide 内注释的维护口径）；非有限值（如 NaN）表示
- * 尚未以真实计量校准，decide 首轮只校准不发送。
+ * `stepBaselineTokens` 为步进口径基线（上次成功压缩后或上次 nudge 投递后
+ * 即时计量的较大者，§6.1 及 decide 内注释的维护口径）；非有限值（如 NaN）
+ * 表示尚未以真实计量校准，decide 首轮只校准不发送。
+ * `emergencySuppressArmed` 为紧急档压缩后抑制窗开关（结构修复 §3.3）：
+ * true = 窗开启（消费到 compress/原生压缩增量时置位，直至首个
+ * `modelStepsCompleted` 推进轮次结束的次轮才清除）。
  */
 /** 投影累计计数的入口游标（M-1 恰一次消费账本，Task 6）：入口层差分后回写整对象。 */
 export interface IncrementsCursor {
@@ -64,7 +69,8 @@ export interface IncrementsCursor {
 }
 
 export interface SessionRuntime {
-  baselineTokens: number;
+  stepBaselineTokens: StepTokens;
+  emergencySuppressArmed: boolean;
   lastNudgeStep: number;
   defer: DeferState;
   configSnapshot: PluginConfig;
@@ -117,11 +123,12 @@ export interface DecideResult {
  */
 export function createSessionRuntime(
   config: PluginConfig,
-  initialTotalTokens: number,
+  initialStepTokens: StepTokens,
   step: number,
 ): SessionRuntime {
   return {
-    baselineTokens: initialTotalTokens,
+    stepBaselineTokens: initialStepTokens,
+    emergencySuppressArmed: false,
     lastNudgeStep: step - config.nudgeCooldownSteps,
     defer: { streak: 0 },
     configSnapshot: Object.freeze({ ...config }),
@@ -165,6 +172,11 @@ export function effectiveGrowthThreshold(
   return base * deferBackoffMultiplier(config, streak);
 }
 
+/** 压力比净化（结构修复 §3.3）：非有限/负值一律归 undefined（adapter 面同规，此为 decide 内第二道防御，防 Infinity 误触发）。 */
+function sanitizePressureRatio(v: number | undefined): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
 /** 正计数净化：非有限/非正值一律按 0（不信任调用方计数边界）。 */
 function positiveCount(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
@@ -180,14 +192,17 @@ function positiveCount(value: number | undefined): number {
  *    下一轮有效计量经步骤 3 校准路径重锚，信号不丢，I-1 修复轮）；
  *    否则 pending 存在且模型步完成（>0）——streak +1、pending 清除
  *    （一次 pending 至多记一次 defer，与步数无关）。两者皆无时 pending 原样保留。
- * 3. 计量缺失（totalTokens 非有限）→ 整轮不发（§6.1），基线与 lastNudgeStep
+ * 3. 计量缺失（stepTokens 非有限）→ 整轮不发（§6.1），基线与 lastNudgeStep
  *    不推进；但步骤 2 的 defer 推进保留（增量信号与计量独立，丢掉会少记
  *    一次 defer；定案）。基线非有限（未校准）→ 以当前计量校准基线、本轮不发。
- * 4. 紧急档优先：窗口可用且 `total/window >= emergencyPct` → 'emergency'
- *    （窗口缺失则永不触发，§6.1）。定案：紧急档绕过冷却与退避——§6.2 紧急
- *    行条件未提冷却，常规行提了；原生自动压缩是硬兜底（§11），持续 ≥95%
- *    的窗口由原生先行解除。发出时与常规档同样记 pending、推进基线
- *    （max 口径）与 lastNudgeStep。
+ * 4. 紧急档优先（结构修复 §3.3 解耦）：独立入参 `pressureRatio`（最近请求
+ *    压力比）达线 → 'emergency'（`pressureRatio` 缺失/无效则永不触发）。
+ *    定案：紧急档绕过冷却与退避——§6.2 紧急行条件未提冷却，常规行提了；
+ *    原生自动压缩是硬兜底（§11），持续 ≥95% 的窗口由原生先行解除。
+ *    例外：压缩后抑制窗内跳过紧急档——消费到 compress/原生压缩增量置
+ *    `emergencySuppressArmed`，覆盖该轮及直至首个完成步轮（含该轮），
+ *    窗口结束次轮起恢复（陈旧 `pressureTokens` 样本压后不回落，防连发误报）。
+ *    发出时与常规档同样记 pending、推进基线（max 口径）与 lastNudgeStep。
  * 5. 常规档：增长量（当前计量 − 基线）≥ 有效阈值（当前 streak 派生，含步骤 2
  *    刚推进的退避）且冷却已过（`step - lastNudgeStep >= nudgeCooldownSteps`）。
  * 6. 任一档发出：基线 = max(旧基线, 当前计量)（§6.1「较大者」；nudge 投递
@@ -204,25 +219,30 @@ export function decide(
   config: PluginConfig,
   step: number,
   increments?: StepIncrements,
+  pressureRatio?: number,
 ): DecideResult {
   if (!config.enabled) {
     return { decision: 'none', newRuntime: runtime };
   }
 
-  const total = snapshot.meter.totalTokens;
+  const total = snapshot.meter.stepTokens;
   const meterValid = typeof total === 'number' && Number.isFinite(total);
 
-  let baseline = runtime.baselineTokens;
+  let baseline: StepTokens = runtime.stepBaselineTokens;
   let lastNudgeStep = runtime.lastNudgeStep;
   let streak = runtime.defer.streak;
   let pending: PendingNudge | undefined =
     runtime.defer.pending !== undefined ? { ...runtime.defer.pending } : undefined;
+  const armedAtEntry = runtime.emergencySuppressArmed === true;
+  let suppressArmed = armedAtEntry;
+  let nativesConsumed = 0;
 
   const compresses = positiveCount(increments?.compressCompleted);
   const modelSteps = positiveCount(increments?.modelStepsCompleted);
   if (compresses > 0) {
     streak = 0;
     pending = undefined;
+    suppressArmed = true;
     if (meterValid) {
       baseline = total;
     } else {
@@ -230,7 +250,7 @@ export function decide(
       // 置 NaN 待校准哨兵（与 createSessionRuntime 未初始化基线同形），下一轮
       // 有效计量走既有校准路径只校准不发送。与定案 (c) 自洽：defer 侧清零照常
       // 推进（信号不丢），基线侧重锚延至首个有效计量（信号也不丢）。
-      baseline = Number.NaN;
+      baseline = mintStepTokens(Number.NaN);
     }
     // I-2 已落地（Task 6）：原生完成走下方 else 分支的信号位，只重锚基线、
     // 不清 streak/pending；本分支（插件 compress）独占清零语义。
@@ -239,20 +259,30 @@ export function decide(
       streak += 1;
       pending = undefined;
     }
-    const natives = positiveCount(increments?.nativeCompressCompleted);
-    if (natives > 0) {
+    nativesConsumed = positiveCount(increments?.nativeCompressCompleted);
+    if (nativesConsumed > 0) {
       // I-2：原生压缩成功后基线须与事实计量一致（§6.1 注「不得等长过旧高基线」）：
       // 直接以当前计量重锚（与插件分支同式），不取 max——旧基线是压前水位，
       // max(old,total) 会把压后增长系统性低估。计量缺失时镜像 I-1 置 NaN
       // 待校准哨兵（信号不丢、下一有效计量只校准不发送）。
-      baseline = meterValid ? total : Number.NaN;
+      baseline = meterValid ? total : mintStepTokens(Number.NaN);
+      suppressArmed = true;
     }
+  }
+
+  // 抑制窗转移（§3.3）：本轮被覆盖 = 入口已置位或本轮新置位；入窗后首个
+  // 完成步轮仍被覆盖、轮末清除（次轮起恢复紧急判定）。同轮 compress 优先
+  // 时完成步不算数（其 usage 仍是压前样本），不清除。
+  const suppressedThisRound = suppressArmed || armedAtEntry;
+  if (armedAtEntry && compresses === 0 && nativesConsumed === 0 && modelSteps > 0) {
+    suppressArmed = false;
   }
 
   const build = (decision: NudgeDecision): DecideResult => ({
     decision,
     newRuntime: {
-      baselineTokens: baseline,
+      stepBaselineTokens: baseline,
+      emergencySuppressArmed: suppressArmed,
       lastNudgeStep,
       defer: {
         streak,
@@ -279,21 +309,23 @@ export function decide(
   }
 
   const emit = (decision: NudgeDecision): DecideResult => {
-    baseline = Math.max(baseline, total);
+    baseline = mintStepTokens(Math.max(baseline, total));
     lastNudgeStep = step;
     pending = { step, turn: snapshot.openTurn };
     return build(decision);
   };
 
-  const window = usableWindow(snapshot.meter.contextWindow);
-  if (window !== undefined && total / window >= config.emergencyPct) {
+  const pr = sanitizePressureRatio(pressureRatio);
+  if (!suppressedThisRound && pr !== undefined && pr >= config.emergencyPct) {
     // I-3 登记（连带效应，接受与否属 Task 6 接线前确认义务）：持续高压且模型
     // 不响应 compress 时，pending 每步被 emit 的新值覆盖、次步模型步完成即可
     // 再记一次 streak+1——退避在僵持期持续累积至 maxDeferBackoff 封顶；原生
-    // 自动压缩只拉低 total、不清 streak（见 I-2 的信号位拆分），故高压解除后
+    // 自动压缩只拉低步进总量、不清 streak（见 I-2 的信号位拆分），故高压解除后
     // 退避仍滞留，直至一次本插件 compress 才清零。当前定案接受此连带效应
     // （硬兜底是原生压缩本身，僵持期多发的是无害文本），若评审裁决不接受，
-    // 改法须落设计 §6 再改此分支。
+    // 改法须落设计 §6 再改此分支。另注意（结构修复 §3.3）：pressureRatio 源于
+    // 最近请求压力比、无步级新鲜度——抑制窗只覆盖 compress 后至首个完成步，
+    // 若样本在其后仍陈旧高企，紧急档仍可能连发，由原生自动压缩解除。
     return emit('emergency');
   }
 

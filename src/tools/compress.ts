@@ -11,7 +11,7 @@
  * 并发：exclusive（不声明 `isConcurrencySafe`，§8 首段）——同一压缩批内第二
  * 调用与第一批同批串行后必然面对已替换的块表，由 G8 以 `STALE_REF` + 新鲜块表
  * 拒绝（预期回执形态，§8.1）。注册走共用出口 `strataToolRegistrationOptions`
- * （subagent 条件激活真隐藏；execute 内 visible:false 仅作纵深防御）。
+ * （恒放行：子会话同权，结构修复定案）。
  * PTC 子调用入口翻译归 Task 10，本文件不做。
  *
  * 错误通道（§4.1 硬规则 3；Task 8 定案）：
@@ -50,7 +50,6 @@ import {
   type AppendResult,
   type SnapshotResult,
 } from '../host/adapter.js';
-import { getPromptTexts, resolvePromptLocale } from '../prompt/text.js';
 import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_COMPRESS_TOOL_NAME = 'context_compress';
@@ -66,7 +65,6 @@ export const COMPRESS_INTERNAL_ERROR_CODE = 'COMPRESS_INTERNAL_ERROR';
 export interface ContextCompressAdapter {
   getSnapshot(session: any, agent?: any, intent?: 'step' | 'calibrate'): SnapshotResult;
   appendBatch(session: any, inputs: readonly AppendInput[]): AppendResult;
-  isSubagentSession(session: any): boolean;
   isSelectorPrunerPresent(session?: any): boolean;
 }
 
@@ -282,20 +280,6 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
 
       let warnings: GateWarning[] = [];
       try {
-        // 纵深防御：when 条件激活已在注册层排除 subagent，此处兜底直调面
-        if (adapter.isSubagentSession(session)) {
-          const locale = resolvePromptLocale(config.promptLocale);
-          const text = getPromptTexts(locale).hiddenInSubagent
-            .replace('context_status', CONTEXT_COMPRESS_TOOL_NAME);
-          return failureValue({
-            code: 'SUBAGENT_SESSION',
-            detail: text,
-            retryable: false,
-            visible: false,
-            text,
-          });
-        }
-
         // §16 定案（拒执行提示）：选择器 pruner 在场时落盘前、取快照前拒执行——
         // 两次压缩叠加伤害质量。检测面在 adapter（工具声明集枚举），本层只翻译码。
         if (adapter.isSelectorPrunerPresent(session)) {
@@ -332,7 +316,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         // 门配置取 runtime 冻结快照（status 先例）；无 runtime 时以当次计量新建
         const sessionId = String(session.id);
         const runtime = store.get(sessionId)
-          ?? store.getOrCreate(sessionId, config, snapshot.meter.totalTokens, 0);
+          ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, 0);
         const effectiveConfig = runtime.configSnapshot ?? config;
 
         const gateResult = runGates(snapshot, ranges, effectiveConfig);

@@ -11,17 +11,20 @@ import {
   type SegmentedBlock,
 } from './projection.js';
 import type {
+  CalibrateTokens,
   HistoryBlock,
   HistoryBlockId,
   Snapshot,
   SnapshotRoute,
+  StepTokens,
   SurfaceBlock,
   SurfaceBlockId,
 } from './types.js';
 
-/** 快照计量输入（与 `Snapshot.meter` 同形；adapter 在构建时填投影增量或全量校准值）。 */
+/** 快照计量输入（与 `Snapshot.meter` 同形；adapter 在构建时填双口径品牌值）。 */
 export interface MeterSnapshot {
-  totalTokens: number;
+  stepTokens: StepTokens;
+  calibrateTokens?: CalibrateTokens;
   contextWindow?: number;
 }
 
@@ -126,9 +129,11 @@ export function buildSnapshot(
     surfaceBlocks: surfaceBlocks.map((b) => Object.freeze(b)),
     historyBlocks: historyBlocks.map((b) => Object.freeze(b)),
     bridge,
-    meter: meter.contextWindow !== undefined
-      ? { totalTokens: meter.totalTokens, contextWindow: meter.contextWindow }
-      : { totalTokens: meter.totalTokens },
+    meter: {
+      stepTokens: meter.stepTokens,
+      ...(meter.calibrateTokens !== undefined ? { calibrateTokens: meter.calibrateTokens } : {}),
+      ...(meter.contextWindow !== undefined ? { contextWindow: meter.contextWindow } : {}),
+    },
     lock: {
       ...(state.lock.active !== undefined ? { active: { ...state.lock.active } } : {}),
       ...(state.lock.orphanStart !== undefined

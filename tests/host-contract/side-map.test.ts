@@ -14,12 +14,13 @@
  * - 重建期：stub handle 绕过 apply 捕获（状态直出无原文索引）→
  *   `getOriginTexts` 为 undefined → 工具回 `INDEX_REBUILDING` 结构化
  *   回执，永不残缺（§10）。
- * - 注册面：installStrata 经共用 `when` 出口注册两工具——父/fork 会话
- *   resolve 声明集含 `context_retrieve`/`context_search`，subagent 排除
- *   （验收走 resolve+definitions，`tools.get()` 不应用 when，见 LESSONS）。
+ * - 注册面：installStrata 经共用 `when` 出口注册两工具——父/fork/subagent
+ *   会话 resolve 声明集均含 `context_retrieve`/`context_search`（结构修复后
+ *   子会话同权，when 恒放行；验收走 resolve+definitions）。
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG } from '../../src/config.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import { buildSideMap, reduceEvents } from '../../src/core/projection.js';
 import {
   HostAdapter,
@@ -224,8 +225,8 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
   });
 });
 
-describe('registration via shared when exit (subagent hidden, fork visible)', () => {
-  it('resolve 声明集：父/fork 含 context_retrieve + context_search，subagent 双双排除', async () => {
+describe('registration via shared when exit (subagent included after structural fix)', () => {
+  it('resolve 声明集：父/fork/subagent 三作用域均含 context_retrieve + context_search', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't9-when' });
     try {
@@ -271,11 +272,78 @@ describe('registration via shared when exit (subagent hidden, fork visible)', ()
       for (const name of [CONTEXT_RETRIEVE_TOOL_NAME, CONTEXT_SEARCH_TOOL_NAME]) {
         expect(await namesFor(parent), `parent:${name}`).toContain(name);
         expect(await namesFor(childAgent), `fork:${name}`).toContain(name);
-        expect(await namesFor(subAgent), `subagent:${name}`).not.toContain(name);
+        expect(await namesFor(subAgent), `subagent:${name}`).toContain(name);
       }
-      probeLog('[T9] when-gated visibility: parent+fork contain retrieve/search, subagent excludes both');
+      probeLog('[T9] when-gated visibility: parent+fork+subagent all contain retrieve/search');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
+    } finally {
+      await stack.dispose();
+    }
+  });
+
+  it('真实子 agent 投递：agents.create 子会话经 handlePreStep 越线后 nudge 落入该子会话', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't9-sub-deliver' });
+    try {
+      const inst = await installStrata(stack.ctx, {
+        ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en', growthTokens: 50, nudgeCooldownSteps: 2,
+      });
+      const parent = stack.agent;
+      const subHandle = await stack.ctx.agents.create({
+        sessionId: host.SessionId(`t9-sub-deliver-${Date.now()}`),
+        meta: { origin: 'subagent', parentSession: parent.session.id, delegationDepth: 1 },
+        agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
+      });
+      const subAgent = subHandle.agent;
+      const subSession = subAgent.session;
+      expect(subSession.header.origin).toBe('subagent');
+
+      // 首观：建 runtime 基线（步进口径），存量不回溯
+      appendExchange(subSession, host, { turn: 0, step: 1, userText: LONG_TEXT, assistantText: LONG_TEXT });
+      await inst.handlePreStep({ agent: { session: subSession }, step: 10 } as never, async (p: unknown) => p);
+      expect(inst.store.get(String(subSession.id))).toBeDefined();
+
+      // 再灌越线增量 → 次轮 pre-step 发出 nudge 到该子会话 surface
+      appendExchange(subSession, host, { turn: 0, step: 2, userText: LONG_TEXT, assistantText: LONG_TEXT });
+      await inst.handlePreStep({ agent: { session: subSession }, step: 11 } as never, async (p: unknown) => p);
+      // 注入先落 agent inbox（S5 落点语义）：驱动该子 agent 的真实 loop 再跑一步，
+      // 提醒才 spliced 进子会话正规事件（不可用 sessions.create 无活 agent 冒充）。
+      (subAgent as any).followup?.(host.createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'continue work' }],
+      }));
+      await (subAgent as any).whenIdle?.();
+      const events: any[] = subSession.snapshotEvents();
+      const nudges = events.filter((e) => e.type === 'user/message' && e.data?.source?.kind === 'strata-nudge');
+      expect(nudges.length).toBeGreaterThanOrEqual(1);
+      const text = nudges.map((e) => JSON.stringify(e.data?.content ?? '')).join('\n');
+      expect(text).toContain('context_compress');
+      probeLog('[T9-fix] subagent nudge delivered into real sub session surface, count=', nudges.length);
+      await subHandle.dispose?.();
+      await inst.dispose();
+    } finally {
+      await stack.dispose();
+    }
+  });
+
+  it('子会话收尾：prepare(meta origin=subagent)→enter→announce 后 detach 发射清调度态', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't9-sub-dispose' });
+    try {
+      const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      const prepared = stack.ctx.sessions.prepare(host.SessionId(`t9-sub-dispose-${Date.now()}`), {
+        meta: { origin: 'subagent', parentSession: stack.agent.session.id, delegationDepth: 1 },
+      });
+      const detach = stack.ctx.sessions.enter(prepared);
+      stack.ctx.sessions.announce(prepared);
+      expect(prepared.header.origin).toBe('subagent');
+      const id = String(prepared.id);
+      await inst.handlePreStep({ agent: { session: prepared }, step: 1 } as never, async (p: unknown) => p);
+      expect(inst.store.get(id)).toBeDefined();
+      detach();
+      expect(inst.store.get(id)).toBeUndefined();
+      probeLog('[T9-fix] subagent session detach emission reclaims scheduling state');
+      await inst.dispose();
     } finally {
       await stack.dispose();
     }
@@ -521,7 +589,7 @@ describe('session/disposed wiring (Important-2)', () => {
       };
 
       const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
-      inst.store.getOrCreate('sess-disp-1', inst.config, 0, 1);
+      inst.store.getOrCreate('sess-disp-1', inst.config, mintStepTokens(0), 1);
       inst.store.setOriginIndex('sess-disp-1', { texts: new Map([[1, 'x']]), ready: true });
       expect(inst.store.get('sess-disp-1')).toBeDefined();
       expect(inst.store.isOriginIndexReady('sess-disp-1')).toBe(true);
@@ -532,10 +600,48 @@ describe('session/disposed wiring (Important-2)', () => {
       expect(inst.store.get('sess-disp-1')).toBeUndefined();
       expect(inst.store.getOriginIndex('sess-disp-1')).toBeUndefined();
 
-      const rebuilt = inst.store.getOrCreate('sess-disp-1', inst.config, 0, 1);
+      const rebuilt = inst.store.getOrCreate('sess-disp-1', inst.config, mintStepTokens(0), 1);
       expect(rebuilt).toBeDefined();
       await inst.dispose();
       probeLog('[T9-fix] session/disposed subscription reclaims both store tables');
+    } finally {
+      await stack.dispose();
+    }
+  });
+
+  it('真实发射：SessionStore 公开原语入场后真实 detach 触发 session/disposed 清两表（不手动调用 handler）', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't9-disposed-real' });
+    try {
+      const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      // 真实入场序列（与生产装配同原语）：prepare → enter → announce。
+      // 注：agent.dispose 不 detach 会话条目（实测会话仍 live 在 store），
+      // 故真实销毁走 enter 返回的 detach disposer → detachEntered → emitDisposed。
+      const prepared = stack.ctx.sessions.prepare(host.SessionId(`t9-disposed-real-${Date.now()}`));
+      const detach = stack.ctx.sessions.enter(prepared);
+      stack.ctx.sessions.announce(prepared);
+      const id = String(prepared.id);
+      expect(stack.ctx.sessions.get(prepared.id)).toBe(prepared);
+
+      // 前置条件：两表有该会话条目（建态方式与直调轮同口径，本用例只验发射面）。
+      inst.store.getOrCreate(id, inst.config, mintStepTokens(0), 1);
+      inst.store.setOriginIndex(id, { texts: new Map([[1, 'x']]), ready: true });
+      expect(inst.store.get(id)).toBeDefined();
+      expect(inst.store.getOriginIndex(id)).toBeDefined();
+      probeLog('[T9-fix-real] pre-detach tables populated', id, 'originReady=', inst.store.isOriginIndexReady(id));
+
+      // 真实销毁：detach disposer 同步进 SessionStore.detachEntered 发射
+      // session/disposed（载荷为真实 Session 对象）；本用例不触 handler 本身。
+      detach();
+      probeLog('[T9-fix-real] after detach live=', String(stack.ctx.sessions.get(prepared.id)), 'runtime=', String(inst.store.get(id)), 'origin=', String(inst.store.getOriginIndex(id)));
+      expect(stack.ctx.sessions.get(prepared.id)).toBeUndefined();
+      expect(inst.store.get(id)).toBeUndefined();
+      expect(inst.store.getOriginIndex(id)).toBeUndefined();
+
+      const rebuilt = inst.store.getOrCreate(id, inst.config, mintStepTokens(0), 1);
+      expect(rebuilt).toBeDefined();
+      await inst.dispose();
+      probeLog('[T9-fix-real] real session/disposed emission reclaims both store tables');
     } finally {
       await stack.dispose();
     }

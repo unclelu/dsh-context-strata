@@ -19,8 +19,8 @@
  *   写通 runtime 索引，后续 adapter 面缺失可由已就绪索引服务。
  * - 并发声明（§8 首段）：两工具 parallel-safe（`isConcurrencySafe: true`，
  *   与 compress exclusive 刻意不声明成对）；只读永不落盘（stub appendBatch
- *   计数锁定）；NO_SESSION / SUBAGENT_SESSION（visible:false）纵深防御复用
- *   compress 口径；快照失败按码透传；编排意外 → `RETRIEVE_INTERNAL_ERROR` /
+ *   计数锁定）；NO_SESSION 复用 compress 口径、subagent 标记走正常路径
+ *   （结构修复翻面）；快照失败按码透传；编排意外 → `RETRIEVE_INTERNAL_ERROR` /
  *   `SEARCH_INTERNAL_ERROR`（retryable=false，裸异常不越界，M-7 口径）。
  */
 import { describe, expect, it } from 'vitest';
@@ -36,6 +36,7 @@ import type {
   Snapshot,
   SurfaceBlockId,
 } from '../../src/core/types.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   CONTEXT_RETRIEVE_TOOL_NAME,
@@ -80,7 +81,7 @@ function scenarioEventsPre() {
 }
 
 function snapOf(events: ReturnType<typeof scenarioEvents>): Snapshot {
-  return buildSnapshot(reduceEvents(events), { totalTokens: 100 });
+  return buildSnapshot(reduceEvents(events), { stepTokens: mintStepTokens(100) });
 }
 
 function seqTextsOf(events: ReturnType<typeof scenarioEvents>): Map<number, string> {
@@ -103,7 +104,6 @@ const exec = { agent: { session }, session };
 class StubAdapter {
   snapshotResult: SnapshotResult;
   texts: ReadonlyMap<number, string> | undefined;
-  subagent = false;
   throwOnSnapshot = false;
   appendCalls = 0;
   snapshotCalls = 0;
@@ -117,10 +117,6 @@ class StubAdapter {
     this.snapshotCalls += 1;
     if (this.throwOnSnapshot) throw new Error('boom-snapshot');
     return this.snapshotResult;
-  }
-
-  isSubagentSession(): boolean {
-    return this.subagent;
   }
 
   getOriginTexts(): ReadonlyMap<number, string> | undefined {
@@ -648,8 +644,8 @@ describe('context_search（§8.4）', () => {
   });
 });
 
-describe('两工具共用防御面（session/subagent/内部错误，compress 口径）', () => {
-  it('无 session → NO_SESSION（retryable=false）；subagent → visible:false + SUBAGENT_SESSION', async () => {
+describe('两工具共用防御面（session/内部错误，compress 口径）', () => {
+  it('无 session → NO_SESSION（retryable=false）；subagent 标记会话走正常路径（结构修复翻面）', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool: retrieve } = makeRetrieve(adapter);
@@ -662,14 +658,16 @@ describe('两工具共用防御面（session/subagent/内部错误，compress �
     const sNo = await runSearch(search, { query: 'x' }, {});
     expect(sNo.code).toBe('NO_SESSION');
 
-    adapter.subagent = true;
-    const rSub = await runRetrieve(retrieve, { ref: 'h0' });
-    expect(rSub.visible).toBe(false);
-    expect(rSub.code).toBe('SUBAGENT_SESSION');
-    expect(rSub.retryable).toBe(false);
-    const sSub = await runSearch(search, { query: 'x' });
-    expect(sSub.visible).toBe(false);
-    expect(sSub.code).toBe('SUBAGENT_SESSION');
+    const subSession = { id: 'sess-1', header: { origin: 'subagent', delegationDepth: 1 } } as any;
+    const subExec = { agent: { session: subSession }, session: subSession };
+    const rSub = await runRetrieve(retrieve, { ref: 'h0' }, subExec);
+    expect(rSub.ok).toBe(true);
+    expect(rSub.visible).toBe(true);
+    expect(rSub.content).toContain('ORIGINAL user alpha');
+    const sSub = await runSearch(search, { query: 'needle-123' }, subExec);
+    expect(sSub.ok).toBe(true);
+    expect(sSub.visible).toBe(true);
+    expect(sSub.hits?.length).toBeGreaterThanOrEqual(1);
     expect(adapter.appendCalls).toBe(0);
   });
 

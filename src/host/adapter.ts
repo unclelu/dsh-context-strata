@@ -56,12 +56,16 @@ import {
   type ProjectionState,
 } from '../core/projection.js';
 import { buildSnapshot } from '../core/snapshot.js';
-import type {
-  CoreEvent,
-  CoreNodeKind,
-  GateResult,
-  Snapshot,
-  SnapshotRoute,
+import {
+  mintCalibrateTokens,
+  mintStepTokens,
+  type CalibrateTokens,
+  type CoreEvent,
+  type CoreNodeKind,
+  type GateResult,
+  type Snapshot,
+  type SnapshotRoute,
+  type StepTokens,
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
 import './sources.js';
@@ -85,16 +89,8 @@ export interface AgentLike {
   session?: Session;
 }
 
-/** 会话头最小结构面（义务 7 子会话判别登记见 isSubagentSession）。 */
-export interface SessionHeaderLike {
-  origin?: string | undefined;
-  delegationDepth?: number | undefined;
-  isSeeded?: boolean | undefined;
-}
-
 export interface SessionLike {
   id: unknown;
-  header?: SessionHeaderLike;
 }
 
 /**
@@ -403,19 +399,6 @@ export class HostAdapter {
   }
 
   /**
-   * 子会话判别（义务 7 定案，探针证据见 adapter.test）：`header.origin ===
-   * 'subagent'`（父会话 presence 本身不分类，宿主 SessionHeader 注释定案）
-   * 或 `delegationDepth > 0`。fork 会话（isSeeded）不属此类（投影重放正常，
-   * 探针实测与父一致），工具在该类会话可见。
-   */
-  isSubagentSession(session: SessionLike): boolean {
-    const header = session.header;
-    if (header === undefined) return false;
-    if (header.origin === 'subagent') return true;
-    return typeof header.delegationDepth === 'number' && header.delegationDepth > 0;
-  }
-
-  /**
    * PROJECTION_NOT_REGISTERED 的 detail 单源口径（终审 M-3）：heal 在途时
    * handle 暂空（#healFlight 标记在飞）与从未注册本态文案须可区分——前者
    * 对模型可操作（稍后重试），后者保持原指令文案。
@@ -427,10 +410,28 @@ export class HostAdapter {
   }
 
   /**
-   * 一份快照（§4.2）：`intent='step'` 增量计量（投影节点 tokens 和 + tools 估算），
-   * `'calibrate'` 改用全量 `measure().totalTokens`（快照构建内唯一校准点）。
-   * 窗口恒取 tokenMeter contextPressure 面（缺配/缺失 → meter 不带窗口）。
-   * 锚点缺失等投影错误回结构化失败（M1），不抛裸异常、不返回错误块表。
+   * 步进口径单源（结构修复 Task 2）：投影表面节点 tokens 和 + tools 估算，
+   * 两意图共用，`getSnapshot` 恒定携带 `stepTokens`（品牌铸造点，adapter 唯一）。
+   */
+  #computeStepTokens(state: ProjectionState, session: Session): StepTokens {
+    const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
+    let toolsTokens = 0;
+    try {
+      const header = session.requestHeader?.() as any;
+      if (header?.tools !== undefined && header?.tools !== null) {
+        toolsTokens = estimateToolsTokens(header);
+      }
+    } catch {
+      toolsTokens = 0;
+    }
+    return mintStepTokens(surfaceTokens + toolsTokens);
+  }
+
+  /**
+   * 一份快照（§4.2）：`stepTokens` 恒定携带（步进口径，`#computeStepTokens` 单源）；
+   * `intent='calibrate'` 额外计算 `calibrateTokens`（全量 `measure().totalTokens`，
+   * 快照构建内唯一校准点）。窗口恒取 tokenMeter contextPressure 面（缺配/缺失 →
+   * meter 不带窗口）。锚点缺失等投影错误回结构化失败（M1），不抛裸异常、不返回错误块表。
    */
   getSnapshot(session: Session, agent?: AgentLike, intent: 'step' | 'calibrate' = 'step'): SnapshotResult {
     try {
@@ -456,7 +457,8 @@ export class HostAdapter {
         contextWindow = undefined;
       }
 
-      let totalTokens: number;
+      const stepTokens = this.#computeStepTokens(state, session);
+      let calibrateTokens: CalibrateTokens | undefined;
       if (intent === 'calibrate') {
         // Minor-7：校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
         if (typeof this.#tokenMeter?.measure !== 'function') {
@@ -467,24 +469,16 @@ export class HostAdapter {
             retryable: true,
           };
         }
-        totalTokens = this.#tokenMeter.measure(session).totalTokens as number;
-      } else {
-        const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
-        let toolsTokens = 0;
-        try {
-          const header = session.requestHeader?.() as any;
-          if (header?.tools !== undefined && header?.tools !== null) {
-            toolsTokens = estimateToolsTokens(header);
-          }
-        } catch {
-          toolsTokens = 0;
-        }
-        totalTokens = surfaceTokens + toolsTokens;
+        calibrateTokens = mintCalibrateTokens(this.#tokenMeter.measure(session).totalTokens as number);
       }
 
       return buildSnapshot(
         state,
-        contextWindow !== undefined ? { totalTokens, contextWindow } : { totalTokens },
+        {
+          stepTokens,
+          ...(calibrateTokens !== undefined ? { calibrateTokens } : {}),
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
+        },
         resolveRoute(session, agent),
       );
     } catch (err) {
@@ -498,6 +492,30 @@ export class HostAdapter {
       }
       const detail = err instanceof Error ? err.message : String(err);
       return { ok: false, code: 'PROJECTION_READ_FAILED', detail, retryable: true };
+    }
+  }
+
+  /**
+   * 最近请求压力比（结构修复 Task 2，紧急档信号源）：以投影读 `contextPressure()`
+   * 算 `pressureTokens / contextWindow`。缺配/无窗/无样本/非有限负值/
+   * `contextPressure()` 抛错一律 `undefined`（调用方据此关紧急档走常规档）。
+   * 样本为最近一次请求口径，compress 后不回落（陈旧性由核心层抑制窗处置）。
+   */
+  pressureRatio(session: Session): number | undefined {
+    try {
+      const meter = this.#tokenMeter;
+      if (typeof meter?.contextPressure !== 'function') return undefined;
+      const pressure = meter.contextPressure(session) as
+        | { pressureTokens?: unknown; contextWindow?: unknown }
+        | undefined;
+      const pressureTokens = pressure?.pressureTokens;
+      const contextWindow = pressure?.contextWindow;
+      if (typeof pressureTokens !== 'number' || typeof contextWindow !== 'number') return undefined;
+      if (!Number.isFinite(pressureTokens) || !Number.isFinite(contextWindow)) return undefined;
+      if (pressureTokens < 0 || contextWindow <= 0) return undefined;
+      return pressureTokens / contextWindow;
+    } catch {
+      return undefined;
     }
   }
 

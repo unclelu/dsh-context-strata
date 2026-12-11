@@ -16,13 +16,16 @@
  * - M-2：投递步排除（S5 落点：pre-step 投递次步可见，投递步的模型步完成
  *   不记 defer；中间态 streak 采样判别）。
  * - I-2：nativeCompressCompleted 只重锚基线、不清 streak/pending。
- * - 义务 7：fork 子会话（isSeeded）投影重放与父一致、工具可见；subagent
- *   会话（origin:'subagent'）检测可靠 → 工具隐藏 + pre-step 跳过（定案）。
+ * - 义务 7（结构修复后翻面）：fork 子会话（isSeeded）投影重放与父一致、工具
+ *   可见；subagent 会话（origin:'subagent'）同权——工具可见 + pre-step 正常
+ *   调度（2026-12-11 用户定案反转旧排除定案）。
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import { ProjectionAnchorError, STRATA_COMPACTION_ID_PREFIX } from '../../src/core/projection.js';
 import { createSessionRuntime, decide } from '../../src/core/scheduler.js';
+import { mintCalibrateTokens, mintStepTokens, type Snapshot } from '../../src/core/types.js';
+import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   HostAdapter,
   mintStrataCompactionId,
@@ -105,11 +108,15 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       const firstUserBlock = snap.surfaceBlocks.find((b) => b.seqs.length === 1 && b.kind === 'user');
       expect(firstUserBlock?.tokens).toBe(10);
 
-      // calibrate 意图：总量取全量 measure()
+      // calibrate 意图：calibrateTokens 取全量 measure()；stepTokens 两意图恒定携带且同值（双口径恒算）
       const calibrated = asSnap(adapter.getSnapshot(session, undefined, 'calibrate'));
-      expect(calibrated.meter.totalTokens).toBe(meter.measure(session).totalTokens);
+      expect(calibrated.meter.calibrateTokens).toBe(meter.measure(session).totalTokens);
+      expect(calibrated.meter.stepTokens).toBe(snap.meter.stepTokens);
+      expect(snap.meter.calibrateTokens).toBeUndefined();
+      // 差值断言：measure 含系统头、step 面为投影表面，两口径数值分家
+      expect(Number(calibrated.meter.calibrateTokens)).toBeGreaterThan(Number(snap.meter.stepTokens));
       probeLog('[T6] getSnapshot ok: blocks=', snap.surfaceBlocks.map((b) => `${b.id}:${b.kind}:${b.tokens}`).join(' '),
-        'meter=', snap.meter.totalTokens, 'calibrated=', calibrated.meter.totalTokens);
+        'step=', snap.meter.stepTokens, 'calibrated=', calibrated.meter.calibrateTokens);
     } finally {
       await dispose();
     }
@@ -335,20 +342,20 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       const snap = asSnap(adapter.getSnapshot(session));
       const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1_000_000, emergencyPct: 0.99 };
       const rt = {
-        ...createSessionRuntime(config, 10000, 10),
-        baselineTokens: 8000,
+        ...createSessionRuntime(config, mintStepTokens(10000), 10),
+        stepBaselineTokens: mintStepTokens(8000),
         defer: { streak: 2, pending: { step: 9, turn: 0 } },
       };
 
       const native = decide(snap, rt, config, 11, { nativeCompressCompleted: 1 });
-      expect(native.newRuntime.baselineTokens).toBe(snap.meter.totalTokens);
+      expect(native.newRuntime.stepBaselineTokens).toBe(snap.meter.stepTokens);
       expect(native.newRuntime.defer.streak).toBe(2);
       expect(native.newRuntime.defer.pending).toEqual({ step: 9, turn: 0 });
 
       const plugin = decide(snap, rt, config, 11, { compressCompleted: 1 });
       expect(plugin.newRuntime.defer.streak).toBe(0);
       expect(plugin.newRuntime.defer.pending).toBeUndefined();
-      expect(plugin.newRuntime.baselineTokens).toBe(snap.meter.totalTokens);
+      expect(plugin.newRuntime.stepBaselineTokens).toBe(snap.meter.stepTokens);
     } finally {
       await dispose();
     }
@@ -500,28 +507,28 @@ describe('obligation 7: fork/subagent session policy', () => {
       expect(childSnap.surfaceBlocks.map((b) => [...b.seqs])).toEqual(parentSnap.surfaceBlocks.map((b) => [...b.seqs]));
       probeLog('[T6] fork replay parity: generation=', childSnap.generation, 'counts=', JSON.stringify(childSnap.counts));
 
-      // subagent 风格会话（origin 头字段，真实 team 栈同型）
+      // subagent 风格会话（origin 头字段，真实 team 栈同型）——结构修复后同权
       const sub = stack.ctx.sessions.create(host.SessionId(`t6-sub-${Date.now()}`), {
         meta: { origin: 'subagent', parentSession: parent.id, delegationDepth: 1 },
       });
       expect(sub.header.origin).toBe('subagent');
-      expect(adapter.isSubagentSession(sub)).toBe(true);
-      expect(adapter.isSubagentSession(child)).toBe(false);
-      expect(adapter.isSubagentSession(parent)).toBe(false);
 
       const statusTool = createContextStatusTool({ adapter, store: installation.store, config });
 
       const subValue: any = await statusTool.execute({}, { agent: { session: sub } } as never);
-      expect(subValue.visible).toBe(false);
+      expect(subValue.visible).toBe(true);
+      expect(subValue.text).toMatch(/unknown|[0-9]{4,}/);
+      // status 兜底建基线须以步进口径立 runtime（结构修复 Minor-3 链条前段判别）
+      expect(installation.store.get(String(sub.id))?.stepBaselineTokens).toBeDefined();
 
       const childValue: any = await statusTool.execute({}, { agent: { session: child } } as never);
       expect(childValue.visible).toBe(true);
       expect(childValue.text).toMatch(/unknown|[0-9]{4,}/); // 已校准压力数值或缺失面 unknown，如实呈现
 
-      // pre-step 在 subagent 会话跳过（不建 runtime、不发 nudge）
+      // pre-step 在 subagent 会话正常调度（建 runtime；子会话同权定案）
       const nextResult = await installation.handlePreStep({ agent: { session: sub }, step: 1 } as never, async (p: unknown) => p);
       expect(nextResult).toBeDefined();
-      expect(installation.store.get(String(sub.id))).toBeUndefined();
+      expect(installation.store.get(String(sub.id))).toBeDefined();
 
       // Minor-5：fork 子会话首观无幻影增量——继承计数被游标采纳，连续两轮 streak 不动
       const childId = String(child.id);
@@ -530,24 +537,15 @@ describe('obligation 7: fork/subagent session policy', () => {
       await installation.handlePreStep({ agent: { session: child }, step: 2 } as never, async (p: unknown) => p);
       expect(installation.store.get(childId)?.defer.streak).toBe(0);
       expect(installation.store.get(childId)?.defer.pending).toBeUndefined();
-      probeLog('[T6] subagent hidden + fork visible policy verified');
+      probeLog('[T6] subagent included + fork visible policy verified');
     } finally {
       await stack.dispose();
     }
   });
 });
 
-describe('conditional tool visibility (Important-1) + isSubagentSession 两臂 (Minor-5)', () => {
-  it('isSubagentSession 两臂单独锁定：仅 origin / 仅 delegationDepth', () => {
-    const adapter = new HostAdapter({} as never);
-    expect(adapter.isSubagentSession({ id: 'a', header: { origin: 'subagent' } })).toBe(true);
-    expect(adapter.isSubagentSession({ id: 'b', header: { delegationDepth: 2 } })).toBe(true);
-    expect(adapter.isSubagentSession({ id: 'c', header: { origin: 'user', delegationDepth: 0 } })).toBe(false);
-    expect(adapter.isSubagentSession({ id: 'd', header: { isSeeded: true } })).toBe(false);
-    expect(adapter.isSubagentSession({ id: 'e' })).toBe(false);
-  });
-
-  it('when 全函数 + resolve 声明集：subagent 作用域排除 context_status，fork/父含之', async () => {
+describe('conditional tool visibility (Important-1)', () => {
+  it('when 全函数 + resolve 声明集：subagent/fork/父三作用域均含 context_status', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-when' });
     try {
@@ -582,7 +580,7 @@ describe('conditional tool visibility (Important-1) + isSubagentSession 两臂 (
 
       // when 谓词直测（全函数：无 agent/session 放行）
       const opts = strataToolRegistrationOptions(adapter);
-      expect(opts.when({ agent: { session: sub } })).toBe(false);
+      expect(opts.when({ agent: { session: sub } })).toBe(true);
       expect(opts.when({ agent: { session: child } })).toBe(true);
       expect(opts.when({ agent: { session: parent.session } })).toBe(true);
       expect(opts.when({})).toBe(true);
@@ -603,8 +601,8 @@ describe('conditional tool visibility (Important-1) + isSubagentSession 两臂 (
       };
       expect(await namesFor(parent)).toContain('context_status');
       expect(await namesFor(childAgent)).toContain('context_status');
-      expect(await namesFor(subAgent)).not.toContain('context_status');
-      probeLog('[T6-FIX] when-gated visibility: parent+fork contain context_status, subagent excludes it');
+      expect(await namesFor(subAgent)).toContain('context_status');
+      probeLog('[T6-FIX] when-gated visibility: parent+fork+subagent all contain context_status');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
@@ -629,6 +627,167 @@ describe('conditional tool visibility (Important-1) + isSubagentSession 两臂 (
       expect(installation.store.get(String(stack.agent.session.id))).toBeUndefined();
       probeLog('[T6-FIX] pre-step body throw swallowed, next called exactly once');
     } finally {
+      await stack.dispose();
+    }
+  });
+});
+
+describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => {
+  it('pressureRatio: 缺配/无样本回 undefined，contextPressure 抛错收敛', async () => {
+    // 缺配（无 tokenMeter 服务）：bare ctx 同 Minor-7 构造
+    const host: HostBundle = await loadHost();
+    const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+    const sessMod = await loadHostModule('dsh-session/lib/index.js');
+    const bareCtx: any = new host.Context();
+    await bareCtx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+    await bareCtx.plugin(sessMod.SessionStore);
+    const bareAdapter = new HostAdapter(bareCtx);
+    await bareAdapter.registerProjectionUnit();
+    try {
+      const session = bareCtx.sessions.create(host.SessionId(`t2-nometer-${Date.now()}`));
+      expect(bareAdapter.pressureRatio(session)).toBeUndefined();
+    } finally {
+      await bareAdapter.dispose();
+      await bareCtx.dispose?.();
+    }
+
+    // 无样本：meter 栈探针会话无任何请求 → 无压力样本
+    const { adapter, meter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      const { session } = await createProbeSession('t2-nosample');
+      appendSystem(session);
+      appendExchange(session, host, { turn: 0, step: 1, userText: 'nosample user', assistantText: 'nosample reply' });
+      expect(adapter.pressureRatio(session)).toBeUndefined();
+      // 抛错收敛（设计 M-5：contextPressure 抛错与缺失同归 undefined）
+      (meter as any).contextPressure = () => { throw new Error('probe-boom'); };
+      expect(adapter.pressureRatio(session)).toBeUndefined();
+      probeLog('[T2] pressureRatio faces: missing-meter/no-sample/throw all undefined');
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('真实 meter 栈：compress 后 pressureTokens 样本未刷新，抑制窗三轮成立', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't2-caliber' });
+    // 直用 HostAdapter（不经 installStrata 工具注册面）：本格验 meter 栈样本行为，
+    // 工具 when 面属 Task 3 中间态，不在此格纠缠。
+    const adapter = new HostAdapter(stack.ctx);
+    await adapter.registerProjectionUnit();
+    try {
+      const agent = stack.agent;
+      agent.followup(host.createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'caliber stale sample probe turn' }],
+      }));
+      await agent.whenIdle();
+      const session = agent.session;
+      // FakeLlm.prepareCall 不带 context（harness 局限，真实 llm 供给）：
+      // agent-loop 写的 request/context 无窗口字段，补一条同型事件给分母。
+      append1(session, ['request/context', { provider: PROBE_PROVIDER, model: PROBE_MODEL, contextWindow: 200_000 }]);
+      const pr1 = adapter.pressureRatio(session);
+      expect(typeof pr1).toBe('number');
+      expect(pr1 as number).toBeGreaterThanOrEqual(0);
+
+      // 真实 plugin compress 落盘（无新模型请求介入）
+      const events: any[] = session.snapshotEvents();
+      const firstUser = events.find((e) => e.type === 'user/message' && e.data?.source?.kind === 'user');
+      const firstAssistant = events.find((e) => e.type === 'assistant/message');
+      expect(firstUser).toBeDefined();
+      expect(firstAssistant).toBeDefined();
+      const landed = adapter.appendBatch(session, buildFourConnected({
+        host,
+        compactionId: mintStrataCompactionId(),
+        shadowedSeqs: [firstUser.seq, firstAssistant.seq],
+        baseSeq: session.seq,
+        turn: null,
+        summaryText: 'caliber probe summary',
+      }) as never);
+      expect(landed.ok).toBe(true);
+
+      const after = asSnap(adapter.getSnapshot(session));
+      expect(after.counts.compressCompleted).toBe(1);
+      // 陈旧样本前提：compress 不触发新请求，pressureTokens 仍为压缩前样本
+      const pr2 = adapter.pressureRatio(session);
+      expect(pr2).toBe(pr1);
+
+      // 抑制窗三轮（真实 pr 贯穿；emergencyPct 0 使未抑制时紧急档必达线）
+      const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, emergencyPct: 0 };
+      const rt = createSessionRuntime(config, after.meter.stepTokens, 0);
+      const r1 = decide(after, rt, config, 1, { compressCompleted: 1 }, pr2);
+      expect(r1.decision).toBe('none');
+      expect(r1.newRuntime.emergencySuppressArmed).toBe(true);
+
+      appendExchange(session, host, { turn: 7, step: 9, userText: 'post compress user', assistantText: 'post compress reply' });
+      const after2 = asSnap(adapter.getSnapshot(session));
+      expect(after2.counts.modelStepsCompleted).toBe(after.counts.modelStepsCompleted + 1);
+      const r2 = decide(after2, r1.newRuntime, config, 2, { modelStepsCompleted: 1 }, adapter.pressureRatio(session));
+      expect(r2.decision).toBe('none');
+      expect(r2.newRuntime.emergencySuppressArmed).toBe(false);
+
+      const r3 = decide(after2, r2.newRuntime, config, 3, undefined, adapter.pressureRatio(session));
+      expect(r3.decision).toBe('emergency');
+      probeLog('[T2] stale-sample suppression window on real meter stack: pr=', pr1, 'three rounds ok');
+    } finally {
+      await adapter.dispose();
+      await stack.dispose();
+    }
+  });
+});
+
+describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Minor-3/4）', () => {
+  it('status 兜底以同一快照 stepTokens（非 calibrateTokens）建 runtime 基线', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: {
+        stepTokens: mintStepTokens(1000),
+        calibrateTokens: mintCalibrateTokens(31000),
+        contextWindow: 200_000,
+      },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const store = new SessionRuntimeStore();
+    const tool = createContextStatusTool({ adapter: fakeAdapter, store, config: DEFAULT_PLUGIN_CONFIG });
+    const value: any = await tool.execute({}, { agent: { session: { id: 'status-fallback-1' } } } as never);
+    expect(value.visible).toBe(true);
+    // 判别：基线必须等于步进口径 1000，若误灌 calibrate 将为 31000
+    expect(store.get('status-fallback-1')?.stepBaselineTokens).toBe(1000);
+    expect(Number(store.get('status-fallback-1')?.stepBaselineTokens)).not.toBe(31000);
+    // 压力行读 calibrate、增长行同口径为 0（两口径在同一回执内分工可见）
+    expect(value.text).toContain('31000');
+  });
+
+  it('handlePreStep 入口真传 pressureRatio：紧急档经入口接线触发（误传 undefined 必红）', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't2-wiring' });
+    let installation: Awaited<ReturnType<typeof installStrata>> | undefined;
+    try {
+      const agent = stack.agent;
+      agent.followup(host.createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'wiring probe turn' }],
+      }));
+      await agent.whenIdle();
+      const session = agent.session;
+      append1(session, ['request/context', { provider: PROBE_PROVIDER, model: PROBE_MODEL, contextWindow: 200_000 }]);
+      const probe = new HostAdapter(stack.ctx);
+      expect(typeof probe.pressureRatio(session)).toBe('number');
+      await probe.dispose();
+
+      // growth 巨大 + emergencyPct 0：仅当入口把真实 pressureRatio 传进 decide 时紧急档触发；
+      // 若误传 undefined，常规档远未达阈值、整轮 none，pending 不会记。
+      installation = await installStrata(stack.ctx, { growthTokens: 10_000_000, emergencyPct: 0 });
+      await installation.handlePreStep({ agent: { session }, step: 1 } as never, async (p: unknown) => p);
+      const rt = installation.store.get(String(session.id));
+      expect(rt?.defer.pending).toBeDefined();
+      expect(rt?.lastNudgeStep).toBe(1);
+    } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });

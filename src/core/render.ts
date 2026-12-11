@@ -91,7 +91,8 @@ function finiteNumber(v: number | undefined): number | undefined {
 }
 
 function pressureText(snapshot: Snapshot, opts: { label: string; windowLabel: string; percentLabel: string }): string {
-  const total = finiteNumber(snapshot.meter.totalTokens);
+  // 压力行读校准口径（结构修复 §3.4）；缺失标 unknown，不回落步进口径数。
+  const total = finiteNumber(snapshot.meter.calibrateTokens);
   const window = finiteNumber(snapshot.meter.contextWindow);
   const usableWindow = window !== undefined && window > 0 ? window : undefined;
   const parts: string[] = [`${opts.label} ${total !== undefined ? String(total) : UNKNOWN_TEXT}`];
@@ -181,7 +182,7 @@ export function renderStatus(
   const s = texts.status;
   const lines: string[] = [s.title];
 
-  const stTotal = finiteNumber(snapshot.meter.totalTokens);
+  const stTotal = finiteNumber(snapshot.meter.calibrateTokens);
   const stWindowRaw = finiteNumber(snapshot.meter.contextWindow);
   const stWindow = stWindowRaw !== undefined && stWindowRaw > 0 ? stWindowRaw : undefined;
   const stPct = stTotal !== undefined && stWindow !== undefined
@@ -192,8 +193,9 @@ export function renderStatus(
     + `· ${s.windowLabel}: ${stWindow !== undefined ? String(stWindow) : UNKNOWN_TEXT}`,
   );
 
-  const total = finiteNumber(snapshot.meter.totalTokens);
-  const baseline = finiteNumber(runtime.baselineTokens);
+  // 增长行与判定同口径（结构修复 §3.4）：当前 stepTokens − stepBaselineTokens。
+  const total = finiteNumber(snapshot.meter.stepTokens);
+  const baseline = finiteNumber(runtime.stepBaselineTokens);
   const streak: number = runtime.defer.streak;
   const multiplier = deferBackoffMultiplier(config, streak);
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow, streak);

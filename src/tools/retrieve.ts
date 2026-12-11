@@ -4,7 +4,6 @@
  * 承载 retrieve/search，均只读快照与原文 side-map）。
  *
  * 共同管线（一份快照走到底，§4.1 硬规则 1）：session 解析 →
- * subagent 纵深防御（注册面 `when` 已真隐藏，execute 兜底直调面）→
  * adapter `getSnapshot('step')` 一份快照 → 原文面经 adapter 只读动作
  * `getOriginTexts`（折叠期捕获）+ runtime 易失索引持有（§10）：adapter
  * 面就绪且覆盖当次快照全部 history seq 时整对象写通 runtime；adapter
@@ -16,7 +15,7 @@
  * 并发：parallel-safe（声明 `isConcurrencySafe: true`，§8 首段）——只读
  * 同一不可变快照，容忍在途 compress 的代际漂移；与 compress exclusive
  * （刻意不声明）成对。注册走共用出口 `strataToolRegistrationOptions`
- * （subagent 条件激活真隐藏；execute 内 visible:false 仅作纵深防御）。
+ * （恒放行：子会话同权，结构修复定案）。
  * PTC 子调用入口与顶层直调同一 execute（§8.6），本层不做形态翻译。
  *
  * 错误通道（§4.1 硬规则 3；Task 9 定案，下表登记供设计 §8.5 回填，与既有
@@ -29,7 +28,7 @@
  * - `RETRIEVE_INTERNAL_ERROR` / `SEARCH_INTERNAL_ERROR`（retryable=false）：
  *   入口整体兜底（COMPRESS_INTERNAL_ERROR 同口径，裸异常不越界）。
  * - 未知 hN → `HISTORY_BLOCK_NOT_FOUND`（false，retrieve 侧新码，与 G9 门 `UNKNOWN_BLOCK` 分立——门码定义/触发面不动）；快照面失败按 adapter 码
- *   透传；NO_SESSION/SUBAGENT_SESSION 复用 compress 口径。
+ *   透传；NO_SESSION 复用 compress 口径。
  */
 import type { PluginConfig } from '../config.js';
 import type {
@@ -40,7 +39,6 @@ import type {
   SurfaceBlockId,
 } from '../core/types.js';
 import { isGateFailure, type SnapshotResult } from '../host/adapter.js';
-import { getPromptTexts, resolvePromptLocale } from '../prompt/text.js';
 import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_RETRIEVE_TOOL_NAME = 'context_retrieve';
@@ -71,7 +69,6 @@ export const SEARCH_SNIPPET_CONTEXT_CHARS = 40;
  */
 export interface ContextReadAdapter {
   getSnapshot(session: any, agent?: any, intent?: 'step' | 'calibrate'): SnapshotResult;
-  isSubagentSession(session: any): boolean;
   getOriginTexts(session: any): Promise<ReadonlyMap<number, string> | undefined>;
 }
 
@@ -165,11 +162,6 @@ function searchFailure(opts: {
     retryable: opts.retryable,
     ...(opts.query !== undefined ? { query: opts.query } : {}),
   };
-}
-
-function hiddenSubagentText(config: PluginConfig, toolName: string): string {
-  const locale = resolvePromptLocale(config.promptLocale);
-  return getPromptTexts(locale).hiddenInSubagent.replace('context_status', toolName);
 }
 
 /** 快照 history seq 全覆盖校验（残缺索引永不服务，§10）。 */
@@ -369,18 +361,6 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
       }
 
       try {
-        // 纵深防御：when 条件激活已在注册层排除 subagent，此处兜底直调面
-        if (adapter.isSubagentSession(session)) {
-          const text = hiddenSubagentText(config, CONTEXT_RETRIEVE_TOOL_NAME);
-          return retrieveFailure({
-            code: 'SUBAGENT_SESSION',
-            detail: text,
-            retryable: false,
-            visible: false,
-            text,
-          });
-        }
-
         // 一份快照走到底（§4.1 硬规则 1）：step 意图供块表与原文覆盖校验
         const snapshotResult = adapter.getSnapshot(session, exec?.agent, 'step');
         if (isGateFailure(snapshotResult)) {
@@ -600,17 +580,6 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
       }
 
       try {
-        if (adapter.isSubagentSession(session)) {
-          const text = hiddenSubagentText(config, CONTEXT_SEARCH_TOOL_NAME);
-          return searchFailure({
-            code: 'SUBAGENT_SESSION',
-            detail: text,
-            retryable: false,
-            visible: false,
-            text,
-          });
-        }
-
         const snapshotResult = adapter.getSnapshot(session, exec?.agent, 'step');
         if (isGateFailure(snapshotResult)) {
           return searchFailure({

@@ -57,7 +57,6 @@ export interface PromptTexts {
   section: string;
   nudge: NudgeTexts;
   status: StatusTexts;
-  hiddenInSubagent: string;
   unknowns: string;
 }
 
@@ -93,7 +92,6 @@ const EN_SECTION = [
 
 const ZH: PromptTexts = {
   section: ZH_SECTION,
-  hiddenInSubagent: 'context_status 在子会话中不可见。',
   unknowns: UNKNOWN_TEXT,
   nudge: {
     regularTitle: '上下文增长提醒：以下已消费区间可压缩。',
@@ -135,7 +133,6 @@ const ZH: PromptTexts = {
 
 const EN: PromptTexts = {
   section: EN_SECTION,
-  hiddenInSubagent: 'context_status is hidden in subagent sessions.',
   unknowns: UNKNOWN_TEXT,
   nudge: {
     regularTitle: 'Context growth reminder: the consumed ranges below are compressible.',

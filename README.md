@@ -4,7 +4,7 @@
 
 DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务——零 wire 拦截、零自有账本、与原生 compaction 共存兜底。
 
-**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。个人 web profile 的 link 安装面已定案（2026-12-11，见「安装与运行」）并实测激活；面向他人的公开发布/分发面仍未决。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
+**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；其中复审收紧断言（哨兵于工具结果面 ≥3、beta/gamma 整行子串、route 等长分母）已由第二次 live 实跑验证通过（2026-12-11，21 次真实调用全过，证据存本地 `evidence/task10-live/`）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。个人 web profile 的 link 安装面已定案（2026-12-11，见「安装与运行」）并实测激活；面向他人的公开发布/分发面仍未决。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
 
 ## 工具面
 
@@ -29,8 +29,8 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 
 附带口径：
 
-- 子 agent 会话：工具面真隐藏（注册期条件激活 + 执行期纵深防御），调度不发 nudge。
-- fork 会话：工具正常可见、正常调度（投影重放对 seed 边界与父会话一致）。
+- 子 agent 会话：与普通会话、fork 会话同权（2026-12-11 结构修复反转旧排除定案）——工具面注册恒放行、正常调度发 nudge、可真压缩；父代理不感知子代理上下文（只要最终结果）。实现与契约测试已锁定（真实子 agent 投递、子会话 detach 清理均有用例）；live 双验收已于 2026-12-11 重启后结项——本会话同口径观察（增长行步进口径算术自洽、旧恒定高估形态未复现）、新会话派子代理实调 `context_status`（四工具在场、返回子会话自身状态），证据存本地 `evidence/structural-fixes-live-2026-12-11.log`（`context_compress` 写操作于子会话未实调，其执行面由契约测试真实栈锁定）。
+- fork 会话：工具正常可见、正常调度（投影重放对 seed 边界与父会话一致）。真实部署面已实测（2026-12-11：真实 profile 中经「在新对话中分支」fork 当前会话作 live 检查，四工具声明齐全、只读三工具实调成功、父会话块可逐字取回且事务入账一致；`context_compress` 为写操作仅验声明未实调，证据存本地 `evidence/fork-live-check-2026-12-11.log`）。
 - 与 selector 型 pruner（如 improved）同装：`context_compress` 检测到其检索工具在场时拒执行（`SELECTOR_PRUNER_PRESENT`），防双压叠加。
 
 ## 配置
@@ -41,7 +41,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 |---|---|---|---|
 | `enabled` | boolean | `true` | nudge 调度开关（关：停发自动提示，工具手动调用仍可用） |
 | `growthTokens` | number | `50000` | 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1） |
-| `emergencyPct` | number | `0.95` | 紧急档触发线（即时计量 / 窗口） |
+| `emergencyPct` | number | `0.95` | 紧急档触发线（最近请求压力比 `pressureTokens` / 窗口，设计 §6.2） |
 | `preserveRecentBlocks` | number | `3` | 尾区保护的非检查点块数（设计 §8.5 G5） |
 | `nudgeCooldownSteps` | number | `5` | nudge 最小间隔步数 |
 | `deferThreshold` | number | `3` | defer 连续次数达此值后开始翻倍退避 |
@@ -75,4 +75,4 @@ Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/ind
 - 设计文档（规格、决策、未决项）：[docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md](docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md)（本地文件，不入库）
 - 实施计划：[docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md](docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md)（本地文件，不入库）
 
-已知后续议题（设计 §16 风险册 / §8.5 注记，均为已登记未决项）：发布前——公开发布/分发面定案（个人 link 使用面已定案，见上）、fork 会话 live 工具声明检查、`session/disposed` 真实发射端到端、第二次 live 实跑（验证已收紧断言）；后续优化——heal 全局重折成本（框架级整表捕获钩子）、投影 clone O(N²)（约 20k 事件阈值时改造）、Snapshot 逐 seq 计数根治（G1 镜像盲区等同根项）、列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验、`enabled` 注册面真总开关、`context_status` 失败回执形状统一。
+已知后续议题（设计 §16 风险册 / §8.5 注记，均为已登记未决项）：发布前——公开发布/分发面定案（个人 link 使用面已定案，见上）；后续优化——heal 全局重折成本（框架级整表捕获钩子）、投影 clone O(N²)（约 20k 事件阈值时改造）、Snapshot 逐 seq 计数根治（G1 镜像盲区等同根项）、列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验、`enabled` 注册面真总开关、`context_status` 失败回执形状统一。

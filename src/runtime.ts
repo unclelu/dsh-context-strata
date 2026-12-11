@@ -25,6 +25,7 @@
  */
 import type { PluginConfig } from './config.js';
 import { createSessionRuntime, type SessionRuntime } from './core/scheduler.js';
+import type { StepTokens } from './core/types.js';
 
 export type { SessionRuntime } from './core/scheduler.js';
 
@@ -42,19 +43,19 @@ export class SessionRuntimeStore {
   readonly #originIndexes = new Map<string, SessionOriginIndex>();
 
   /**
-   * 取已有运行态；不存在时以首次观测的配置与计量新建（基线 = 首次计量，
-   * 防洪水，§10）。已存在时 `config`/`initialTotalTokens`/`step` 入参被忽略
-   * （配置冻结语义，§10）。
+   * 取已有运行态；不存在时以首次观测的配置与步进计量新建（基线 = 首次
+   * 步进计量，品牌类型强制口径，§10 防洪水）。已存在时
+   * `config`/`initialStepTokens`/`step` 入参被忽略（配置冻结语义，§10）。
    */
   getOrCreate(
     sessionId: string,
     config: PluginConfig,
-    initialTotalTokens: number,
+    initialStepTokens: StepTokens,
     step: number,
   ): SessionRuntime {
     const existing = this.#sessions.get(sessionId);
     if (existing !== undefined) return existing;
-    const created = createSessionRuntime(config, initialTotalTokens, step);
+    const created = createSessionRuntime(config, initialStepTokens, step);
     this.#sessions.set(sessionId, created);
     return created;
   }

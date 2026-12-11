@@ -15,10 +15,10 @@
  *   summaryTokens）；落盘后快照失败不推翻成功，新块号降级 null；
  * - §16 同装双压定案：检测到 improved 选择器后 `SELECTOR_PRUNER_PRESENT`
  *   拒执行（retryable=false，落盘前、快照前），adapter 信号面 fail-open；
- * - 基线写回不在工具层：成功落盘后 runtime 对象引用与 baselineTokens 不变
+ * - 基线写回不在工具层：成功落盘后 runtime 对象引用与 stepBaselineTokens 不变
  *   （投影 counts 递增 + 次步 pre-step decide 游标差分消费，Task 5 契约）；
  * - 入参形态：ranges 非数组/空 → `INVALID_RANGES`（retryable=true）；无 session →
- *   `NO_SESSION`；subagent 纵深防御 → visible:false；
+ *   `NO_SESSION`；subagent 标记会话走正常路径（结构修复翻面，无防御拒）；
  * - 工具声明：exclusive（`isConcurrencySafe` 不为 true，同批串行，§8 首段）。
  *
  * stub adapter 以队列快照模拟「落盘前/落盘后」两次取快照；真实宿主落盘与块号迁移
@@ -39,6 +39,7 @@ import type {
   SnapshotRoute,
   SurfaceBlockId,
 } from '../../src/core/types.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   COMPRESS_INTERNAL_ERROR_CODE,
@@ -83,7 +84,7 @@ function makeSnap(specs: BlockSpec[], opts: { route?: SnapshotRoute | null; open
     surfaceBlocks,
     historyBlocks,
     bridge: new Map(surfaceBlocks.map((b, i) => [b.id, [historyBlocks[i].id]])),
-    meter: { totalTokens: specs.reduce((sum, s) => sum + (s.tokens ?? 100), 0) },
+    meter: { stepTokens: mintStepTokens(specs.reduce((sum, s) => sum + (s.tokens ?? 100), 0)) },
     lock: {},
     openTurn: opts.openTurn === undefined ? 4 : opts.openTurn,
     counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
@@ -127,7 +128,6 @@ class FakeAdapter {
   getSnapshotCalls = 0;
   selectorPresent = false;
   selectorCalls = 0;
-  subagent = false;
   appendCalls: Array<readonly unknown[]> = [];
   appendResult: AppendResult | undefined;
 
@@ -142,10 +142,6 @@ class FakeAdapter {
     this.appendCalls.push(inputs);
     if (this.appendResult !== undefined) return this.appendResult;
     return { ok: true, seqs: inputs.map((_, i) => 201 + i) };
-  }
-
-  isSubagentSession(): boolean {
-    return this.subagent;
   }
 
   isSelectorPrunerPresent(): boolean {
@@ -190,8 +186,8 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [cleanSnap(), postSnap()];
     const { tool, store } = makeTool(adapter);
-    const baselineBefore = store.getOrCreate('sess-1', cfg(), 12345, 0);
-    expect(baselineBefore.baselineTokens).toBe(12345);
+    const baselineBefore = store.getOrCreate('sess-1', cfg(), mintStepTokens(12345), 0);
+    expect(baselineBefore.stepBaselineTokens).toBe(12345);
 
     const value = await run(tool, { ranges: TWO_RANGES });
 
@@ -253,7 +249,7 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
 
     // 基线不在工具层回写：runtime 同一对象、baseline 不变（投影 counts + 次步 decide 消费）
     expect(store.get('sess-1')).toBe(baselineBefore);
-    expect(store.get('sess-1')?.baselineTokens).toBe(12345);
+    expect(store.get('sess-1')?.stepBaselineTokens).toBe(12345);
   });
 
   it('警告-only：ok=true 且回执透出 SUMMARY_LONGER_THAN_SOURCE（rangeIndex+code），net 不钳位', async () => {
@@ -419,7 +415,7 @@ describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
       surfaceBlocks: [null],
       historyBlocks: [],
       bridge: new Map(),
-      meter: { totalTokens: 0 },
+      meter: { stepTokens: mintStepTokens(0) },
       lock: {},
       openTurn: null,
       counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
@@ -463,17 +459,16 @@ describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
     expect(adapter.appendCalls).toHaveLength(0);
   });
 
-  it('subagent 纵深防御 → visible:false（注册层 when 另行真隐藏）', async () => {
+  it('subagent 标记会话走正常路径 → ok（结构修复翻面：无子会话防御拒）', async () => {
     const adapter = new FakeAdapter();
-    adapter.subagent = true;
-    adapter.snapshots = [cleanSnap()];
+    adapter.snapshots = [cleanSnap(), postSnap()];
     const { tool } = makeTool(adapter);
-    const value = await run(tool, { ranges: TWO_RANGES });
-    expect(value.ok).toBe(false);
-    expect(value.visible).toBe(false);
-    expect(value.code).toBe('SUBAGENT_SESSION');
-    expect(adapter.getSnapshotCalls).toBe(0);
-    expect(adapter.appendCalls).toHaveLength(0);
+    const subSession = { id: 'sess-1', header: { origin: 'subagent', delegationDepth: 1 } } as any;
+    const subExec = { agent: { session: subSession, options: { provider: 'agent-prov', model: 'agent-model' } }, session: subSession };
+    const value = (await tool.execute({ ranges: TWO_RANGES }, subExec)) as ContextCompressValue;
+    expect(value.ok).toBe(true);
+    expect(value.visible).toBe(true);
+    expect(adapter.appendCalls).toHaveLength(1);
   });
 });
 
