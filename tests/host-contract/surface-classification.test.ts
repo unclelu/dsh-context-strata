@@ -34,8 +34,9 @@ describe('S13 exhaustive surface classification', () => {
           content: [{ type: 'text', text: 'probe' }],
         },
       } as never);
-      if (eligible(type)) eligibleSeen.push(type);
-      expect(ev.nodeKind !== undefined, type).toBe(eligible(type));
+      const isEligible = eligible(type);
+      if (isEligible) eligibleSeen.push(type);
+      expect(ev.nodeKind !== undefined, type).toBe(isEligible);
       if (type in KIND_OF) expect(ev.nodeKind, type).toBe(KIND_OF[type]);
     }
     expect(known.size).toBeGreaterThan(0);
