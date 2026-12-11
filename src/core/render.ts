@@ -23,6 +23,8 @@ export interface RenderOptions {
   decision?: 'regular' | 'emergency';
   locale?: PromptLocale;
   streak?: number;
+  /** 自上次基线以来增长量（步进口径 tokens）；常规档标题的触发依据，缺失时回退无数字标题。 */
+  growthTokens?: number;
 }
 
 /** G5 保护集：最近 K 个非检查点块 + 最新检查点块（surface 序）。 */
@@ -92,12 +94,18 @@ function finiteNumber(v: number | undefined): number | undefined {
   return v !== undefined && typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-function pressureText(snapshot: Snapshot, opts: { label: string; windowLabel: string; percentLabel: string }): string {
+function pressureText(
+  snapshot: Snapshot,
+  opts: { label: string; windowLabel: string; percentLabel: string; includeWindow?: boolean },
+): string {
   // 压力行读校准口径（结构修复 §3.4）；缺失标 unknown，不回落步进口径数。
+  // includeWindow=false（常规档 nudge）只报压力总量：触发依据是增长量，
+  // 窗口占比在常规档会诱导「离上限还远」的错误推论，仅紧急档与 status 保留。
   const total = finiteNumber(snapshot.meter.calibrateTokens);
   const window = finiteNumber(snapshot.meter.contextWindow);
   const usableWindow = window !== undefined && window > 0 ? window : undefined;
   const parts: string[] = [`${opts.label} ${total !== undefined ? String(total) : UNKNOWN_TEXT}`];
+  if (opts.includeWindow === false) return parts[0];
   if (total !== undefined && usableWindow !== undefined) {
     parts.push(`${opts.windowLabel} ${String(usableWindow)} (${((total / usableWindow) * 100).toFixed(1)}% ${opts.percentLabel})`);
   } else {
@@ -120,8 +128,9 @@ function blockLine(
 }
 
 /**
- * nudge 文案（§6.2）：常规档 = 压力行 + 块清单（块号 + 每块 tokens + 保护标记）
- * + 批量提交要点；紧急档在清单之前前置收益最大区间，首行触顶语。
+ * nudge 文案（§6.2）：常规档 = 增长触发依据标题 + 压力行（不带窗口占比）+ 块清单
+ *（块号 + 每块 tokens + 保护标记）+ 子集提交要点；清单只是候选，模型只提交
+ * 已消费完的子集。紧急档在清单之前前置收益最大区间，首行触顶语，压力行保留占比。
  * 文案只用快照块 tokens，不二次计量（§5.3）。
  */
 export function renderNudgeList(
@@ -151,7 +160,17 @@ export function renderNudgeList(
       lines.push(` ${n.maxBenefitLabel} ${range} · ${best.totalTokens} ${n.tokensUnit}${largest}`);
     }
   } else {
-    lines.push(n.regularTitle);
+    const growth = finiteNumber(opts.growthTokens);
+    const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
+    if (growth !== undefined && Number.isFinite(threshold)) {
+      lines.push(
+        n.regularTitle
+          .replace('{growth}', String(Math.round(growth)))
+          .replace('{threshold}', String(Math.round(threshold))),
+      );
+    } else {
+      lines.push(n.regularTitlePlain);
+    }
   }
 
   if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
@@ -162,6 +181,7 @@ export function renderNudgeList(
     label: n.pressureLabel,
     windowLabel: n.windowLabel,
     percentLabel: n.percentLabel,
+    includeWindow: opts.decision === 'emergency',
   }));
   lines.push(n.blocksHeader);
   for (const block of snapshot.surfaceBlocks) {

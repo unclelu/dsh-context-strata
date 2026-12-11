@@ -14,6 +14,7 @@ export type PromptLocaleSetting = PluginConfig['promptLocale'];
 
 export interface NudgeTexts {
   regularTitle: string;
+  regularTitlePlain: string;
   emergencyTitle: string;
   escalatedLine: string;
   pressureLabel: string;
@@ -66,7 +67,7 @@ const ZH_SECTION = [
   '对话变长是常态。以下约定帮助你在不丢失关键信息的前提下管理上下文窗口。',
   '',
   '### 何时压缩',
-  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩；不确定就先留着，插件会在增长到阈值时提醒你（nudge）。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。',
+  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩。提醒按增长量触发、与窗口占比无关：收到提醒时，请把清单中已确认消费完的区间顺手用一次 `context_compress` 批量提交；个别区间拿不准时只跳过该区间留待后续，不要因此整条推迟。若确认没有任何区间消费完，可以整条忽略继续工作，插件会在下次提醒时再列出。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。',
   'PTC 预设下不要直调顶层工具：经 `run_code` 以子调用形式调用同名工具（`context_compress`、`context_status` 等）。',
   '',
   '### 摘要写法',
@@ -81,7 +82,7 @@ const EN_SECTION = [
   'Conversations grow. The conventions below help you manage the context window without losing key information.',
   '',
   '### When to compress',
-  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim); when unsure, leave it — the plugin will nudge you when growth crosses the threshold. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls.',
+  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim). Nudges fire on growth, not on window occupancy: when one arrives, submit the ranges you have confirmed consumed in one batched `context_compress` call; if a single range is uncertain, skip just that range for a later nudge instead of deferring the whole reminder. If nothing is confirmed consumed, ignoring the reminder at all is fine — the plugin will list the ranges again next time. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls.',
   'Under the PTC preset do not call top-level tools directly: invoke the same-named tools as subcalls inside `run_code` (`context_compress`, `context_status`, etc.).',
   '',
   '### Writing summaries',
@@ -95,7 +96,8 @@ const ZH: PromptTexts = {
   section: ZH_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: '上下文增长提醒：以下已消费区间可压缩。',
+    regularTitle: '上下文增长提醒：自上次提醒以来增长约 {growth} tokens，已达到提醒阈值 {threshold}。下列区间为压缩候选——只需提交其中已消费完的子集，未消费完的保留，后续提醒会再列出。',
+    regularTitlePlain: '上下文增长提醒：下列区间为压缩候选——只需提交其中已消费完的子集，未消费完的保留，后续提醒会再列出。',
     emergencyTitle: '上下文即将触顶——请先压缩再继续工作。',
     escalatedLine: '已连续忽略提醒 {streak} 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。',
     pressureLabel: '当前压力',
@@ -106,7 +108,7 @@ const ZH: PromptTexts = {
     uncompressibleMark: '不可压',
     tierLabel: 'tier',
     maxBenefitLabel: '收益最大区间（优先处理）：',
-    submitHint: '消费完毕的区间请用一次 context_compress 批量提交。',
+    submitHint: '只需提交已消费完的区间（可为子集），多个区间用一次 context_compress 批量提交；未消费完的保留。',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
   },
@@ -137,7 +139,8 @@ const EN: PromptTexts = {
   section: EN_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: 'Context growth reminder: the consumed ranges below are compressible.',
+    regularTitle: 'Context growth reminder: growth since the last reminder is about {growth} tokens, reaching the reminder threshold {threshold}. The ranges below are compression candidates — submit only the consumed subset; keep the rest for a later reminder.',
+    regularTitlePlain: 'Context growth reminder: the ranges below are compression candidates — submit only the consumed subset; keep the rest for a later reminder.',
     emergencyTitle: 'Context nearly exhausted — compress before continuing your work.',
     escalatedLine: 'Ignored {streak} nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin\'s structured summaries or retrieval surface.',
     pressureLabel: 'Current pressure',
@@ -148,7 +151,7 @@ const EN: PromptTexts = {
     uncompressibleMark: 'uncompressible',
     tierLabel: 'tier',
     maxBenefitLabel: 'Largest-benefit range (handle first):',
-    submitHint: 'Submit consumed ranges in one batched context_compress call.',
+    submitHint: 'Submit only the consumed ranges (a subset is fine) in one batched context_compress call; keep unconsumed ranges.',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',
   },

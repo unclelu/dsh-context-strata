@@ -115,9 +115,11 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
 
-  it('含当前压力（总量 + 窗口占比）', () => {
+  it('含当前压力总量，但不含窗口与占比（常规档按增长量触发）', () => {
     expect(text).toContain('5000');
-    expect(text).toContain('200000');
+    expect(text).not.toContain('200000');
+    expect(text).not.toContain('%');
+    expect(text).not.toContain('of window');
   });
 
   it('列出每个 surface 块：块号、每块 token 量、保护标记', () => {
@@ -411,6 +413,33 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
     const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
     expect(text).toContain(EN_ESCALATED_3);
     expect(text).not.toContain('{streak}');
+  });
+});
+
+describe('renderNudgeList 常规档触发依据（增长量标题）与子集口径', () => {
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+  const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+
+  it('传入 growthTokens 时标题含增长量与阈值、无占位残留', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 58000 });
+    expect(text).toContain('58000');
+    expect(text).toContain('阈值 1000'); // 本文件 CONFIG.growthTokens=1000，阈值即基数
+    expect(text).not.toContain('{growth}');
+    expect(text).not.toContain('{threshold}');
+  });
+
+  it('未传 growthTokens 时用无数字标题、含候选/子集口径且无占位残留', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
+    expect(text).toContain('候选');
+    expect(text).toContain('子集');
+    expect(text).not.toContain('{growth}');
+    expect(text).not.toContain('{threshold}');
+  });
+
+  it('紧急档保留窗口与占比（判定依据本身）', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
+    expect(text).toContain('of window');
+    expect(text).toContain('%');
   });
 });
 

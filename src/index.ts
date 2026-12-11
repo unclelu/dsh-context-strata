@@ -143,6 +143,11 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
+    // 增长量（decide 前基线口径，与常规档判定同源）：仅供提醒标题陈述触发依据。
+    const growthTokens =
+      Number.isFinite(snapshot.meter.stepTokens) && Number.isFinite(runtime.stepBaselineTokens)
+        ? Math.max(0, snapshot.meter.stepTokens - runtime.stepBaselineTokens)
+        : undefined;
     const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session));
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
@@ -157,7 +162,7 @@ export async function installStrata(
       const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
       const calibrated = adapter.getSnapshot(session, agent, 'calibrate');
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
-      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale, streak: newRuntime.defer.streak });
+      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale, streak: newRuntime.defer.streak, growthTokens });
       try {
         const message = createUserMessage({
           source: STRATA_NUDGE_SOURCE,
