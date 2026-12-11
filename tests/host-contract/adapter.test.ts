@@ -9,8 +9,9 @@
  *   ProjectionAnchorError 锁定catch 路径；reducer 层抛错由 core 测试锁定）。
  * - M4：块 tokens == 宿主 estimateMessage(deriveEventMessage(node)) 口径，
  *   非 ceil(len/4) 占位（判别用例：8 字符文本 宿主 10 vs 占位 2）。
- * - M5：未知宿主节点 type 译文为 nodeKind:'unknown'（翻译契约直测 + 真实
- *   developer/checkpoint 分流）。
+ * - M5：节点资格由宿主 surface eligibility 定案——非 eligible 未知 type
+ *   （含带 surfaceOp 者）不成节点；eligible 未知类型经谓词注入译 unknown
+ *   （翻译契约直测 + 真实 developer/checkpoint 分流）。
  * - M-1：计数器贯通（reducer 累计 → Snapshot.counts → 入口游标差分 → decide
  *   增量恰一次消费；真实 agent 栈多步驱动，中间态由观察者监听采样）。
  * - M-2：投递步排除（S5 落点：pre-step 投递次步可见，投递步的模型步完成
@@ -254,15 +255,16 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
-  it('M5: 翻译契约——未知节点 type → unknown，已知分流（developer/checkpoint/tool-result）正确', async () => {
+  it('M5: 翻译契约——非 eligible 未知 type 不成节点，已知分流（developer/checkpoint/tool-result）正确', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
-      // 纯翻译契约（真实宿主事件形状的受控样本）
+      // 纯翻译契约（真实宿主事件形状的受控样本）：vendor/message 非 eligible，
+      // 即使带 surfaceOp append 也不成节点（资格权威为宿主 eligibility）
       const unknown = translateSessionEvent({
         seq: 41, type: 'vendor/message', surfaceOp: { op: 'append' },
         data: { message: { role: 'user', content: [{ type: 'text', text: 'x' }] } },
       } as never);
-      expect(unknown.nodeKind).toBe('unknown');
+      expect(unknown.nodeKind).toBeUndefined();
 
       const toolResult = translateSessionEvent({
         seq: 42, type: 'tool/result',
@@ -292,23 +294,49 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
-  it('Minor-1: 无 surfaceOp 的未知消息节点同样译 unknown（派生消息放宽）', () => {
+  it('Minor-1: 非 eligible 未知类型永不译节点', () => {
     const noOp = translateSessionEvent({
       seq: 51, type: 'vendor/message',
       data: { message: { role: 'user', content: [{ type: 'text', text: 'hello vendor' }] } },
     } as never);
-    expect(noOp.nodeKind).toBe('unknown');
-    expect(noOp.text).toContain('hello vendor');
+    expect(noOp.nodeKind).toBeUndefined();
+    expect(noOp.text).not.toContain('hello vendor');
 
     const bare = translateSessionEvent({
       seq: 52, type: 'acme/chat',
       data: { role: 'user', content: [{ type: 'text', text: 'bare text' }] },
     } as never);
-    expect(bare.nodeKind).toBe('unknown');
+    expect(bare.nodeKind).toBeUndefined();
 
     // 控制类事件无消息派生，仍不填 nodeKind
     const ctrl = translateSessionEvent({ seq: 53, type: 'step/start', data: { turn: 0, step: 1 } } as never);
     expect(ctrl.nodeKind).toBeUndefined();
+  });
+
+  it('PTC dispatch 形状：tool/ptc-dispatch(-start) 不成节点（log-only，非 eligible）', () => {
+    const dispatch = translateSessionEvent({
+      seq: 61, type: 'tool/ptc-dispatch',
+      data: {
+        rootCallId: 'c1', parentCallId: 'c1', subCallId: 'c1:ptc:2', name: 'pwsh',
+        arguments: { description: 'x', command: 'git remote -v' }, isError: false,
+        content: [{ type: 'text', text: 'origin\thttps://example.invalid/repo.git (fetch)\n' }],
+      },
+    } as never);
+    expect(dispatch.nodeKind).toBeUndefined();
+    const dispatchStart = translateSessionEvent({
+      seq: 60, type: 'tool/ptc-dispatch-start',
+      data: { rootCallId: 'c1', parentCallId: 'c1', subCallId: 'c1:ptc:1', name: 'pwsh', arguments: {} },
+    } as never);
+    expect(dispatchStart.nodeKind).toBeUndefined();
+  });
+
+  it('谓词注入：eligible 未知类型译 unknown（fail-closed 保留分支）', () => {
+    const future = translateSessionEvent({
+      seq: 62, type: 'vendor/message',
+      data: { message: { role: 'user', content: [{ type: 'text', text: 'hello vendor' }] } },
+    } as never, undefined, () => true);
+    expect(future.nodeKind).toBe('unknown');
+    expect(future.text).toContain('hello vendor');
   });
 
   it('Minor-7: calibrate 时 tokenMeter 缺配回 TOKEN_METER_UNAVAILABLE（step 意图不受影响）', async () => {

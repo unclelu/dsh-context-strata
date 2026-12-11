@@ -32,10 +32,13 @@
  *
  * 宿主事件 → CoreEvent 翻译（`translateSessionEvent`，M5 契约）：
  * 分段权威字段是译文 `nodeKind`（见 core/projection.ts 文件头登记）。
+ * 节点资格唯一权威为宿主 surface eligibility（`isSurfaceEligibleType`，
+ * 见 docs/superpowers/specs/2026-12-11-ptc-surface-classification-design.md
+ * §5.1/§5.2）：非 eligible 类型无论 payload 形状或 surfaceOp 一律不成节点；
+ * 五种已知 eligible 类型按映射译已知 kind；eligible 但 strata 未知的新类型
+ * → `nodeKind: 'unknown'` fail-closed（G9 兜底链的译文端）。
  * 检查点识别：消息 source.kind === 'compact-checkpoint'（与宿主
  * `isCompactCheckpointSource` 同口径的 kind 判定，适配层内解释一次）。
- * 未知宿主节点形态（带 surfaceOp 或可派生消息但 type 不在已知集）→
- * `nodeKind: 'unknown'` fail-closed（G9 兜底链的译文端）。
  *
  * M4 计量接线：翻译期对节点消息调用宿主 `tokenMeter.estimateMessage`
  * 定价写入 `CoreEvent.tokens`，与 `measure().nodes[].heuristicTokens`
@@ -46,6 +49,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import type { Session } from '@deepseek-ai/dsh-session';
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
+import { isSurfaceEligibleType } from '@deepseek-ai/dsh-session/surface';
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate';
 import { z } from 'zod';
 import {
@@ -69,6 +73,8 @@ import {
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
 import './sources.js';
+
+export type SurfaceEligibilityPredicate = (type: string) => boolean;
 
 /** 批量落盘输入：宿主 append 元组 `[type, data, intent?]`（意图含 surfaceOp/sourceEventSeqs）。 */
 export type AppendInput = readonly [type: string, data: unknown, intent?: unknown];
@@ -122,7 +128,11 @@ export interface HostSessionEventLike {
 type MessageEstimator = (message: unknown) => number;
 
 /** 宿主 `deriveEventMessage` 同口径的消息派生（surface.ts 实测形状）：空内容系统类消息 → null。 */
-function deriveHostMessage(event: HostSessionEventLike): Record<string, unknown> | null {
+function deriveHostMessage(
+  event: HostSessionEventLike,
+  isEligible: SurfaceEligibilityPredicate,
+): Record<string, unknown> | null {
+  if (!isEligible(event.type)) return null;
   const data = event.data ?? {};
   switch (event.type) {
     case 'user/message':
@@ -140,9 +150,10 @@ function deriveHostMessage(event: HostSessionEventLike): Record<string, unknown>
       return msg ?? null;
     }
     default: {
-      // 未知 type 的通用派生（Task 6 修复轮 Minor-1 放宽）：data.message 或
-      // data 本身带 content 数组时给出消息候选，由 translateSessionEvent 标
-      // unknown（fail-closed）；无候选 → null（控制类事件不受影响）。
+      // eligible 未知类型的候选派生（资格已由上方谓词门判定，payload 形状
+      // 不参与资格判定）：data.message 或 data 本身带 content 数组时给出
+      // 消息候选，由 translateSessionEvent 标 unknown（fail-closed）；
+      // 无候选 → null。非 eligible 类型已在首行恒回 null，不达此分支。
       const candidate = (data.message ?? (Array.isArray(data.content) ? data : undefined)) as
         | Record<string, unknown>
         | undefined;
@@ -169,18 +180,23 @@ function extractText(message: Record<string, unknown> | null): string {
 /**
  * 宿主事件 → CoreEvent 翻译（契约解释点，adapter 测试锁定 M5 口径）。
  * `estimateTokens` 缺省时节点 tokens 不填（reducer 占位回退）。
+ * `isEligible` 缺省为宿主谓词 `isSurfaceEligibleType`（资格唯一权威，
+ * 见文件头 M5 契约登记）；谓词注入仅供未知 eligible 分支单测。
  */
 export function translateSessionEvent(
   event: HostSessionEventLike,
   estimateTokens?: MessageEstimator,
+  isEligible: SurfaceEligibilityPredicate = isSurfaceEligibleType,
 ): CoreEvent {
   const data: Record<string, unknown> = event.data ?? {};
-  const message = deriveHostMessage(event);
+  const message = deriveHostMessage(event, isEligible);
   const source = (message?.source ?? undefined) as Record<string, unknown> | undefined;
   const sourceKind = typeof source?.kind === 'string' ? source.kind : undefined;
 
   let nodeKind: CoreNodeKind | undefined;
-  if (sourceKind === 'compact-checkpoint') {
+  if (!isEligible(event.type)) {
+    nodeKind = undefined;
+  } else if (sourceKind === 'compact-checkpoint') {
     nodeKind = 'checkpoint';
   } else if (event.type === 'system/message') {
     nodeKind = 'system';
@@ -192,9 +208,8 @@ export function translateSessionEvent(
     nodeKind = 'assistant';
   } else if (event.type === 'tool/result') {
     nodeKind = 'tool-result';
-  } else if (message !== null || event.surfaceOp !== undefined) {
-    // M5 fail-closed：派生出消息（Minor-1 放宽，不再要求 surfaceOp）或带 surface
-    // 语义但 type 不在已知集 → unknown（G9 兜底）
+  } else {
+    // eligible 但 strata 未知的新类型 → unknown（G9 fail-closed 保留）
     nodeKind = 'unknown';
   }
 

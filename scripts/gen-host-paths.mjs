@@ -7,7 +7,8 @@
  * 2. `npm root -g` + /@deepseek-ai/dsh/node_modules/@deepseek-ai。
  *
  * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
- * dsh-session / dsh-session-projection / dsh-token-meter/estimate / zod 七条；
+ * dsh-session / dsh-session/surface / dsh-session-projection /
+ * dsh-token-meter/estimate / zod 八条；
  * dsh-compaction 自 Task 8 起由入口层 compress 转换点引用检查点 source 构造，
  * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
  * dsh-system-prompt、dsh-agent 已删除）。
@@ -29,6 +30,7 @@ const MAPPINGS = [
   ['@deepseek-ai/dsh-compaction', 'dsh-compaction/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-llm', 'dsh-llm/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-session', 'dsh-session/lib/types/index.d.ts'],
+  ['@deepseek-ai/dsh-session/surface', 'dsh-session/lib/types/surface.d.ts'],
   ['@deepseek-ai/dsh-session-projection', 'dsh-session-projection/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-token-meter/estimate', 'dsh-token-meter/lib/types/estimate.d.ts'],
   ['zod', 'dsh-session-projection/node_modules/zod/index.d.ts'],
