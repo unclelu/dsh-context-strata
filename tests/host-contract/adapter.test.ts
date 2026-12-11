@@ -918,10 +918,12 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
       // growth 巨大 + emergencyPct 0：仅当入口把真实 pressureRatio 传进 decide 时紧急档触发；
       // 若误传 undefined，常规档远未达阈值、整轮 none，pending 不会记。
       installation = await installStrata(stack.ctx, { growthTokens: 10_000_000, emergencyPct: 0 });
+      const cumulativeBefore = asSnap(installation.adapter.getSnapshot(session)).counts.modelStepsCompleted;
       await installation.handlePreStep({ agent: { session }, step: 1 } as never, async (p: unknown) => p);
       const rt = installation.store.get(String(session.id));
       expect(rt?.defer.pending).toBeDefined();
-      expect(rt?.lastNudgeStep).toBe(1);
+      // 戳记来源钉住当次快照累计值（非轮内 payload.step 字面巧合；跨轮判别由跨轮回归例承载）。
+      expect(rt?.lastNudgeStep).toBe(cumulativeBefore);
     } finally {
       await installation?.dispose();
       await stack.dispose();
