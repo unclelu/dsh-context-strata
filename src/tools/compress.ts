@@ -316,7 +316,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         // 门配置取 runtime 冻结快照（status 先例）；无 runtime 时以当次计量新建
         const sessionId = String(session.id);
         const runtime = store.get(sessionId)
-          ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, 0);
+          ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
         const effectiveConfig = runtime.configSnapshot ?? config;
 
         const gateResult = runGates(snapshot, ranges, effectiveConfig);

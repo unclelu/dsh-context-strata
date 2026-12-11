@@ -59,7 +59,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
   return {
     name: CONTEXT_STATUS_TOOL_NAME,
     description:
-      'Report context pressure, growth to the next nudge (with defer backoff), '
+      'Report context pressure, growth to the next nudge, '
       + 'defer count, block-table summary, recent compress transactions and lock state. '
       + 'Missing fields are reported as unknown.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -92,7 +92,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       }
       const sessionId = String(session.id);
       const runtime = store.get(sessionId)
-        ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, 0);
+        ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
       const effectiveConfig = runtime.configSnapshot ?? config;
       const locale = resolvePromptLocale(effectiveConfig.promptLocale);
       return { text: renderStatus(snapshot, runtime, effectiveConfig, { locale }), visible: true };

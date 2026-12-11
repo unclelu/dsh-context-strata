@@ -23,7 +23,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
-import { ProjectionAnchorError, STRATA_COMPACTION_ID_PREFIX } from '../../src/core/projection.js';
+import { ProjectionAnchorError, reduceEvents, STRATA_COMPACTION_ID_PREFIX } from '../../src/core/projection.js';
 import { createSessionRuntime, decide } from '../../src/core/scheduler.js';
 import { mintCalibrateTokens, mintStepTokens, type Snapshot } from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
@@ -33,6 +33,7 @@ import {
   translateSessionEvent,
   type SnapshotResult,
 } from '../../src/host/adapter.js';
+import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from '../../src/host/projection-unit.js';
 import { STRATA_SECTION_NAME, STRATA_SECTION_ORDER } from '../../src/prompt/section.js';
 import { ContextStrata, installStrata } from '../../src/index.js';
 import { createContextStatusTool, strataToolRegistrationOptions } from '../../src/tools/status.js';
@@ -431,9 +432,8 @@ describe('injectNudge landing (S5 semantics via adapter)', () => {
 describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
   it('游标差分恰一次消费 + 投递步排除：中间态采样 streak 依次 0（投递步）→ 1（下一模型步）', async () => {
     const host: HostBundle = await loadHost();
-    // cooldown=5（默认）：turn1 内只在 pre-step2 发出一次；冷却同时阻断
-    // 「注入残留唤醒次轮 → 再发 → 再唤醒」的跨轮续链（step 跨轮重置时
-    // step-lastNudgeStep 为负，冷却判定 fail-closed 不发）。
+    // cooldown=5（默认）：turn1 内只在 pre-step2 发出一次；冷却以跨轮累计
+    // 步数（counts.modelStepsCompleted）计、跨轮持续生效（不随轮内步号重置）。
     const config: PluginConfig = {
       ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en',
     };
@@ -489,6 +489,59 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
       // nudge source 身份落盘
       const nudges = agent.session.snapshotEvents().filter((e: any) => e.data?.source?.kind === 'strata-nudge');
       expect(nudges.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await stack.dispose();
+    }
+  });
+
+  it('跨轮回归：第二轮 payload.step 从 1 起、累计步 ≥5 且增长达阈值时仍 emit（累计钟）', async () => {
+    const host: HostBundle = await loadHost();
+    const config: PluginConfig = {
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en',
+    };
+    const stack = await createAgentStack(host, { label: 't6-cross-turn' });
+    try {
+      const session = stack.agent.session;
+      const sessionId = String(session.id);
+      // 种子轮：真实 agent 栈跑一轮（默认回复），使累计模型步数与步进表面量立起。
+      stack.agent.followup(host.createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'cross-turn seed turn' }],
+      }));
+      await stack.agent.whenIdle();
+
+      const installation = await installStrata(stack.ctx, config);
+      const { adapter, store } = installation;
+      const seedSnap = asSnap(adapter.getSnapshot(session));
+      expect(seedSnap.counts.modelStepsCompleted).toBeGreaterThanOrEqual(1);
+
+      // 第一轮：首呼建基线（增长为 0 不发），追加一轮交换攒出增长后以大步号 24 复呼走到首次 emit。
+      // 旧接线（传 payload.step）下首次 emit 戳记 lastNudgeStep=24；累计钟（新接线）下戳记当次累计值。
+      await installation.handlePreStep({ agent: { session }, step: 24 } as never, async (p: unknown) => p);
+      appendExchange(session, host, {
+        turn: 40, step: 24, userText: 'cross-turn round one extra user', assistantText: 'cross-turn round one extra reply',
+      });
+      await installation.handlePreStep({ agent: { session }, step: 24 } as never, async (p: unknown) => p);
+      const first = store.get(sessionId);
+      expect(first?.defer.pending).toBeDefined();
+
+      // 新一轮：追加五轮交换使累计模型步数再进 ≥5、表面量继续增长；payload.step 从 1 起（轮内重置号）。
+      for (let i = 0; i < 5; i++) {
+        appendExchange(session, host, {
+          turn: 41 + i, step: 1,
+          userText: `cross-turn round two user ${i}`, assistantText: `cross-turn round two reply ${i}`,
+        });
+      }
+      const beforeSecond = asSnap(adapter.getSnapshot(session));
+      expect(beforeSecond.counts.modelStepsCompleted).toBeGreaterThanOrEqual(5);
+
+      await installation.handlePreStep({ agent: { session }, step: 1 } as never, async (p: unknown) => p);
+      const second = store.get(sessionId);
+      // 累计钟：冷却以跨轮累计步计已过（差 ≥5）、增长达阈值 → 第二轮仍 emit（pending 重记、戳记为累计值）。
+      // 旧接线（payload.step）下差值 1-24 为负、冷却永不放行 → 第二轮不发、pending 被增量消费后不重记。
+      expect(second?.defer.pending).toBeDefined();
+      expect(second?.lastNudgeStep).toBe(beforeSecond.counts.modelStepsCompleted);
+      probeLog('[T6] cross-turn cumulative clock: second-turn emit with cumulative lastNudgeStep=',
+        beforeSecond.counts.modelStepsCompleted);
     } finally {
       await stack.dispose();
     }
@@ -568,6 +621,61 @@ describe('obligation 7: fork/subagent session policy', () => {
       probeLog('[T6] subagent included + fork visible policy verified');
     } finally {
       await stack.dispose();
+    }
+  });
+});
+
+describe('restart count parity (checkpoint restore)', () => {
+  it('checkpoint 中段行 hydrate 恢复重折后 counts.modelStepsCompleted 不回退', async () => {
+    const host: HostBundle = await loadHost();
+    const { ctx, dispose } = await createMeterStack(host);
+    try {
+      const { session } = await createProbeSession('t6-restart-counts');
+      appendSystem(session);
+      appendRequestHeader(session);
+      append1(session, ['turn/start', { turn: 0 }]);
+      appendExchange(session, host, {
+        turn: 0, step: 1, userText: 'restart probe user one', assistantText: 'restart probe reply one',
+      });
+      const ex2 = appendExchange(session, host, {
+        turn: 0, step: 2, userText: 'restart probe user two', assistantText: 'restart probe reply two',
+      });
+      appendExchange(session, host, {
+        turn: 0, step: 3, userText: 'restart probe user three', assistantText: 'restart probe reply three',
+      });
+      append1(session, ['turn/end', { turn: 0 }]);
+
+      // 恢复前已观测值：全量纯重折（与快照 builder 同 reducer 的累计计数）。
+      const events = session.snapshotEvents();
+      const coreEvents = events.map((e: any) => translateSessionEvent(e));
+      const preCounts = reduceEvents(coreEvents).modelStepsCompleted;
+      expect(preCounts).toBe(3);
+
+      const adapter = new HostAdapter(ctx);
+      await adapter.registerProjectionUnit();
+      // checkpoint 恢复：中段行（至 ex2 assistant 事件）播种进真实 registry；
+      // stateOf 首触时框架以行内状态为基折叠后缀事件（宿主 restore 语义，
+      // 前缀 apply 被跳过，同 hydrate 夹具形态），计数须由行内值单调续进、不回退。
+      const midIdx = events.findIndex((e: any) => e.seq === ex2.assistantSeq);
+      expect(midIdx).toBeGreaterThan(0);
+      const midState = JSON.parse(
+        JSON.stringify(reduceEvents(coreEvents.slice(0, midIdx + 1))),
+      ) as unknown;
+      (ctx as any).sessionProjections.hydrate(session, {
+        [PROJECTION_UNIT_KEY]: {
+          ver: PROJECTION_STATE_VERSION,
+          seq: events[midIdx].seq,
+          val: midState,
+        },
+      }, events, 0);
+
+      const restored = asSnap(adapter.getSnapshot(session));
+      expect(restored.counts.modelStepsCompleted).toBeGreaterThanOrEqual(preCounts);
+      probeLog('[T6] restart count parity: pre=', preCounts,
+        'restored=', restored.counts.modelStepsCompleted);
+      await adapter.dispose();
+    } finally {
+      await dispose();
     }
   });
 });

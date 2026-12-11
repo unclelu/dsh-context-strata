@@ -120,13 +120,12 @@ export async function installStrata(
     // 结构修复定案（2026-12-11）：子会话同权调度——不按会话类型分流，
     // subagent/fork/普通会话同走本路径（基线恒以步进口径建）。
 
-    const step = typeof payload.step === 'number' ? payload.step : 0;
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
     if (isGateFailure(snapshotResult)) return;
     const snapshot = snapshotResult;
 
     const sessionId = String(session.id);
-    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, step);
+    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
 
     // M-1：累计计数差分（首次观测采纳当次计数为游标）
     const cursor = runtime.incrementsCursor ?? { ...snapshot.counts };
@@ -144,7 +143,7 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, step, increments, adapter.pressureRatio(session));
+    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session));
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
     const finalRuntime: SessionRuntime = {
