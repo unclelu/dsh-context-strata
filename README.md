@@ -4,7 +4,7 @@
 
 DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务——零 wire 拦截、零自有账本、与原生 compaction 共存兜底。
 
-**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
+**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。个人 web profile 的 link 安装面已定案（2026-12-11，见「安装与运行」）并实测激活；面向他人的公开发布/分发面仍未决。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
 
 ## 工具面
 
@@ -62,9 +62,11 @@ Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/ind
 
 ## 安装与运行
 
-环境要求：Node ≥ 24.9（`package.json` 的 `engines`，与宿主 `@deepseek-ai/dsh` 同口径）；首次运行前 `pnpm install`。宿主模块路径经 `scripts/gen-host-paths.mjs` 生成解析（`DSH_HOST_MODULES` 可覆盖，未生成时显式报错、不回落本机绝对路径）。
+环境要求：Node ≥ 24.9（`package.json` 的 `engines`，与宿主 `@deepseek-ai/dsh` 同口径）；首次运行前 `pnpm install`，再 `pnpm run build` 生成 `dist/`（`tsconfig.build.json` 将 `src/` 编译至 `dist/`，`dist/` 不入库）。宿主模块路径经 `scripts/gen-host-paths.mjs` 生成解析（`DSH_HOST_MODULES` 可覆盖，未生成时显式报错、不回落本机绝对路径）。
 
-开发期装配入口为 `src/index.ts` 的 `installStrata(ctx, config)`（可测装配面）与默认导出插件类 `ContextStrata`；契约/集成测试经此入口在真实宿主 agent 栈上验证。正式 profile 安装需要的构建产物与发布装配不在本 README 臆造，待定案后补记（已登记后续议题）。
+**个人使用面（已定案，2026-12-11）**：以 link 方式将本目录装入个人 web profile。本包的安装面由 `package.json` 声明——`main`/`exports` 指向 `./dist/index.js`，`dsh.bundle.patch` 指向 `cordis.patch.yml`，该 patch 在宿主 bundle 中插入一行 `context-strata`（`config: {}`）；对等依赖的精确版本是宿主面定案（`@deepseek-ai/dsh-compaction`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-token-meter` 均为 `0.2.2-rc.5`，`@deepseek-ai/cordis` 为 `~4.1.0`），运行时直接依赖仅 `zod`。实测结果：插件在 profile 中行 `active`、新会话工具面可直调（已实调 `context_status` 返回压力与块表）。开发期装配入口仍是 `src/index.ts` 的 `installStrata(ctx, config)`（可测装配面）与默认导出插件类 `ContextStrata`，契约/集成测试经此入口在真实宿主 agent 栈上验证。
+
+**公开发布面（仍未决）**：面向他人的分发方式（npm/GitHub 对外发布、其他用户 profile 的安装路径）尚未定案，不得以个人 link 面定案冒充；推 GitHub 前随发布项一并处理（登记见设计 §16 安装面行）。
 
 验证命令：`pnpm test`（含宿主路径生成前置）、`pnpm run typecheck`。Live 验收套件默认跳过（零真实模型调用），仅 `STRATA_LIVE=1` 且设 `DSH_PROFILE_DIR` 时运行（规格见 `tests/live/long-task.md`）。
 
@@ -73,4 +75,4 @@ Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/ind
 - 设计文档（规格、决策、未决项）：[docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md](docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md)（本地文件，不入库）
 - 实施计划：[docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md](docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md)（本地文件，不入库）
 
-已知后续议题（设计 §16 风险册 / §8.5 注记，均为已登记未决项）：发布前——正式 profile 安装/发布面定案、fork 会话 live 工具声明检查、`session/disposed` 真实发射端到端、第二次 live 实跑（验证已收紧断言）；后续优化——heal 全局重折成本（框架级整表捕获钩子）、投影 clone O(N²)（约 20k 事件阈值时改造）、Snapshot 逐 seq 计数根治（G1 镜像盲区等同根项）、列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验、`enabled` 注册面真总开关、`context_status` 失败回执形状统一。
+已知后续议题（设计 §16 风险册 / §8.5 注记，均为已登记未决项）：发布前——公开发布/分发面定案（个人 link 使用面已定案，见上）、fork 会话 live 工具声明检查、`session/disposed` 真实发射端到端、第二次 live 实跑（验证已收紧断言）；后续优化——heal 全局重折成本（框架级整表捕获钩子）、投影 clone O(N²)（约 20k 事件阈值时改造）、Snapshot 逐 seq 计数根治（G1 镜像盲区等同根项）、列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验、`enabled` 注册面真总开关、`context_status` 失败回执形状统一。

@@ -268,6 +268,7 @@ function projectionStateSchema() {
     shadowedSeqs: z.array(z.number()),
     checkpointSources: z.record(z.string(), z.array(z.number())),
     seenNodeEvent: z.boolean(),
+    headSystemSeq: z.union([z.number(), z.null()]),
     pendingStarts: z.array(z.object({
       compactionId: z.string(),
       seq: z.number(),

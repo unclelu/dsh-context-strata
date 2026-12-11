@@ -42,6 +42,55 @@ describe('node0 exemption (§5.1)', () => {
     expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2]);
   });
 
+  it('system head refresh (replace span=headSeq) stays exempt and re-keys the head ledger', () => {
+    const refresh = (seq: number, headSeq: number, text: string) => ({
+      ...makeSystem(seq, text),
+      surfaceOp: { op: 'replace' as const, startSeq: headSeq, endSeq: headSeq },
+    });
+    const state = reduceEvents([
+      makeSystem(7, 'sys-v1!!!'),
+      makeUser(8, 'u1'),
+      makeAssistant(9, 'a1'),
+      refresh(128, 7, 'sys-v2!!!'),
+      makeUser(130, 'u2'),
+      refresh(131, 128, 'sys-v3!!!'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([8, 9, 130]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([8, 9, 130]);
+    expect(state.headSystemSeq).toBe(131);
+    expect(state.generation).toBe(0);
+    expect(state.shadowedSeqs).toEqual([]);
+  });
+
+  it('checkpoint swallowing the exempt head splices from surface head and clears the ledger', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeReplaceCheckpoint(3, 'c1', [0, 1], 'sum!'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3, 2]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect(state.headSystemSeq).toBeNull();
+    expect(state.shadowedSeqs).toEqual(expect.arrayContaining([0, 1]));
+    expect(state.generation).toBe(1);
+  });
+
+  it('checkpoint replacing exactly the exempt head inserts at surface head', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeReplaceCheckpoint(3, 'c1', [0], 'sum!'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3, 1, 2]);
+    expect(state.headSystemSeq).toBeNull();
+    expect(state.shadowedSeqs).toEqual([0]);
+  });
+
   it('only the first system node is exempt; later system nodes enter as unknown (I2)', () => {
     const state = reduceEvents([
       makeUser(1, 'u1'),
@@ -143,6 +192,7 @@ describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall b
       shadowedSeqs: [],
       checkpointSources: {},
       seenNodeEvent: false,
+      headSystemSeq: null,
       pendingStarts: [],
       pendingSummaries: {},
       modelStepsCompleted: 0,
@@ -321,10 +371,10 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    expect(PROJECTION_STATE_VERSION).toBe(1);
+    expect(PROJECTION_STATE_VERSION).toBe(2);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 1,
+      stateVersion: 2,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);

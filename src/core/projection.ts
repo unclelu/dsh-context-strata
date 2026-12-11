@@ -21,7 +21,8 @@
  * 错误块表且无任何信号）。适配层捕获后回结构化 GateResult（PROJECTION_ANCHOR_MISSING）。
  * 合法 log 中 span 由快照块界构造，锚点必在 surface 上（宿主 Session.append 亦对
  * replace span 做存在性校验，S 系列实测）；锚点缺失只可能来自损坏/伪造 log，
- * 显形优于掩盖。
+ * 显形优于掩盖。唯一结构性例外：span 锚在被豁免的系统头（node0）上——宿主原地
+ * 刷新系统头时 replace span=headSeq，头按账本（headSystemSeq）识别处理，不抛错。
  *
  * 计数口径登记（Task 6 M-1/I-2，§6.3/§6.1）：
  * - `modelStepsCompleted`：每条 `assistant/message` 事件计 1（已注册口径）。
@@ -97,6 +98,12 @@ export interface ProjectionState {
   checkpointSources: Record<string, number[]>;
   /** 是否已见过任一节点事件（node0 system 豁免名额的增量账本）。 */
   seenNodeEvent: boolean;
+  /**
+   * 被豁免的系统头节点 seq（node0 账本）：首个 system 节点不进双视图，但宿主会
+   * 以 replace span=头seq 原地刷新系统头（link 安装实测），须凭此账本识别头锚
+   * replace 而非误判锚点缺失；头被检查点等非 system 节点吞并时清除为 null。
+   */
+  headSystemSeq: number | null;
   /** 未闭合 start 账本（锁 fold 增量状态）。 */
   pendingStarts: PendingStart[];
   /** 已见 summary 待结算事务（完成计数门）。 */
@@ -151,6 +158,7 @@ export function emptyProjectionState(): ProjectionState {
     shadowedSeqs: [],
     checkpointSources: {},
     seenNodeEvent: false,
+    headSystemSeq: null,
     pendingStarts: [],
     pendingSummaries: {},
     modelStepsCompleted: 0,
@@ -379,7 +387,25 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   if (kind === undefined) return draft;
   const isFirstNodeEvent = !draft.seenNodeEvent;
   draft.seenNodeEvent = true;
-  if (kind === 'system' && isFirstNodeEvent) return draft;
+  const op = e.surfaceOp;
+  // 系统头豁免（§5.1 node0）：首个 system 节点不进双视图，但记账其 seq——宿主会
+  // 原地刷新系统头（后续 system/message 以 replace span=headSeq 重发射，link 安装
+  // 实测 seq128 replace 7..7），锚点对豁免头在 surface 中结构性不存在，须按头刷新
+  // 处理而非抛锚点错误：新头仍豁免，账本 seq 随之更新。
+  if (kind === 'system' && isFirstNodeEvent) {
+    draft.headSystemSeq = e.seq;
+    return draft;
+  }
+  if (
+    kind === 'system' &&
+    op?.op === 'replace' &&
+    draft.headSystemSeq !== null &&
+    op.startSeq === draft.headSystemSeq &&
+    op.endSeq === draft.headSystemSeq
+  ) {
+    draft.headSystemSeq = e.seq;
+    return draft;
+  }
   const nodeKind: CoreNodeKind = kind === 'system' ? 'unknown' : kind;
 
   const tokens =
@@ -392,17 +418,32 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     draft.checkpointSources[String(e.seq)] = e.sourceEventSeqs ? [...e.sourceEventSeqs] : [];
   }
 
-  const op = e.surfaceOp;
   if (op?.op === 'replace') {
-    const startIdx = draft.surfaceNodes.findIndex((n) => n.seq === op.startSeq);
-    const endIdx = draft.surfaceNodes.findIndex((n) => n.seq === op.endSeq);
-    if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
-      // M1 裁决：锚点缺失显性抛错，不回退、不产错误块表
-      throw new ProjectionAnchorError(e.seq, op.startSeq, op.endSeq);
+    // span 以被豁免的系统头为锚（来者非 system 头刷新，如检查点吞掉头部）：豁免头
+    // 不在 surface 中，其位置等价于 surface 头部下标 0；吞并后头账本清除并把头
+    // seq 记入 shadowed。span 恰为头本身时新节点直接插到头部。
+    const headSeq = draft.headSystemSeq;
+    const startsAtHead = headSeq !== null && op.startSeq === headSeq;
+    if (startsAtHead && op.endSeq === headSeq) {
+      draft.surfaceNodes.splice(0, 0, node);
+      markShadowed([headSeq]);
+      draft.headSystemSeq = null;
+      draft.generation += 1;
+    } else {
+      const startIdx = startsAtHead ? 0 : draft.surfaceNodes.findIndex((n) => n.seq === op.startSeq);
+      const endIdx = draft.surfaceNodes.findIndex((n) => n.seq === op.endSeq);
+      if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+        // M1 裁决：锚点缺失显性抛错，不回退、不产错误块表
+        throw new ProjectionAnchorError(e.seq, op.startSeq, op.endSeq);
+      }
+      const removed = draft.surfaceNodes.splice(startIdx, endIdx - startIdx + 1, node);
+      markShadowed(removed.map((n) => n.seq));
+      if (startsAtHead) {
+        markShadowed([op.startSeq]);
+        draft.headSystemSeq = null;
+      }
+      draft.generation += 1;
     }
-    const removed = draft.surfaceNodes.splice(startIdx, endIdx - startIdx + 1, node);
-    markShadowed(removed.map((n) => n.seq));
-    draft.generation += 1;
   } else {
     draft.surfaceNodes.push(node);
   }

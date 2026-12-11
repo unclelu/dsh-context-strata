@@ -30,7 +30,7 @@ import {
   type SnapshotResult,
 } from '../../src/host/adapter.js';
 import { STRATA_SECTION_NAME, STRATA_SECTION_ORDER } from '../../src/prompt/section.js';
-import { installStrata } from '../../src/index.js';
+import { ContextStrata, installStrata } from '../../src/index.js';
 import { createContextStatusTool, strataToolRegistrationOptions } from '../../src/tools/status.js';
 import {
   append1,
@@ -664,5 +664,14 @@ describe('section registration (S12 定案值复核)', () => {
     } finally {
       await stack.dispose();
     }
+  });
+});
+
+describe('ContextStrata inject declaration (link install activation)', () => {
+  it('声明覆盖 ctx 属性访问的全部服务面，缺一则激活期抛 without inject', () => {
+    expect([...ContextStrata.inject]).toEqual(
+      expect.arrayContaining(['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents']),
+    );
+    probeLog('[LINK] ContextStrata.inject covers sessionProjections/systemPrompt/tools/tokenMeter/agents');
   });
 });

@@ -1,0 +1,7 @@
+# dsh-context-strata bundle patch: one host row over the profile.
+# The row name resolves from the profile's own node_modules where
+# `install_bundle` installed this package (link: spec for local installs).
+- insert:
+    - id: context-strata
+      name: dsh-context-strata
+      config: {}

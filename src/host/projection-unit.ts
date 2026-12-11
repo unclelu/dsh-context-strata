@@ -12,8 +12,8 @@ import type { ProjectionState } from '../core/projection.js';
 /** unit key 定案（Task 3 评审轮：`context-strata:blocks`）。 */
 export const PROJECTION_UNIT_KEY = 'context-strata:blocks';
 
-/** 状态版本定案；形状变更时递增并走重放迁移，不就地改旧版本语义。 */
-export const PROJECTION_STATE_VERSION = 1;
+/** 状态版本定案；形状变更时递增并走重放迁移，不就地改旧版本语义。v2 增补 headSystemSeq（系统头刷新账本）。 */
+export const PROJECTION_STATE_VERSION = 2;
 
 /** 注册口径（供 Task 6 adapter 装配时逐字消费）。 */
 export interface ProjectionUnitDefinition {
@@ -54,6 +54,7 @@ export function deserializeProjectionState(json: string): ProjectionState {
     checkpointSources: isPlainRecord,
     // Task 6 增补字段（增量账本：锁/计数/台账），校验口径同步
     seenNodeEvent: (v) => typeof v === 'boolean',
+    headSystemSeq: (v) => v === null || typeof v === 'number',
     pendingStarts: (v) => Array.isArray(v),
     pendingSummaries: isPlainRecord,
     modelStepsCompleted: (v) => typeof v === 'number',

@@ -194,7 +194,11 @@ export async function installStrata(
 
 /** 真实插件类：装配委托 installStrata，初始化等待投影 unit 注册完成。 */
 export class ContextStrata extends Service {
-  static inject = ['sessionProjections'];
+  // inject 必须覆盖装配与适配器经 ctx 属性访问的全部服务面（投影注册表、静态
+  // section、工具注册面、计量器、agent 注册表）：Cordis 对未声明 inject 的服务
+  // 属性访问直接抛错（link 安装实测：cannot get property "systemPrompt" without
+  // inject），直调 installStrata 的测试面不经此门、测不出该问题。
+  static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents'];
 
   #installation: Promise<StrataInstallation> | undefined;
 
