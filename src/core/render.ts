@@ -155,7 +155,7 @@ export function renderNudgeList(
   }
 
   if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
-    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak)));
+    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
   }
 
   lines.push(pressureText(snapshot, {
