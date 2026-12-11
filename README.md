@@ -43,9 +43,9 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 | `growthTokens` | number | `50000` | 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1） |
 | `emergencyPct` | number | `0.95` | 紧急档触发线（最近请求压力比 `pressureTokens` / 窗口，设计 §6.2） |
 | `preserveRecentBlocks` | number | `3` | 尾区保护的非检查点块数（设计 §8.5 G5） |
-| `nudgeCooldownSteps` | number | `5` | nudge 最小间隔步数 |
-| `deferThreshold` | number | `3` | defer 连续次数达此值后开始翻倍退避 |
-| `maxDeferBackoff` | number | `8` | 有效增长阈值退避上限倍数 |
+| `nudgeCooldownSteps` | number | `5` | nudge 最小间隔步数（投影累计模型步，跨轮不重置） |
+| `deferThreshold` | number | `3` | 文案升级门槛：defer 连续次数达此值后常规提醒插入升级行；不影响增长阈值 |
+| `maxDeferBackoff` | number | `8` | deprecated，保留兼容键：退避退役后不再读取，值不生效、既有配置不失效 |
 | `promptLocale` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 静态文案语言（设计 §7） |
 
 ## 与原生 compaction 的共存建议
