@@ -258,13 +258,10 @@ describe('growth threshold stays at base regardless of defer streak (§5.2)', ()
     expect(decide(snap(1100, 100000), rt, capped, 30).decision).toBe('regular');
   });
 
-  it('effectiveGrowthThreshold: constant base for missing, large and small windows', () => {
+  it('effectiveGrowthThreshold: constant base when the window is missing', () => {
     const cfg: PluginConfig = { ...BASE, growthTokens: 1000 };
-    // 窗口不可用时恒为 growthTokens
+    // 窗口不可用时恒为 growthTokens（大窗与小窗基数路径见 small window derivation 组）
     expect(effectiveGrowthThreshold(cfg, undefined)).toBe(1000);
-    expect(effectiveGrowthThreshold(BASE, 100000)).toBe(100);
-    // 小窗（300 < 4×100）恒为 contextWindow/4
-    expect(effectiveGrowthThreshold(BASE, 300)).toBe(75);
   });
 });
 
