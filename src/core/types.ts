@@ -95,6 +95,24 @@ export function mintCalibrateTokens(n: number): CalibrateTokens {
   return n as CalibrateTokens;
 }
 
+/** 锚定样本 kind（锚定计量设计 §5.1）：宿主 `measure()` 锚的来源类别。 */
+export type AnchorKind = 'usage' | 'estimated' | 'none';
+
+/**
+ * 锚定采样面的一次样本（锚定计量设计 §5.1）：由 adapter 构造后以独立入参
+ * 传入 `decide`，核心层不读宿主面。`total` 复用既有 `CalibrateTokens` 品牌，
+ * 不新增品牌；`rhoAnchor` 为无量纲派生量（B 兜底比率，§5.3），由 core 侧
+ * 净化。`usagePromptTokens` 为 §8 变体在样本侧的预留字段（仅 kind=`usage`
+ * 时出现），本期不参与判定。`logRevision` 为日志修订序，供连续性守卫（§5.5）。
+ */
+export interface AnchorSample {
+  total: CalibrateTokens;
+  kind: AnchorKind;
+  rhoAnchor?: number;
+  usagePromptTokens?: number;
+  logRevision: number;
+}
+
 /**
  * G6 摘要长度下限常数单源（§5.3.1）：render footer、工具描述与门判定共用下限
  * 公式，避免多份手抄源分叉。定义域 = 源 tokens；与 shadow 计量同源于

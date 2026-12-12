@@ -12,6 +12,13 @@ export interface PluginConfig {
   enabled: boolean;
   /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1）。 */
   growthTokens: number;
+  /**
+   * 增长计量模式（可选键，锚定计量设计 §5.7）：`'anchor'` 为官方 usage 锚定
+   * 差分+转移规则，`'heuristic'` 为步进口径启发价；缺省/非法值经
+   * `resolveGrowthMeasurement` 解析为 `'heuristic'`（fail-safe）。
+   * `DEFAULT_PLUGIN_CONFIG` 不设此键，缺省语义即 heuristic。
+   */
+  growthMeasurement?: 'anchor' | 'heuristic';
   /** 紧急档触发线（最近请求压力比 pressureTokens / 窗口）。 */
   emergencyPct: number;
   /** 尾区保护的非检查点块数（设计 §8.5 G5）。 */
@@ -37,3 +44,12 @@ export const DEFAULT_PLUGIN_CONFIG: Readonly<PluginConfig> = Object.freeze({
   maxDeferBackoff: 8,
   promptLocale: 'auto',
 });
+
+/**
+ * 增长计量模式解析器（锚定计量设计 §5.7）：仅字面 `'anchor'` → `anchor`，
+ * 缺省与一切非法值 → `heuristic`（fail-safe；宿主配置面为未类型化输入，
+ * 合法取值面被类型写窄，此处仍按运行时值判别，不抛错）。
+ */
+export function resolveGrowthMeasurement(config: PluginConfig): 'anchor' | 'heuristic' {
+  return config.growthMeasurement === 'anchor' ? 'anchor' : 'heuristic';
+}

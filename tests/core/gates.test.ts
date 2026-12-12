@@ -16,7 +16,7 @@
  * 全部用真实 reducer/snapshot 或手工 Snapshot 构造（零宿主 import）。
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
+import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } from '../../src/config.js';
 import {
   G6_FLOOR_RATE,
   G6_WARNING_RATE,
@@ -60,6 +60,18 @@ const cfg = (patch: Partial<PluginConfig> = {}): PluginConfig => ({
   preserveRecentBlocks: 1,
   ...patch,
 });
+
+/** 八键形态等价字面量（照 `src/config.ts` 现行 `DEFAULT_PLUGIN_CONFIG` 结构；本文件本地定义，不借他测件）。 */
+const BASE: PluginConfig = {
+  enabled: true,
+  growthTokens: 50000,
+  emergencyPct: 0.95,
+  preserveRecentBlocks: 3,
+  nudgeCooldownSteps: 5,
+  deferThreshold: 3,
+  maxDeferBackoff: 8,
+  promptLocale: 'auto',
+};
 
 interface BlockSpec {
   id?: string;
@@ -669,5 +681,16 @@ describe('多区间聚合与纯度', () => {
     const r = runGates(snap, [range('b0', 'b2')], cfg());
     expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');
     expect(gateCodes(r, 'G9')).toContain('UNKNOWN_BLOCK');
+  });
+});
+
+describe('resolveGrowthMeasurement（锚定计量地基，规格 §5.7）', () => {
+  it('resolveGrowthMeasurement: anchor only for explicit anchor, heuristic otherwise', () => {
+    expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'anchor' })).toBe('anchor');
+    expect(resolveGrowthMeasurement(BASE)).toBe('heuristic');
+    expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'bogus' as never })).toBe('heuristic');
+  });
+  it('DEFAULT_PLUGIN_CONFIG leaves growthMeasurement unset (heuristic default)', () => {
+    expect(DEFAULT_PLUGIN_CONFIG.growthMeasurement).toBeUndefined();
   });
 });
