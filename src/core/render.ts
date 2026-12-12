@@ -263,7 +263,7 @@ export function renderStatus(
   }
 
   const defer: DeferState = runtime.defer;
-  // pending.step 为投影累计模型步（写入点 src/core/scheduler.ts:304）。
+  // pending.step 为投影累计模型步（写入点 src/core/scheduler.ts:499）。
   const pending = defer.pending !== undefined
     ? `${s.pendingLabel}: step ${defer.pending.step}, turn ${defer.pending.turn === null ? 'null' : String(defer.pending.turn)}`
     : `${s.pendingLabel}: ${s.noPending}`;

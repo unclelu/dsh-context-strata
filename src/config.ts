@@ -10,7 +10,7 @@ export type PromptLocale = 'auto' | 'zh' | 'en';
 export interface PluginConfig {
   /** nudge 调度开关（关：停发自动提示，工具手动调用仍可用）。 */
   enabled: boolean;
-  /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1）。 */
+  /** 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1；计量口径随下行 `growthMeasurement`）。 */
   growthTokens: number;
   /**
    * 增长计量模式（可选键，锚定计量设计 §5.7）：`'anchor'` 为官方 usage 锚定
