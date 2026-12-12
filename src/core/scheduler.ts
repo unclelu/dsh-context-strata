@@ -42,8 +42,15 @@
  * 抛错属契约外，本模块不防御——数值边界的净化只覆盖计量/窗口/计数三处
  * 已登记面（非有限即降级或按 0）。
  */
-import type { PluginConfig } from '../config.js';
-import { mintStepTokens, type Snapshot, type StepTokens } from './types.js';
+import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
+import {
+  mintStepTokens,
+  type AnchorKind,
+  type AnchorSample,
+  type CalibrateTokens,
+  type Snapshot,
+  type StepTokens,
+} from './types.js';
 
 /** 一次已投递 nudge 的待判定记录（§6.3 pendingNudge{投递步号, 轮次}）。 */
 export interface PendingNudge {
@@ -94,6 +101,20 @@ export interface SessionRuntime {
    * 连带口径下后续步骤照常计数）。
    */
   deferSkipArmed?: boolean;
+  /** 锚定累计增长量（§5.5 步骤 2.5）：跨轮累加 A/B 差分，emit 时清零；NaN 为计量缺失轮 compress 的哨兵。 */
+  anchorGrowthTokens?: number;
+  /** 上一已消费轮的步进总量（链成立标志：非 undefined 即链已建立）。 */
+  anchorPrevStepTokens?: StepTokens;
+  /** 上一样本的校准总量（仅样本轮落账；样本缺失轮清除）。 */
+  anchorPrevTotalTokens?: CalibrateTokens;
+  /** 上一样本的 kind（仅样本轮落账；样本缺失轮清除）。 */
+  anchorPrevKind?: AnchorKind;
+  /** 上一样本的日志修订号（仅样本轮落账；样本缺失轮清除）。 */
+  anchorPrevLogRevision?: number;
+  /** 最近一次有效 rho（净化钳制后落账，B 分支回退链的一环）。 */
+  anchorLastRho?: number;
+  /** kind 翻转累计次数（仅样本轮计数）。 */
+  anchorFlipCount?: number;
 }
 
 /**
@@ -119,6 +140,12 @@ export type NudgeDecision = 'none' | 'regular' | 'emergency';
 export interface DecideResult {
   decision: NudgeDecision;
   newRuntime: SessionRuntime;
+  /**
+   * 本轮触发增长量（§5.5 判定出口唯一值）：到达判定段时写入 triggerGrowth
+   * （锚定模式且链已建立时为锚定累计量，否则为步进差）；enabled /
+   * 计量缺失 / 校准早返回轮为 undefined。标题展示与判定共用此值。
+   */
+  growthTokens?: number;
 }
 
 /**
@@ -179,6 +206,40 @@ function positiveCount(value: number | undefined): number {
 }
 
 /**
+ * rho 净化（§5.3/§5.5）：非有限或 ≤0 视为缺失（undefined，落回退链）；
+ * 有效值钳制到 [0.7, 3.0]（探针定格）。样本 rho 与历史 lastRho 共用此净化。
+ */
+function sanitizeRho(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.min(3.0, Math.max(0.7, value));
+}
+
+/**
+ * 锚定单步差分（§5.5 A/B 表，纯函数；status 侧只读现算复用单源）：
+ * A 分支——样本与上一已消费样本同为 usage、prevTotal 存在且日志修订严格推进时，
+ * 以校准总量作差（可负）；其余一切走 B 分支，以净化 rho 乘步长。prevStep 缺失
+ * 时步长为 0（链未建立/恢复桥接的零增量语义）。
+ */
+export function computeAnchorDelta(
+  s: AnchorSample | null,
+  prev: { prevStep?: StepTokens; prevTotal?: CalibrateTokens; prevKind?: AnchorKind; prevLogRevision?: number; lastRho?: number },
+  stepNow: number,
+): number {
+  if (
+    s !== null &&
+    s.kind === 'usage' &&
+    prev.prevKind === 'usage' &&
+    prev.prevTotal !== undefined &&
+    prev.prevLogRevision !== undefined &&
+    s.logRevision > prev.prevLogRevision
+  ) {
+    return s.total - prev.prevTotal;
+  }
+  const rhoEff = sanitizeRho(s?.rhoAnchor) ?? sanitizeRho(prev.lastRho) ?? 1;
+  return rhoEff * (stepNow - (prev.prevStep ?? stepNow));
+}
+
+/**
  * 一次 pre-step 的纯调度决策。
  *
  * 状态转移顺序（定案）：
@@ -188,6 +249,11 @@ function positiveCount(value: number | undefined): number {
  *    下一轮有效计量经步骤 3 校准路径重锚，信号不丢，I-1 修复轮）；
  *    否则 pending 存在且模型步完成（>0）——streak +1、pending 清除
  *    （一次 pending 至多记一次 defer，与步数无关）。两者皆无时 pending 原样保留。
+ * 2.5. 锚定累计（§5.5，仅当调用方传入 `anchorSample`；`undefined`（未接线）整步
+ *    跳过、锚定字段原样透传，`null` 为本轮采样缺失）：按六步执行序推进锚定
+ *    累计器（计量缺失哨兵 → 校准轮 → 建链轮 → 重锚轮 → 常规 A/B 推进），样本轮
+ *    统一做转移收尾（翻转计数、有效 rho 落账、prev 重同步）；计量缺失轮不推进
+ *    也不更新 prev（样本忽略），仅 compress 同轮置 NaN 哨兵并清 prev 四字段。
  * 3. 计量缺失（stepTokens 非有限）→ 整轮不发（§6.1），基线与 lastNudgeStep
  *    不推进；但步骤 2 的 defer 推进保留（增量信号与计量独立，丢掉会少记
  *    一次 defer；定案）。基线非有限（未校准）→ 以当前计量校准基线、本轮不发。
@@ -199,12 +265,15 @@ function positiveCount(value: number | undefined): number {
  *    `emergencySuppressArmed`，覆盖该轮及直至首个完成步轮（含该轮），
  *    窗口结束次轮起恢复（陈旧 `pressureTokens` 样本压后不回落，防连发误报）。
  *    发出时与常规档同样记 pending、推进基线（max 口径）与 lastNudgeStep。
- * 5. 常规档：增长量（当前计量 − 基线）≥ 有效阈值（恒基数，与 streak 无关，
- *    §5.2）且冷却已过（`step - lastNudgeStep >= nudgeCooldownSteps`）。
+ * 5. 判定出口（§5.5 唯一值）：triggerGrowth 在解析模式为 anchor 且链已建立
+ *    （入口快照）且接线轮、累计有限时取锚定累计量，否则取步进差（当前计量
+ *    − 基线）；到达本段时写入 `DecideResult.growthTokens`，常规档以此值与
+ *    有效阈值比较（恒基数，与 streak 无关，§5.2）。
  * 6. 任一档发出：基线 = max(旧基线, 当前计量)（§6.1「较大者」；nudge 投递
  *    本身占位 surface，基线在投递判定时刻以快照计量近似更新，防自触发，
  *    定案），lastNudgeStep = step，pending = {step, turn: snapshot.openTurn}；
- *    streak 不因发出而变（只在 compress 时清零）。
+ *    streak 不因发出而变（只在 compress 时清零）。锚定轨同位清零：接线轮
+ *    `anchorGrowthTokens := 0` 且 prev 保留当前（两轨自此分叉续行）。
  *
  * 基线在 compress 时经步骤 2 重置为下一次 decide 的快照计量而非落盘即刻值
  * （其间多出的一步增长计入基线，量级远小于阈值；定案，见报告顾虑）。
@@ -216,6 +285,7 @@ export function decide(
   step: number,
   increments?: StepIncrements,
   pressureRatio?: number,
+  anchorSample?: AnchorSample | null,
 ): DecideResult {
   if (!config.enabled) {
     return { decision: 'none', newRuntime: runtime };
@@ -232,6 +302,19 @@ export function decide(
   const armedAtEntry = runtime.emergencySuppressArmed === true;
   let suppressArmed = armedAtEntry;
   let nativesConsumed = 0;
+
+  // 步骤 2.5 入口快照（§5.5）：链是否已建立、上一已消费样本的 kind 与翻转基数
+  // 一律以入口 runtime 为准，轮内更新不回溯影响本轮判定（如翻转计数基数）。
+  let anchorGrowthTokens = runtime.anchorGrowthTokens;
+  let anchorPrevStepTokens = runtime.anchorPrevStepTokens;
+  let anchorPrevTotalTokens = runtime.anchorPrevTotalTokens;
+  let anchorPrevKind = runtime.anchorPrevKind;
+  let anchorPrevLogRevision = runtime.anchorPrevLogRevision;
+  let anchorLastRho = runtime.anchorLastRho;
+  let anchorFlipCount = runtime.anchorFlipCount;
+  const chainEstablished = runtime.anchorPrevStepTokens !== undefined;
+  const entryPrevKind = runtime.anchorPrevKind;
+  const entryFlipCount = runtime.anchorFlipCount;
 
   const compresses = positiveCount(increments?.compressCompleted);
   const modelSteps = positiveCount(increments?.modelStepsCompleted);
@@ -274,8 +357,85 @@ export function decide(
     suppressArmed = false;
   }
 
-  const build = (decision: NudgeDecision): DecideResult => ({
+  // —— 步骤 2.5：锚定累计（§5.5 六步执行序，位于步骤 2 消费之后、步骤 3 早返回门之前）——
+  const compressConsumed = compresses > 0 || nativesConsumed > 0;
+  let anchorCalibrationRound = false;
+  // 样本轮转移收尾（统一用于校准/建链/重锚/常规四类样本轮）：相对入口 prevKind
+  // 计数 kind 翻转，净化 rho 有效时落账，prev 四字段重同步到当前轮。
+  const applySamplePrev = (s: AnchorSample): void => {
+    if (entryPrevKind !== undefined && entryPrevKind !== s.kind) {
+      anchorFlipCount = (entryFlipCount ?? 0) + 1;
+    }
+    const rho = sanitizeRho(s.rhoAnchor);
+    if (rho !== undefined) anchorLastRho = rho;
+    anchorPrevStepTokens = total;
+    anchorPrevTotalTokens = s.total;
+    anchorPrevKind = s.kind;
+    anchorPrevLogRevision = s.logRevision;
+  };
+  // 样本缺失轮（s=null）：仅推进 prevStep 到当前，清 prevTotal/Kind/Rev（链不灭，
+  // 恢复轮必然走 B 桥接）；不计翻转、lastRho 保留。
+  const applyNullPrev = (): void => {
+    anchorPrevStepTokens = total;
+    anchorPrevTotalTokens = undefined;
+    anchorPrevKind = undefined;
+    anchorPrevLogRevision = undefined;
+  };
+  if (anchorSample !== undefined) {
+    // 步 1：s===undefined 整步跳过（本块不进入，锚定字段原样透传）。
+    if (!meterValid) {
+      // 步 2：计量缺失轮不推进、不更新 prev（本轮样本忽略）；仅 compress 同轮
+      // 置 NaN 哨兵并清 prev 四字段（下轮有效计量走校准，信号不跨轮被差分吃掉），
+      // lastRho/flip 保留。
+      if (compressConsumed) {
+        anchorGrowthTokens = Number.NaN;
+        anchorPrevStepTokens = undefined;
+        anchorPrevTotalTokens = undefined;
+        anchorPrevKind = undefined;
+        anchorPrevLogRevision = undefined;
+      }
+    } else if (Number.isNaN(anchorGrowthTokens) || !Number.isFinite(baseline)) {
+      // 步 3：校准轮（哨兵未清或步进基线未校准；基线判定在步骤 2 之后，故
+      // valid-meter compress 已重锚有限基线的轮次落入步 5 而非本轮）。清零并
+      // 重同步 prev，本轮与步骤 3 同点早返回（紧急亦不触发）。
+      anchorCalibrationRound = true;
+      anchorGrowthTokens = 0;
+      if (anchorSample !== null) applySamplePrev(anchorSample);
+      else applyNullPrev();
+    } else if (!chainEstablished) {
+      // 步 4：建链轮。清零并以当前轮落链，不推进差分。
+      anchorGrowthTokens = 0;
+      if (anchorSample !== null) applySamplePrev(anchorSample);
+      else applyNullPrev();
+    } else if (compressConsumed) {
+      // 步 5：重锚轮。本轮差分丢弃、累计清零，prev 重同步到压后样本
+      // （样本尾照常：翻转计数、rho 落账）。
+      anchorGrowthTokens = 0;
+      if (anchorSample !== null) applySamplePrev(anchorSample);
+      else applyNullPrev();
+    } else {
+      // 步 6：常规推进。按入口 prev 组 P 计 A/B 差分并累加；样本尾同上，
+      // null 轮走 C2 清尾（applyNullPrev）。
+      const delta = computeAnchorDelta(
+        anchorSample,
+        {
+          prevStep: runtime.anchorPrevStepTokens,
+          prevTotal: runtime.anchorPrevTotalTokens,
+          prevKind: runtime.anchorPrevKind,
+          prevLogRevision: runtime.anchorPrevLogRevision,
+          lastRho: runtime.anchorLastRho,
+        },
+        total,
+      );
+      anchorGrowthTokens = (anchorGrowthTokens ?? 0) + delta;
+      if (anchorSample !== null) applySamplePrev(anchorSample);
+      else applyNullPrev();
+    }
+  }
+
+  const build = (decision: NudgeDecision, growthTokens?: number): DecideResult => ({
     decision,
+    ...(growthTokens !== undefined ? { growthTokens } : {}),
     newRuntime: {
       stepBaselineTokens: baseline,
       emergencySuppressArmed: suppressArmed,
@@ -293,6 +453,15 @@ export function decide(
       ...(runtime.deferSkipArmed !== undefined
         ? { deferSkipArmed: runtime.deferSkipArmed }
         : {}),
+      // 锚定字段透传（§5.4）：轮内变量已含本轮 2.5 推进结果；缺失（undefined）
+      // 不建键，保持既有全对象断言形状不变。NaN 哨兵照常建键携带。
+      ...(anchorGrowthTokens !== undefined ? { anchorGrowthTokens } : {}),
+      ...(anchorPrevStepTokens !== undefined ? { anchorPrevStepTokens } : {}),
+      ...(anchorPrevTotalTokens !== undefined ? { anchorPrevTotalTokens } : {}),
+      ...(anchorPrevKind !== undefined ? { anchorPrevKind } : {}),
+      ...(anchorPrevLogRevision !== undefined ? { anchorPrevLogRevision } : {}),
+      ...(anchorLastRho !== undefined ? { anchorLastRho } : {}),
+      ...(anchorFlipCount !== undefined ? { anchorFlipCount } : {}),
     },
   });
 
@@ -303,12 +472,32 @@ export function decide(
     baseline = total;
     return build('none');
   }
+  if (anchorCalibrationRound) {
+    // 锚定校准轮与步进校准轮同一早返回点（本轮不触发，紧急亦然；
+    // growthTokens 不写）。基线已有限（哨兵触发校准）时不触碰步进基线。
+    if (!Number.isFinite(baseline)) baseline = total;
+    return build('none');
+  }
+
+  // §5.5 判定出口唯一值：锚定模式 + 链已建立（入口快照）+ 接线轮 + 累计有限
+  // 时取锚定累计量，否则回退现行步进差。到达判定段（下）即写入 growthTokens。
+  const triggerGrowth =
+    resolveGrowthMeasurement(config) === 'anchor' &&
+    chainEstablished &&
+    anchorSample !== undefined &&
+    anchorGrowthTokens !== undefined &&
+    Number.isFinite(anchorGrowthTokens)
+      ? anchorGrowthTokens
+      : total - baseline;
 
   const emit = (decision: NudgeDecision): DecideResult => {
     baseline = mintStepTokens(Math.max(baseline, total));
+    // 锚定轨同位清零（§5.5）：仅接线轮执行，prev 保留当前轮已同步的值
+    // （步进基线取 max 而锚定 prev 取当前，两轨自此分叉续行）。
+    if (anchorSample !== undefined) anchorGrowthTokens = 0;
     lastNudgeStep = step;
     pending = { step, turn: snapshot.openTurn };
-    return build(decision);
+    return build(decision, triggerGrowth);
   };
 
   const pr = sanitizePressureRatio(pressureRatio);
@@ -327,10 +516,9 @@ export function decide(
   }
 
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
-  const growth = total - baseline;
   const cooldownPassed = step - lastNudgeStep >= config.nudgeCooldownSteps;
-  if (growth >= threshold && cooldownPassed) {
+  if (triggerGrowth >= threshold && cooldownPassed) {
     return emit('regular');
   }
-  return build('none');
+  return build('none', triggerGrowth);
 }

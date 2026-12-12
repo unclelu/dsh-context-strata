@@ -2,12 +2,19 @@ import { describe, expect, it } from 'vitest';
 
 import type { PluginConfig } from '../../src/config.js';
 import {
+  computeAnchorDelta,
   createSessionRuntime,
   decide as decideCore,
   effectiveGrowthThreshold,
   type SessionRuntime,
 } from '../../src/core/scheduler.js';
-import { mintCalibrateTokens, mintStepTokens, type Snapshot } from '../../src/core/types.js';
+import {
+  mintCalibrateTokens,
+  mintStepTokens,
+  type AnchorKind,
+  type AnchorSample,
+  type Snapshot,
+} from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 
 /** Small numbers so the decision table stays readable: growth 100, cooldown 5. */
@@ -65,11 +72,13 @@ function decide(
   config: PluginConfig,
   step: number,
   increments?: Parameters<typeof decideCore>[4],
-  ...rest: [pressureRatio?: number] | []
+  ...rest: [pressureRatio?: number, anchorSample?: AnchorSample | null] | []
 ): ReturnType<typeof decideCore> {
   // rest 长度区分「显式传 undefined」与「漏传」：显式 undefined 直通核心（紧急档不触发），
   // 漏传才派生旧语义值——否则显式 undefined 的用例会被派生值双因成立、不判别。
+  // anchorSample 同理：rest 长度 >1 时直通（含显式 undefined=未接线跳过），漏传以 undefined 传入核心。
   const pressureRatio = rest.length > 0 ? rest[0] : derivePressureRatio(snapshot);
+  const anchorSample = rest.length > 1 ? rest[1] : undefined;
   return decideCore(
     snapshot,
     runtime,
@@ -77,7 +86,25 @@ function decide(
     step,
     increments,
     pressureRatio,
+    anchorSample,
   );
+}
+
+const ANCHOR: PluginConfig = { ...BASE, growthMeasurement: 'anchor' };
+const ANCHOR_WIDE: PluginConfig = { ...ANCHOR, growthTokens: 100000 };
+
+function anchorSample(
+  total: number,
+  kind: AnchorKind = 'usage',
+  logRevision: number,
+  rhoAnchor?: number,
+): AnchorSample {
+  return {
+    total: mintCalibrateTokens(total),
+    kind,
+    logRevision,
+    ...(rhoAnchor !== undefined ? { rhoAnchor } : {}),
+  };
 }
 
 /** Hand-crafted runtime for one-row decision-table cases. `stepBaselineTokens` 入参为裸数，经铸造器入品牌。 */
@@ -575,5 +602,453 @@ describe('structural fix: emergency decoupling + suppression window (§3.3)', ()
     expect(decide(snap(1010, 100000), rt, BASE, 20, undefined, -1).decision).toBe('none');
     expect(decide(snap(1010, 100000), rt, BASE, 20, undefined, Number.POSITIVE_INFINITY).decision).toBe('none');
     expect(decide(snap(1010, 100000), rt, BASE, 20, undefined, undefined).decision).toBe('none');
+  });
+});
+
+describe('anchor accumulation step 2.5 (§5.5)', () => {
+  it('pure usage sequence: accumulated growth equals total difference', () => {
+    let rt = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR, 10, undefined, 0, anchorSample(10000, 'usage', 1));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(0);
+    rt = r.newRuntime;
+    expect(rt.anchorGrowthTokens).toBe(0);
+    expect(rt.anchorPrevTotalTokens).toBe(10000);
+
+    r = decide(snap(1010, 100000), rt, ANCHOR, 11, undefined, 0, anchorSample(10030, 'usage', 2));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(30);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(30);
+    rt = r.newRuntime;
+
+    r = decide(snap(1020, 100000), rt, ANCHOR, 12, undefined, 0, anchorSample(10075, 'usage', 3));
+    expect(r.decision).toBe('none');
+    expect(r.newRuntime.anchorGrowthTokens).toBe(75);
+    rt = r.newRuntime;
+
+    r = decide(snap(1030, 100000), rt, ANCHOR, 13, undefined, 0, anchorSample(10100, 'usage', 4));
+    expect(r.decision).toBe('regular');
+    expect(r.growthTokens).toBe(100);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10100);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1030);
+  });
+
+  it('estimated interlude: B branch continues without losing growth', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2, 1.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    r = decide(snap(1090, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, anchorSample(20000, 'estimated', 3));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(115);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(115);
+    expect(r.newRuntime.anchorFlipCount).toBe(1);
+    expect(r.newRuntime.anchorPrevKind).toBe('estimated');
+  });
+
+  it('kind flip regression step: B bridge, no jump, no double count', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1));
+    rt = r.newRuntime;
+    r = decide(snap(1050, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10050, 'usage', 2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(50);
+    rt = r.newRuntime;
+    // total 跳变 50000 的样本轮走 B：只计步长 10*rho1，不吃总量跳变。
+    r = decide(snap(1060, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, anchorSample(50000, 'estimated', 3));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(60);
+    expect(r.newRuntime.anchorFlipCount).toBe(1);
+    rt = r.newRuntime;
+    // 回到 usage 的首轮仍是桥接轮（prevKind=estimated），走 B。
+    r = decide(snap(1070, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(50100, 'usage', 4, 1.2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(72);
+    expect(r.newRuntime.anchorFlipCount).toBe(2);
+    rt = r.newRuntime;
+    // 再下轮双 usage 且 rev 推进，恢复 A。
+    r = decide(snap(1080, 100000), rt, ANCHOR_WIDE, 14, undefined, 0, anchorSample(50130, 'usage', 5));
+    expect(r.growthTokens).toBe(102);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(102);
+  });
+
+  it('missing sample step then recovery: no double-counted gap, no NaN (C2)', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2, 1.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    // null 轮走 B 计 1.5*50=75，清 prevTotal/Kind/Rev，保并推进 prevStep（链不灭）。
+    r = decide(snap(1090, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, null);
+    expect(r.growthTokens).toBe(115);
+    expect(Number.isFinite(r.newRuntime.anchorGrowthTokens)).toBe(true);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1090);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBeUndefined();
+    expect(r.newRuntime.anchorPrevKind).toBeUndefined();
+    expect(r.newRuntime.anchorPrevLogRevision).toBeUndefined();
+    expect(r.newRuntime.anchorLastRho).toBe(1.5);
+    expect(r.newRuntime.anchorFlipCount ?? 0).toBe(0);
+    rt = r.newRuntime;
+    // 恢复轮因 prevKind 缺失走 B 桥接：只计 1090→1110 的 20 步，不双计缺口。
+    r = decide(snap(1110, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(10120, 'usage', 3));
+    expect(r.growthTokens).toBe(145);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(145);
+    rt = r.newRuntime;
+    r = decide(snap(1120, 100000), rt, ANCHOR_WIDE, 14, undefined, 0, anchorSample(10150, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(175);
+  });
+
+  it('non-advancing logRevision takes B branch, not A', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 5, 2));
+    rt = r.newRuntime;
+    // rev 同值：不走 A 的 80，走 B 的 2*30=60。
+    r = decide(snap(1030, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10080, 'usage', 5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(60);
+    rt = r.newRuntime;
+    // rev 回退：仍走 B。
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, anchorSample(10100, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(80);
+    rt = r.newRuntime;
+    // rev 真正推进后恢复 A。
+    r = decide(snap(1050, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(10130, 'usage', 6));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(110);
+  });
+
+  it('compress/native consumption re-anchors to zero and resyncs prev', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    // compress 轮：delta 丢弃、累计清零、prev 重同步到压后样本，rho 更新 lastRho。
+    r = decide(snap(900, 100000), rt, ANCHOR_WIDE, 12, { compressCompleted: 1 }, 0, anchorSample(9000, 'usage', 3, 1.8));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(0);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(900);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(9000);
+    expect(r.newRuntime.anchorLastRho).toBe(1.8);
+    expect(r.newRuntime.anchorFlipCount ?? 0).toBe(0);
+    expect(r.newRuntime.stepBaselineTokens).toBe(900);
+    rt = r.newRuntime;
+    r = decide(snap(930, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(9030, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(30);
+    rt = r.newRuntime;
+    // native 轮同样重锚清零，且 kind 转移照常计数、rho 更新。
+    r = decide(snap(800, 100000), rt, ANCHOR_WIDE, 14, { nativeCompressCompleted: 1 }, 0, anchorSample(8000, 'estimated', 5, 2.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorFlipCount).toBe(1);
+    expect(r.newRuntime.anchorLastRho).toBe(2.5);
+    expect(r.newRuntime.anchorPrevKind).toBe('estimated');
+    rt = r.newRuntime;
+    r = decide(snap(830, 100000), rt, ANCHOR_WIDE, 15, undefined, 0, anchorSample(8100, 'estimated', 6));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(75);
+  });
+
+  it('compress during metering-gap step: NaN sentinel then recalibration step', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2, 1.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    // 计量缺失 + compress：哨兵 NaN、清 prev 四字段，保留 lastRho/flip。
+    r = decide(snap(Number.NaN, 100000), rt, ANCHOR_WIDE, 12, { compressCompleted: 1 }, 0, null);
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBeUndefined();
+    expect(Number.isNaN(r.newRuntime.anchorGrowthTokens)).toBe(true);
+    expect(r.newRuntime.anchorPrevStepTokens).toBeUndefined();
+    expect(r.newRuntime.anchorPrevTotalTokens).toBeUndefined();
+    expect(r.newRuntime.anchorPrevKind).toBeUndefined();
+    expect(r.newRuntime.anchorPrevLogRevision).toBeUndefined();
+    expect(r.newRuntime.anchorLastRho).toBe(1.5);
+    rt = r.newRuntime;
+    // 次有效轮校准：清零重同步、本轮不触发（高压 0.99 也不紧急）。
+    r = decide(snap(900, 100000), rt, ANCHOR_WIDE, 13, undefined, 0.99, anchorSample(9000, 'usage', 3));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBeUndefined();
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(900);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(9000);
+    rt = r.newRuntime;
+    r = decide(snap(930, 100000), rt, ANCHOR_WIDE, 14, undefined, 0, anchorSample(9030, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(30);
+  });
+
+  it('compress during NaN-baseline calibration step: sentinel survives to next valid step', () => {
+    // 基线未校准（NaN）且链已建立、累计 40 的手工态。
+    const rt0 = runtimeWith({
+      stepBaselineTokens: Number.NaN,
+      anchorGrowthTokens: 40,
+      anchorPrevStepTokens: mintStepTokens(1000),
+      anchorPrevTotalTokens: mintCalibrateTokens(10000),
+      anchorPrevKind: 'usage',
+      anchorPrevLogRevision: 2,
+      anchorLastRho: 1.5,
+      anchorFlipCount: 0,
+    });
+    // 校准步上遇计量缺失 + compress：哨兵存活到下一有效轮（不被当轮清掉）。
+    let r = decide(snap(Number.NaN, 100000), rt0, ANCHOR_WIDE, 20, { compressCompleted: 1 }, 0, null);
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBeUndefined();
+    expect(Number.isNaN(r.newRuntime.anchorGrowthTokens)).toBe(true);
+    expect(Number.isNaN(r.newRuntime.stepBaselineTokens)).toBe(true);
+    expect(r.newRuntime.anchorPrevStepTokens).toBeUndefined();
+    // 下一有效轮校准：不触发（含高压紧逼）。
+    r = decide(snap(900, 100000), r.newRuntime, ANCHOR_WIDE, 21, undefined, 0.99, anchorSample(9000, 'usage', 3));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBeUndefined();
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.stepBaselineTokens).toBe(900);
+    r = decide(snap(930, 100000), r.newRuntime, ANCHOR_WIDE, 22, undefined, 0, anchorSample(9030, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(30);
+  });
+
+  it('valid-meter compress on a would-be calibration step re-anchors instead of calibrating', () => {
+    const rt0 = runtimeWith({
+      stepBaselineTokens: Number.NaN,
+      anchorGrowthTokens: 40,
+      anchorPrevStepTokens: mintStepTokens(1000),
+      anchorPrevTotalTokens: mintCalibrateTokens(10000),
+      anchorPrevKind: 'usage',
+      anchorPrevLogRevision: 2,
+      anchorLastRho: 1.5,
+    });
+    // 步骤 2 的 valid-meter compress 先把基线重锚为有限值 → 走重锚轮而非校准轮：
+    // growthTokens 到达判定段写入 0（非校准轮的 undefined）。
+    const r = decide(snap(900, 100000), rt0, ANCHOR_WIDE, 20, { compressCompleted: 1 }, 0.99, anchorSample(9000, 'usage', 3));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(0);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(900);
+    const r2 = decide(snap(930, 100000), r.newRuntime, ANCHOR_WIDE, 21, undefined, 0, anchorSample(9030, 'usage', 4));
+    expect(r2.newRuntime.anchorGrowthTokens).toBe(30);
+  });
+
+  it('metering gap without compress: prev kept, recovery step spans the gap once', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2, 1.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    // 计量缺失轮样本忽略：prev 与累计原样保留（样本里的巨大 rev/total 不落账）。
+    r = decide(snap(Number.NaN, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, anchorSample(99999, 'usage', 99, 3));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBeUndefined();
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1040);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10040);
+    expect(r.newRuntime.anchorPrevLogRevision).toBe(2);
+    expect(r.newRuntime.anchorLastRho).toBe(1.5);
+    rt = r.newRuntime;
+    // 恢复轮 A 以总量差跨缺口一次：10100-10040=60。
+    r = decide(snap(1120, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(10100, 'usage', 3));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(100);
+  });
+
+  it('emit zeroes accumulation, keeps prev, title value equals pre-emit accumulation', () => {
+    let rt = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR, 10, undefined, 0, anchorSample(10000, 'usage', 1));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR, 11, undefined, 0, anchorSample(10040, 'usage', 2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    rt = r.newRuntime;
+    r = decide(snap(1070, 100000), rt, ANCHOR, 12, undefined, 0, anchorSample(10110, 'usage', 3));
+    expect(r.decision).toBe('regular');
+    expect(r.growthTokens).toBe(110);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1070);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10110);
+    expect(r.newRuntime.anchorPrevLogRevision).toBe(3);
+    rt = r.newRuntime;
+    r = decide(snap(1090, 100000), rt, ANCHOR, 13, undefined, 0, anchorSample(10130, 'usage', 4));
+    expect(r.decision).toBe('none');
+    expect(r.growthTokens).toBe(20);
+  });
+
+  it('emergency emit: anchor track continues from current prev (two-track fork)', () => {
+    // 步进基线（1500）高于当前步长（1450）：步进轨经 max 保持 1500，锚定轨 prev 取当前 1450。
+    const rt0 = runtimeWith({
+      stepBaselineTokens: 1500,
+      lastNudgeStep: -1000,
+      anchorGrowthTokens: 40,
+      anchorPrevStepTokens: mintStepTokens(1400),
+      anchorPrevTotalTokens: mintCalibrateTokens(10040),
+      anchorPrevKind: 'usage',
+      anchorPrevLogRevision: 2,
+      anchorLastRho: 1,
+    });
+    const r = decide(snap(1450, 100000), rt0, ANCHOR, 20, undefined, 0.99, anchorSample(10070, 'usage', 3));
+    expect(r.decision).toBe('emergency');
+    expect(r.growthTokens).toBe(70);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1450);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10070);
+    expect(r.newRuntime.stepBaselineTokens).toBe(1500);
+    // 次轮锚定轨从当前 prev 继续 A 计 30；步进轨为负（1470-1500）。
+    const r2 = decide(snap(1470, 100000), r.newRuntime, ANCHOR, 21, undefined, 0, anchorSample(10100, 'usage', 4));
+    expect(r2.decision).toBe('none');
+    expect(r2.growthTokens).toBe(30);
+    expect(r2.newRuntime.anchorGrowthTokens).toBe(30);
+  });
+
+  it('chain unestablished falls back to current step-difference formula', () => {
+    const rt = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    for (const key of [
+      'anchorGrowthTokens',
+      'anchorPrevStepTokens',
+      'anchorPrevTotalTokens',
+      'anchorPrevKind',
+      'anchorPrevLogRevision',
+      'anchorLastRho',
+      'anchorFlipCount',
+    ] as const) {
+      expect(key in rt).toBe(false);
+    }
+    // 链未建立：锚定样本 total 再巨大也不作差分，触发值回退步进差 100 → regular。
+    const r = decide(snap(1100, 100000), rt, ANCHOR, 10, undefined, 0, anchorSample(99999, 'usage', 1, 3));
+    expect(r.decision).toBe('regular');
+    expect(r.growthTokens).toBe(100);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1100);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(99999);
+    // 未达线时回退值即步进差本身。
+    const rt2 = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    const r2 = decide(snap(1050, 100000), rt2, ANCHOR, 10, undefined, 0, anchorSample(99999, 'usage', 1));
+    expect(r2.decision).toBe('none');
+    expect(r2.growthTokens).toBe(50);
+    expect(r2.newRuntime.anchorGrowthTokens).toBe(0);
+  });
+
+  it('enabled=false steps leave prev intact; re-enable spans the window once', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
+    rt = r.newRuntime;
+    r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2, 1.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    const established = r.newRuntime;
+    const disabled: PluginConfig = { ...ANCHOR_WIDE, enabled: false };
+    const rd = decide(snap(1200, 100000), established, disabled, 12, undefined, 0.99, anchorSample(10500, 'usage', 3));
+    expect(rd.decision).toBe('none');
+    expect(rd.growthTokens).toBeUndefined();
+    expect(rd.newRuntime).toBe(established);
+    expect(rd.newRuntime.anchorPrevTotalTokens).toBe(10040);
+    expect(rd.newRuntime.anchorGrowthTokens).toBe(40);
+    // 再启用：A 以总量差跨窗一次，40+560=600。
+    const r2 = decide(snap(1250, 100000), established, ANCHOR_WIDE, 13, undefined, 0, anchorSample(10600, 'usage', 4));
+    expect(r2.decision).toBe('none');
+    expect(r2.growthTokens).toBe(600);
+    expect(r2.newRuntime.anchorGrowthTokens).toBe(600);
+  });
+
+  it('omitted anchorSample (undefined) leaves anchor fields untouched', () => {
+    const rt0 = runtimeWith({
+      stepBaselineTokens: 1000,
+      lastNudgeStep: -1000,
+      anchorGrowthTokens: 40,
+      anchorPrevStepTokens: mintStepTokens(1040),
+      anchorPrevTotalTokens: mintCalibrateTokens(10040),
+      anchorPrevKind: 'usage',
+      anchorPrevLogRevision: 2,
+      anchorLastRho: 1.5,
+      anchorFlipCount: 2,
+    });
+    // 漏传样本（未接线）：走现行步进差路径发射，已存锚定字段不被 emit 清零。
+    const r = decide(snap(1200, 100000), rt0, ANCHOR, 20, undefined, 0);
+    expect(r.decision).toBe('regular');
+    expect(r.growthTokens).toBe(200);
+    expect(r.newRuntime.anchorGrowthTokens).toBe(40);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1040);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10040);
+    expect(r.newRuntime.anchorPrevKind).toBe('usage');
+    expect(r.newRuntime.anchorPrevLogRevision).toBe(2);
+    expect(r.newRuntime.anchorLastRho).toBe(1.5);
+    expect(r.newRuntime.anchorFlipCount).toBe(2);
+    // 全新 runtime 在未接线轮次仍不建任何锚定键。
+    const fresh = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    const r2 = decide(snap(1100, 100000), fresh, ANCHOR, 10, undefined, 0);
+    expect(r2.decision).toBe('regular');
+    for (const key of [
+      'anchorGrowthTokens',
+      'anchorPrevStepTokens',
+      'anchorPrevTotalTokens',
+      'anchorPrevKind',
+      'anchorPrevLogRevision',
+      'anchorLastRho',
+      'anchorFlipCount',
+    ] as const) {
+      expect(key in r2.newRuntime).toBe(false);
+    }
+  });
+
+  it('rho sanitization: non-finite/<=0 discarded, clamp to [0.7, 3.0]', () => {
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 0.05));
+    expect(r.newRuntime.anchorLastRho).toBe(0.7);
+    rt = r.newRuntime;
+    r = decide(snap(1100, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(15000, 'estimated', 2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(70);
+    expect(r.newRuntime.anchorLastRho).toBe(0.7);
+    rt = r.newRuntime;
+    // NaN rho 丢弃，落 lastRho 链（0.7），不毒化累计。
+    r = decide(snap(1200, 100000), rt, ANCHOR_WIDE, 12, undefined, 0, anchorSample(16000, 'estimated', 3, Number.NaN));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(140);
+    expect(r.newRuntime.anchorLastRho).toBe(0.7);
+    rt = r.newRuntime;
+    // rho=5 钳到 3.0 并写入 lastRho；本轮桥接 B 用钳后值。
+    r = decide(snap(1300, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(17000, 'usage', 4, 5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(440);
+    expect(r.newRuntime.anchorLastRho).toBe(3);
+  });
+});
+
+describe('computeAnchorDelta pure function (§5.5 A/B table, status single source)', () => {
+  it('A branch when usage-to-usage with advancing revision, ignoring rho', () => {
+    const d = computeAnchorDelta(
+      anchorSample(10100, 'usage', 3, 0.1),
+      {
+        prevStep: mintStepTokens(1000),
+        prevTotal: mintCalibrateTokens(10000),
+        prevKind: 'usage',
+        prevLogRevision: 2,
+        lastRho: 2,
+      },
+      1050,
+    );
+    expect(d).toBe(100);
+  });
+
+  it('B branch otherwise, with rho sanitization on both sample and prev.lastRho', () => {
+    const prevStep = mintStepTokens(1000);
+    // 同 rev 不走 A：样本 rho 0.1 钳到 0.7。
+    expect(
+      computeAnchorDelta(anchorSample(10100, 'usage', 2, 0.1), {
+        prevStep,
+        prevTotal: mintCalibrateTokens(10000),
+        prevKind: 'usage',
+        prevLogRevision: 2,
+      }, 1100),
+    ).toBe(70);
+    // 样本 rho 非有限/非正丢弃，落 prev.lastRho（再钳到 3.0）。
+    expect(
+      computeAnchorDelta(anchorSample(10100, 'usage', 2, Number.NaN), { prevStep, lastRho: 99 }, 1100),
+    ).toBe(300);
+    expect(
+      computeAnchorDelta(anchorSample(10100, 'estimated', 2, 0), { prevStep, lastRho: 2 }, 1100),
+    ).toBe(200);
+    expect(
+      computeAnchorDelta(anchorSample(10100, 'estimated', 2, Number.POSITIVE_INFINITY), { prevStep }, 1100),
+    ).toBe(100);
+    // prevStep 缺失时步长为 0（恢复轮桥接的零增量语义）。
+    expect(computeAnchorDelta(null, {}, 1100)).toBe(0);
+    expect(computeAnchorDelta(anchorSample(10100, 'estimated', 2, 2), {}, 1100)).toBe(0);
+    // prevTotal 缺失时 usage 也不走 A（样本缺失轮清 prev 后的桥接）。
+    expect(
+      computeAnchorDelta(anchorSample(10100, 'usage', 9, 1), { prevStep, prevKind: 'usage', prevLogRevision: 1 }, 1100),
+    ).toBe(100);
   });
 });
