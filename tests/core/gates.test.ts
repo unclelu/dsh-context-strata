@@ -106,7 +106,7 @@ function makeSnap(specs: BlockSpec[], lock: LockState = {}): Snapshot {
     meter: { stepTokens: mintStepTokens(surfaceBlocks.reduce((sum, b) => sum + b.tokens, 0)) },
     lock,
     openTurn: null,
-    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
     compressTransactions: [],
   };
 }

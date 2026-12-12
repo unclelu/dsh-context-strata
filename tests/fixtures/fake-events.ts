@@ -53,8 +53,19 @@ export function makeEndSeed(seq: number): CoreEvent {
   return { seq, type: 'session/end-seed', text: '' };
 }
 
-export function makeToolCall(seq: number, turn: number): CoreEvent {
-  return { seq, type: 'tool/call', turn, text: '' };
+export function makeToolCall(seq: number, turn: number, toolName?: string): CoreEvent {
+  return {
+    seq,
+    type: 'tool/call',
+    turn,
+    text: '',
+    ...(toolName !== undefined ? { toolName } : {}),
+  };
+}
+
+/** PTC 子调用（`run_code` 内派发；宿主类型 `tool/ptc-dispatch`，同样带工具名）。 */
+export function makePtcDispatch(seq: number, turn: number, toolName: string): CoreEvent {
+  return { seq, type: 'tool/ptc-dispatch', turn, text: '', toolName };
 }
 
 /**

@@ -89,7 +89,7 @@ function makeSnap(specs: BlockSpec[], opts: { route?: SnapshotRoute | null; open
     meter: { stepTokens: mintStepTokens(specs.reduce((sum, s) => sum + (s.tokens ?? 100), 0)) },
     lock: {},
     openTurn: opts.openTurn === undefined ? 4 : opts.openTurn,
-    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
     compressTransactions: [],
   };
   if (opts.route !== null) {
@@ -496,7 +496,7 @@ describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
       meter: { stepTokens: mintStepTokens(0) },
       lock: {},
       openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
       route: { provider: 'p', model: 'm' },
     } as unknown as Snapshot;

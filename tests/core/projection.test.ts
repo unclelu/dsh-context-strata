@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ProjectionAnchorError,
+  applyCoreEvent,
   buildSeqTextMap,
   estimateNodeTokens,
   reduceEvents,
@@ -20,6 +21,7 @@ import {
   makeCompactionStart,
   makeDeveloper,
   makeEndSeed,
+  makePtcDispatch,
   makeReplaceCheckpoint,
   makeSystem,
   makeToolCall,
@@ -199,6 +201,7 @@ describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall b
       compressCompleted: 0,
       nativeCompressCompleted: 0,
       compressTransactions: [],
+      toolCalls: {},
     });
   });
 });
@@ -371,11 +374,11 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    // v3（2026-12-12）：standing 分类属 fold 语义变更，存量检查点须全量重折
-    expect(PROJECTION_STATE_VERSION).toBe(3);
+    // v4（2026-12-12）：工具调用计数属 fold 语义变更，存量检查点须全量重折
+    expect(PROJECTION_STATE_VERSION).toBe(4);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 3,
+      stateVersion: 4,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
@@ -400,5 +403,49 @@ describe('checkpoint sources & token estimate', () => {
     expect(estimateNodeTokens('a')).toBe(1);
     expect(estimateNodeTokens('aaaaaaaa')).toBe(2);
     expect(estimateNodeTokens('aaaaaaaaa')).toBe(3);
+  });
+});
+
+/**
+ * 工具调用记账（2026-12-12 可观测性改进）：`context_retrieve` 从未被调用这件事
+ * 以前只能靠翻会话日志发现；计数进投影后 status 能直接显示 0。单位是**调用**，
+ * `tool/call`（顶层）与 `tool/ptc-dispatch`（PTC 子调用，PTC 预设下唯一形态）两形都数。
+ */
+describe('tool call accounting (§8.2 可见性)', () => {
+  it('counts invocations by tool name across tool/call and ptc-dispatch', () => {
+    const state = reduceEvents([
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeToolCall(3, 1, 'context_retrieve'),
+      makeToolCall(4, 1, 'context_compress'),
+      makeToolCall(5, 1, 'read'),
+      makePtcDispatch(6, 1, 'context_retrieve'),
+      makePtcDispatch(7, 1, 'context_search'),
+      makeToolCall(8, 1, 'context_compress'),
+    ]);
+
+    expect(state.toolCalls).toEqual({
+      context_retrieve: 2,
+      context_compress: 2,
+      read: 1,
+      context_search: 1,
+    });
+  });
+
+  it('an unnamed tool call leaves the state untouched (same reference)', () => {
+    const base = reduceEvents([makeUser(1, 'u1')]);
+    expect(applyCoreEvent(base, makeToolCall(2, 1))).toBe(base);
+  });
+
+  it('tool calls never enter the surface or history views', () => {
+    const state = reduceEvents([
+      makeUser(1, 'u1'),
+      makeToolCall(2, 1, 'context_retrieve'),
+      makeAssistant(3, 'a1'),
+    ]);
+
+    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 3]);
+    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 3]);
+    expect(state.modelStepsCompleted).toBe(1);
   });
 });

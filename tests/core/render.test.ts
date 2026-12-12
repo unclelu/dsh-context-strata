@@ -25,6 +25,7 @@ import {
   makeReplaceCheckpoint,
   makeStanding,
   makeSystem,
+  makeToolCall,
   makeToolResult,
   makeTurnEnd,
   makeUnknown,
@@ -329,6 +330,36 @@ describe('renderStatus (§8.2 全字段表)', () => {
     expect(text).toContain('strata:tx9'); // 最近压缩事务 id
     expect(text).toContain('321'); // 释放量
     expect(text.toLowerCase()).toMatch(/lock|free|无锁|空闲/);
+  });
+
+  it('工具调用计数进 status：取回面 0 次被显式显示（2026-12-12 可观测性改进）', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-one '.repeat(4)),
+      makeAssistant(2, 'assistant-two '.repeat(4)),
+      makeToolCall(3, 1, 'context_compress'),
+      makeToolCall(4, 1, 'context_compress'),
+      makeToolCall(5, 1, 'read'),
+    ]);
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(1000),
+      calibrateTokens: mintCalibrateTokens(1000),
+      contextWindow: 200000,
+    });
+
+    const en = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
+    const callsLine = en.split('\n').find((l) => l.includes('tool calls')) ?? '';
+    expect(callsLine).toContain('context_compress 2');
+    // 关键指标即使为 0 也必须在场（「从未行使」不能是隐藏事实）
+    expect(callsLine).toContain('context_retrieve 0');
+    expect(callsLine).toContain('context_search 0');
+    // 其余实际用过的工具按名落账（不是只白名单三个名字）
+    expect(callsLine).toContain('read 1');
+    expect(en).toContain('compressions landed');
+
+    const zh = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'zh' });
+    expect(zh).toContain('工具调用');
+    expect(zh).toContain('已落地压缩');
   });
 
   it('orphan start 时锁状态显示 ORPHAN_START 与事务 id', () => {

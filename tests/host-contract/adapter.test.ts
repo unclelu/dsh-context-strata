@@ -379,6 +379,39 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(dispatchStart.nodeKind).toBeUndefined();
   });
 
+  it('工具调用译文带工具名：tool/call 与 tool/ptc-dispatch 两形都填，无名不填', () => {
+    const top = translateSessionEvent({
+      seq: 64, type: 'tool/call',
+      data: { turn: 1, step: 2, callId: 'call-1', name: 'context_retrieve', arguments: '{"blockId":"h7"}' },
+    } as never);
+    expect(top.nodeKind).toBeUndefined();
+    expect(top.toolName).toBe('context_retrieve');
+
+    // PTC 预设下子调用只以 tool/ptc-dispatch 落地（tool/call 只有外层 run_code）
+    const dispatch = translateSessionEvent({
+      seq: 65, type: 'tool/ptc-dispatch',
+      data: {
+        rootCallId: 'c1', parentCallId: 'c1', subCallId: 'c1:ptc:3', name: 'context_status',
+        arguments: {}, isError: false, content: [],
+      },
+    } as never);
+    expect(dispatch.nodeKind).toBeUndefined();
+    expect(dispatch.toolName).toBe('context_status');
+
+    // start 形只记启动、与 settle 成对：不参与计数（避免一次调用记两次）
+    const start = translateSessionEvent({
+      seq: 66, type: 'tool/ptc-dispatch-start',
+      data: { rootCallId: 'c1', parentCallId: 'c1', subCallId: 'c1:ptc:4', name: 'pwsh', arguments: {} },
+    } as never);
+    expect(start.toolName).toBeUndefined();
+
+    // 无 name 的畸形调用 fail-closed：不填，不计数
+    const unnamed = translateSessionEvent({
+      seq: 67, type: 'tool/call', data: { turn: 1, step: 2, callId: 'c2' },
+    } as never);
+    expect(unnamed.toolName).toBeUndefined();
+  });
+
   it('谓词注入：eligible 未知类型译 unknown（fail-closed 保留分支）', () => {
     const future = translateSessionEvent({
       seq: 62, type: 'vendor/message',
@@ -936,7 +969,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
       },
       lock: {},
       openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
     };
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
@@ -1507,7 +1540,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       },
       lock: {},
       openTurn: null,
-      counts: { modelStepsCompleted: 21, compressCompleted: 1, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 21, compressCompleted: 1, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
     };
     const sample: AnchorSample = { total: mintCalibrateTokens(52000), kind: 'usage', logRevision: 11 };
@@ -1543,7 +1576,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       },
       lock: {},
       openTurn: null,
-      counts: { modelStepsCompleted: 21, compressCompleted: 0, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 21, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
     };
     // heuristic：现行步进差现算（16000-15000=1000，距阈值 50000 还差 49000），

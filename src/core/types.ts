@@ -61,6 +61,13 @@ export interface SnapshotCounts {
   compressCompleted: number;
   /** 原生压缩成功落盘事务数（只重锚基线，不清 streak/pending，§6.1 裁决）。 */
   nativeCompressCompleted: number;
+  /**
+   * 工具调用次数按工具名累计（投影 fold 派生，重启后重折不失——「取回面
+   * 从未行使」这类事实因此可观测，而不是只能翻会话日志才知道）。
+   * 计数单位是**调用**，含被门禁拒绝的 compress 调用：与落盘事务数
+   * （compressCompleted / nativeCompressCompleted）分列，差额即拒绝面。
+   */
+  toolCalls: Readonly<Record<string, number>>;
 }
 
 /** 一次成功压缩事务的台账记录（§8.2 status「最近 N 次压缩事务」数据源）。 */
@@ -211,6 +218,13 @@ export interface CoreEvent {
   shadowedTokenCount?: number;
   /** compaction/end 的 error 标记（真 = 失败自闭，不计入完成，CONCERNS-1）。 */
   error?: boolean;
+  /**
+   * 工具调用事件的工具名（适配层从宿主 `data.name` 译文）：`tool/call`（顶层
+   * 调用）与 `tool/ptc-dispatch`（PTC 子调用，`run_code` 内派发——PTC 预设下
+   * 子调用不产生 `tool/call`，只数前者会漏计）两个宿主类型都填。
+   * 非工具调用事件一律省略；reducer 只据此累计 `toolCalls`。
+   */
+  toolName?: string;
 }
 
 /** 结构化失败回执（设计 §4.1 硬规则 3）：错误只以此越界，不抛裸异常。 */

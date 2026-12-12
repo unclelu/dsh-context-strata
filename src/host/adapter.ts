@@ -263,6 +263,14 @@ export function translateSessionEvent(
     ? { op: 'replace' as const, startSeq: Number(op.startSeq), endSeq: Number(op.endSeq) }
     : undefined;
 
+  // 工具名（2026-12-12 可观测性）：顶层 `tool/call` 与 PTC 子调用 `tool/ptc-dispatch`
+  // 都带 `data.name`。`tool/ptc-dispatch-start` 不取（与 settle 成对，取了会一次调用记两次）；
+  // 无名调用 fail-closed 不计数。
+  const toolName = (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch')
+    && typeof data.name === 'string' && data.name.length > 0
+    ? data.name
+    : undefined;
+
   return {
     seq: event.seq,
     type: event.type,
@@ -277,6 +285,7 @@ export function translateSessionEvent(
     ...(shadowedSeqs !== undefined ? { shadowedSeqs } : {}),
     ...(shadowedTokenCount !== undefined ? { shadowedTokenCount } : {}),
     ...(data.error !== undefined ? { error: true } : {}),
+    ...(toolName !== undefined ? { toolName } : {}),
     ...(tokens !== undefined ? { tokens } : {}),
   };
 }
@@ -311,6 +320,7 @@ function projectionStateSchema() {
     modelStepsCompleted: z.number(),
     compressCompleted: z.number(),
     nativeCompressCompleted: z.number(),
+    toolCalls: z.record(z.string(), z.number()),
     compressTransactions: z.array(z.object({
       compactionId: z.string(),
       origin: z.enum(['plugin', 'native']),

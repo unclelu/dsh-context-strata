@@ -146,6 +146,7 @@ export function buildSnapshot(
       modelStepsCompleted: state.modelStepsCompleted,
       compressCompleted: state.compressCompleted,
       nativeCompressCompleted: state.nativeCompressCompleted,
+      toolCalls: { ...state.toolCalls },
     },
     compressTransactions: state.compressTransactions.map((t) => ({
       compactionId: t.compactionId,
@@ -165,6 +166,7 @@ export function buildSnapshot(
   if (snapshot.lock.active !== undefined) Object.freeze(snapshot.lock.active);
   if (snapshot.lock.orphanStart !== undefined) Object.freeze(snapshot.lock.orphanStart);
   if (snapshot.route !== undefined) Object.freeze(snapshot.route);
+  Object.freeze(snapshot.counts.toolCalls);
   Object.freeze(snapshot.counts);
   for (const t of snapshot.compressTransactions) {
     Object.freeze(t.shadowedSeqs);

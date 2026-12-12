@@ -116,6 +116,12 @@ export interface ProjectionState {
   nativeCompressCompleted: number;
   /** 成功事务台账（append 序，有界保留最近 MAX_RETAINED_TRANSACTIONS 条）。 */
   compressTransactions: CompressTransactionRecord[];
+  /**
+   * 工具调用次数按工具名累计（口径见 `countToolCall`）：`context_retrieve` 为 0
+   * 这件事由此可观测——它是「取回面从未行使」的唯一生产信号，不进会话日志
+   * 就只能靠翻盘才知道。fold 派生，冷重放/重启后同值。
+   */
+  toolCalls: Record<string, number>;
 }
 
 /** 成功事务台账保留上限（status 只读最近数，§8.2；防状态无限增长）。 */
@@ -165,7 +171,21 @@ export function emptyProjectionState(): ProjectionState {
     compressCompleted: 0,
     nativeCompressCompleted: 0,
     compressTransactions: [],
+    toolCalls: {},
   };
+}
+
+/** 不计入累计账本的键名（原型链保留字；工具名不会是它们，跳过即 fail-closed）。 */
+const RESERVED_TOOL_COUNT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * 工具调用记账（纯函数，返回新记录；空名/保留字原样返回）。
+ * 单位是**调用**：被门禁拒绝的 compress 调用也计，与落盘事务数分列，差额即拒绝面。
+ */
+function countToolCall(counts: Record<string, number>, name: string): Record<string, number> {
+  if (name.length === 0 || RESERVED_TOOL_COUNT_KEYS.has(name)) return counts;
+  const prev = Object.prototype.hasOwnProperty.call(counts, name) ? counts[name] : 0;
+  return { ...counts, [name]: prev + 1 };
 }
 
 /**
@@ -290,6 +310,7 @@ function cloneState(state: ProjectionState): ProjectionState {
     checkpointSources,
     pendingStarts: state.pendingStarts.map((p) => ({ ...p })),
     pendingSummaries,
+    toolCalls: { ...state.toolCalls },
     compressTransactions: state.compressTransactions.map((t) => ({
       ...t,
       shadowedSeqs: [...t.shadowedSeqs],
@@ -301,6 +322,7 @@ function cloneState(state: ProjectionState): ProjectionState {
 function isConcerned(e: CoreEvent): boolean {
   return (
     e.nodeKind !== undefined ||
+    e.toolName !== undefined ||
     e.type === 'assistant/message' ||
     e.type === 'compaction/start' ||
     e.type === 'compaction/summary' ||
@@ -337,6 +359,11 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   // 计数：模型步完成（口径见文件头）
   if (e.type === 'assistant/message') {
     draft.modelStepsCompleted += 1;
+  }
+
+  // 计数：工具调用（两形态同口径；见 countToolCall 注释）
+  if (e.toolName !== undefined) {
+    draft.toolCalls = countToolCall(draft.toolCalls, e.toolName);
   }
 
   // 事务结算：summary 暂存，error-free end 且有暂存才计数+记台账

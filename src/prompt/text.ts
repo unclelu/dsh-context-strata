@@ -48,6 +48,10 @@ export interface StatusTexts {
   protectedTailLabel: string;
   transactionsLabel: string;
   noTransactions: string;
+  /** 工具调用计数行（关键三项恒在场，0 也显示）。 */
+  callsLabel: string;
+  /** 已落地压缩数行（plugin / native 分列）。 */
+  landedLabel: string;
   releasedLabel: string;
   lockLabel: string;
   lockFree: string;
@@ -137,6 +141,8 @@ const ZH: PromptTexts = {
     protectedTailLabel: '保护尾区',
     transactionsLabel: '最近压缩事务',
     noTransactions: `${UNKNOWN_TEXT}（暂无最近压缩事务）`,
+    callsLabel: '工具调用',
+    landedLabel: '已落地压缩',
     releasedLabel: '释放',
     lockLabel: '锁状态',
     lockFree: 'free',
@@ -183,6 +189,8 @@ const EN: PromptTexts = {
     protectedTailLabel: 'protected tail',
     transactionsLabel: 'recent compress transactions',
     noTransactions: `${UNKNOWN_TEXT} (no recent transactions)`,
+    callsLabel: 'tool calls',
+    landedLabel: 'compressions landed',
     releasedLabel: 'released',
     lockLabel: 'lock',
     lockFree: 'free',

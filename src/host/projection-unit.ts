@@ -12,8 +12,8 @@ import type { ProjectionState } from '../core/projection.js';
 /** unit key 定案（Task 3 评审轮：`context-strata:blocks`）。 */
 export const PROJECTION_UNIT_KEY = 'context-strata:blocks';
 
-/** 状态版本定案；形状变更时递增并走重放迁移，不就地改旧版本语义。v2 增补 headSystemSeq（系统头刷新账本）；v3 增补 standing 块种类（宿主环境注入恒受保护，属 fold 语义变更——旧检查点行内同类节点仍钉为 user，须全量重折纠正）。 */
-export const PROJECTION_STATE_VERSION = 3;
+/** 状态版本定案；形状变更时递增并走重放迁移，不就地改旧版本语义。v2 增补 headSystemSeq（系统头刷新账本）；v3 增补 standing 块种类（宿主环境注入恒受保护，属 fold 语义变更——旧检查点行内同类节点仍钉为 user，须全量重折纠正）；v4 增补 toolCalls（工具调用计数，属 fold 语义变更——旧检查点无该字段，同样须全量重折）。 */
+export const PROJECTION_STATE_VERSION = 4;
 
 /** 注册口径（供 Task 6 adapter 装配时逐字消费）。 */
 export interface ProjectionUnitDefinition {
@@ -61,6 +61,9 @@ export function deserializeProjectionState(json: string): ProjectionState {
     compressCompleted: (v) => typeof v === 'number',
     nativeCompressCompleted: (v) => typeof v === 'number',
     compressTransactions: (v) => Array.isArray(v),
+    // v4：工具调用计数账本（名字 → 次数；值须全为 number）
+    toolCalls: (v) => isPlainRecord(v)
+      && Object.values(v as Record<string, unknown>).every((n) => typeof n === 'number'),
   };
   for (const [field, ok] of Object.entries(checks)) {
     if (!(field in rec)) {

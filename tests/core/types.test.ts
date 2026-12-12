@@ -77,7 +77,7 @@ describe('Snapshot bridge type', () => {
       meter: { stepTokens: mintStepTokens(10), contextWindow: 200000 },
       lock: {},
       openTurn: 2,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
     };
 
@@ -108,7 +108,7 @@ describe('Snapshot bridge type', () => {
       meter: { stepTokens: mintStepTokens(0) },
       lock: {},
       openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
       compressTransactions: [],
     };
     expect(snapshot.openTurn).toBeNull();

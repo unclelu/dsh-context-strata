@@ -20,6 +20,12 @@ import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from '
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 import { summaryFloorChars } from './types.js';
 
+/**
+ * status 恒显示的工具调用项（恢复面三件：压/取回/搜索）。计数为 0 也照显示——
+ * 「这条路径从未行使」必须是可见事实，而不是只有翻会话日志才知道的隐藏状态。
+ */
+const OBSERVED_TOOLS = ['context_compress', 'context_retrieve', 'context_search'];
+
 export interface RenderOptions {
   decision?: 'regular' | 'emergency';
   locale?: PromptLocale;
@@ -291,6 +297,19 @@ export function renderStatus(
   lines.push(
     `${s.blocksLabel}: ${snapshot.surfaceBlocks.length} · ${s.compressibleLabel}: ${compressibleTokens} `
     + `${texts.nudge.tokensUnit} · ${s.protectedTailLabel}: ${protectedBlocks.length} (${protectedTokens} ${texts.nudge.tokensUnit})`,
+  );
+
+  // 工具调用计数（2026-12-12 可观测性改进）：恢复面三件恒在场——`context_retrieve 0`
+  // 与 `context_compress N` 并排显示，「取回从未行使」不再只能翻日志才发现。
+  // 其余实际用过的工具名按字典序追加在后（只列出现过的，不铺满工具表）。
+  const calls = snapshot.counts.toolCalls;
+  const callParts: string[] = OBSERVED_TOOLS.map((name) => `${name} ${calls[name] ?? 0}`);
+  for (const name of Object.keys(calls).sort()) {
+    if (!OBSERVED_TOOLS.includes(name)) callParts.push(`${name} ${calls[name]}`);
+  }
+  lines.push(`${s.callsLabel}: ${callParts.join(' · ')}`);
+  lines.push(
+    `${s.landedLabel}: plugin ${snapshot.counts.compressCompleted} · native ${snapshot.counts.nativeCompressCompleted}`,
   );
 
   const recent = snapshot.compressTransactions.slice(-5);

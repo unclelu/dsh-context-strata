@@ -65,7 +65,10 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
     name: CONTEXT_STATUS_TOOL_NAME,
     description:
       'Report context pressure, growth to the next nudge, '
-      + 'defer count, block-table summary, recent compress transactions and lock state. '
+      + 'defer count, block-table summary, tool call counts '
+      + '(context_compress / context_retrieve / context_search plus any other tool used '
+      + 'in this session — 0 means that path was never used), '
+      + 'landed compressions, recent compress transactions and lock state. '
       + 'Missing fields are reported as unknown.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     isConcurrencySafe: true,

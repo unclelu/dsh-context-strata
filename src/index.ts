@@ -131,8 +131,13 @@ export async function installStrata(
     const sessionId = String(session.id);
     const runtime = store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
 
-    // M-1：累计计数差分（首次观测采纳当次计数为游标）
-    const cursor = runtime.incrementsCursor ?? { ...snapshot.counts };
+    // M-1：累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
+    // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
+    const cursor = runtime.incrementsCursor ?? {
+      modelStepsCompleted: snapshot.counts.modelStepsCompleted,
+      compressCompleted: snapshot.counts.compressCompleted,
+      nativeCompressCompleted: snapshot.counts.nativeCompressCompleted,
+    };
     const increments = {
       modelStepsCompleted: Math.max(0, snapshot.counts.modelStepsCompleted - cursor.modelStepsCompleted),
       compressCompleted: Math.max(0, snapshot.counts.compressCompleted - cursor.compressCompleted),
@@ -161,7 +166,11 @@ export async function installStrata(
 
     const finalRuntime: SessionRuntime = {
       ...newRuntime,
-      incrementsCursor: { ...snapshot.counts },
+      incrementsCursor: {
+        modelStepsCompleted: snapshot.counts.modelStepsCompleted,
+        compressCompleted: snapshot.counts.compressCompleted,
+        nativeCompressCompleted: snapshot.counts.nativeCompressCompleted,
+      },
       deferSkipArmed: armed,
     };
     store.set(sessionId, finalRuntime);

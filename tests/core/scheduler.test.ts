@@ -48,7 +48,7 @@ function snap(
     },
     lock: {},
     openTurn,
-    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
     compressTransactions: [],
   };
 }

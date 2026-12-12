@@ -88,7 +88,7 @@ function makeSnap(opts: SnapOpts = {}): Snapshot {
     meter: { stepTokens: mintStepTokens(specs.reduce((sum, s) => sum + s.tokens, 0)) },
     lock: {},
     openTurn: opts.openTurn === undefined ? 7 : opts.openTurn,
-    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 },
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
     compressTransactions: [],
     ...(opts.route !== undefined ? { route: opts.route } : { route: { provider: 'prov-x', model: 'model-y' } }),
   };
