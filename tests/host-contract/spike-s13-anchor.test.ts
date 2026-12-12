@@ -6,8 +6,10 @@
  * totalTokens, baselineTokens, usage 四桶, usagePromptTokens,
  * surfaceTokens, surfaceDeltaTokens, toolsTokensNow, rhoAnchor,
  * logRevision, pressureRatio, counts{...}}) plus measure() latency, one
- * NDJSON row per pre-step, for the offline §5.5 replay (tmp/anchor-probe/,
- * deleted after replay numbers land in the Phase 0 report). No production
+ * NDJSON row per pre-step, for the offline §5.5 replay (written under
+ * os.tmpdir()/anchor-probe-phase0/ — never into the repo tmp/, so a full
+ * `pnpm test` leaves no repo residue; stale dir is wiped at test start).
+ * No production
  * judgement behaviour is touched: strata is NOT installed; the read-only
  * HostAdapter snapshot (stepTokens/counts) and the host TokenMeter
  * measure() are sampled from a pre-step listener only.
@@ -31,25 +33,25 @@
  */
 import { describe, expect, it } from 'vitest';
 // @ts-ignore -- no Node types in project lib; node:fs exists at runtime only
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// @ts-ignore -- no Node types in project lib; node:os exists at runtime only
+import { tmpdir } from 'node:os';
 // @ts-ignore -- no Node types in project lib; node:path exists at runtime only
 import { join } from 'node:path';
 import { HostAdapter, type SnapshotResult } from '../../src/host/adapter.js';
 import {
+  appendOurTransaction,
   createAgentStack,
   loadHost,
   loadHostModule,
   makeProbeToolDef,
   performanceNow,
-  probeLog,
-  LONG_TEXT,
   type HostBundle,
 } from './harness.js';
 
 type AnyRecord = Record<string, any>;
 
-const proc = (globalThis as AnyRecord).process as AnyRecord;
-const probeDir = join(proc.cwd() as string, 'tmp', 'anchor-probe');
+const probeDir = join(tmpdir(), 'anchor-probe-phase0');
 const samplesPath = join(probeDir, 'samples.ndjson');
 const usagePath = join(probeDir, 'usage-sequence.json');
 
@@ -188,22 +190,43 @@ const REPLIES = new Map<number, string>([
 const numOrNull = (v: unknown): number | null =>
   (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/**
+ * Usage bucket encoding (fix round 1): absent (undefined) → null; finite
+ * number → itself; present-but-nonfinite/non-number → a distinguishable
+ * `nonfinite:<value>` string sentinel. JSON cannot carry NaN/Infinity, and
+ * collapsing nonfinite buckets to null would let a `?? 0` downstream hide
+ * the deviation — §5.3 makes rho undefined when ANY bucket is nonfinite,
+ * and the offline replay must be able to discover that from the row.
+ */
+type BucketValue = number | string | null;
+const bucketOf = (v: unknown): BucketValue => {
+  if (v === undefined) return null;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  return `nonfinite:${String(v)}`;
+};
+/** Absent (null) cache bucket contributes 0; a sentinel string invalidates. */
+const bucketOrZero = (v: BucketValue): number | null =>
+  (v === null ? 0 : typeof v === 'number' ? v : null);
+
 /** §5.3 rhoAnchor, online form (replay recomputes it from the same fields). */
 function computeRhoAnchor(row: {
   kind: string;
-  usage: { inputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; outputTokens: number | null };
+  usage: { inputTokens: BucketValue; cacheReadTokens: BucketValue; cacheWriteTokens: BucketValue; outputTokens: BucketValue };
   surfaceTokens: number | null;
   surfaceDeltaTokens: number | null;
   toolsTokensNow: number | null;
 }): number | null {
   if (row.kind !== 'usage') return null;
   const { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens } = row.usage;
-  if (inputTokens === null || outputTokens === null) return null;
-  // Present-but-nonfinite buckets were normalised to null above only when
-  // absent-vs-nonfinite is indistinguishable in the row; input/output null
-  // here implies a nonfinite/absent bucket, so rho stays undefined (§5.3).
+  // Any sentinel (present-but-nonfinite) or absent input/output → rho
+  // undefined (§5.3). Absent cache buckets (null) contribute 0, matching
+  // the official guard normalisation; sentinels never fall through to 0.
+  const cacheRead = bucketOrZero(cacheReadTokens);
+  const cacheWrite = bucketOrZero(cacheWriteTokens);
+  if (typeof inputTokens !== 'number' || typeof outputTokens !== 'number'
+    || cacheRead === null || cacheWrite === null) return null;
   if (row.surfaceTokens === null || row.surfaceDeltaTokens === null || row.toolsTokensNow === null) return null;
-  const usageTotal = inputTokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + outputTokens;
+  const usageTotal = inputTokens + cacheRead + cacheWrite + outputTokens;
   const denominator = (row.surfaceTokens - row.surfaceDeltaTokens) + row.toolsTokensNow;
   if (!Number.isFinite(denominator) || denominator <= 0) return null;
   const rho = usageTotal / denominator;
@@ -216,18 +239,13 @@ describe('S13 anchor probe (Phase 0, §7 sampling face)', () => {
     const estimateMod = await loadHostModule('dsh-token-meter/lib/types/estimate.js');
     const estimateToolsTokens = estimateMod.estimateToolsTokens as (header: any) => number;
 
+    rmSync(probeDir, { recursive: true, force: true });
     mkdirSync(probeDir, { recursive: true });
     writeFileSync(samplesPath, '', 'utf8');
 
     const stack = await createAgentStack(host, {
       label: 's13-anchor',
       genForCall: (callNo, options) => {
-        if (callNo === 1) {
-          probeLog('[S13] call1 options keys:', Object.keys(options ?? {}).join(','),
-            'messages:', (options?.messages ?? []).length,
-            'roles:', ((options?.messages ?? []) as AnyRecord[]).map((m) => m?.role).join(','),
-            'tools:', Array.isArray(options?.tools) ? options.tools.length : typeof options?.tools);
-        }
         const tool = TOOL_CALLS.get(callNo);
         if (tool !== undefined) {
           return toolCallStreamWithUsage(options, tool.callId, 'probe_read', tool.args);
@@ -267,18 +285,24 @@ describe('S13 anchor probe (Phase 0, §7 sampling face)', () => {
           : (snapResult as Exclude<SnapshotResult, { ok: false }>);
         const baseline = (measurement?.baseline ?? {}) as AnyRecord;
         const usage = (baseline?.usage ?? null) as AnyRecord | null;
-        const usageBuckets = {
-          inputTokens: usage ? numOrNull(usage.inputTokens) : null,
-          cacheReadTokens: usage?.cacheReadTokens !== undefined ? numOrNull(usage.cacheReadTokens) : null,
-          cacheWriteTokens: usage?.cacheWriteTokens !== undefined ? numOrNull(usage.cacheWriteTokens) : null,
-          outputTokens: usage ? numOrNull(usage.outputTokens) : null,
+        const usageBuckets: {
+          inputTokens: BucketValue; cacheReadTokens: BucketValue;
+          cacheWriteTokens: BucketValue; outputTokens: BucketValue;
+        } = {
+          inputTokens: usage ? bucketOf(usage.inputTokens) : null,
+          cacheReadTokens: bucketOf(usage?.cacheReadTokens),
+          cacheWriteTokens: bucketOf(usage?.cacheWriteTokens),
+          outputTokens: usage ? bucketOf(usage.outputTokens) : null,
         };
         const kind = typeof baseline?.kind === 'string' ? baseline.kind : 'none';
         const surfaceTokens = numOrNull(measurement?.surfaceTokens);
         const surfaceDeltaTokens = numOrNull(measurement?.surfaceDeltaTokens);
+        const promptCacheRead = bucketOrZero(usageBuckets.cacheReadTokens);
+        const promptCacheWrite = bucketOrZero(usageBuckets.cacheWriteTokens);
         const usagePromptTokens = kind === 'usage'
-          && usageBuckets.inputTokens !== null
-          ? usageBuckets.inputTokens + (usageBuckets.cacheReadTokens ?? 0) + (usageBuckets.cacheWriteTokens ?? 0)
+          && typeof usageBuckets.inputTokens === 'number'
+          && promptCacheRead !== null && promptCacheWrite !== null
+          ? usageBuckets.inputTokens + promptCacheRead + promptCacheWrite
           : null;
         const row: AnyRecord = {
           step: snap ? snap.counts.modelStepsCompleted + 1 : samples.length + 1,
@@ -332,15 +356,44 @@ describe('S13 anchor probe (Phase 0, §7 sampling face)', () => {
       await ask(cnText('t11-user', 3500));
       await ask(cnText('t12-user', 3500));
       await ask(codeText('t13-user', 10000));
+
+      // 门5 补测（fix round 1）：在第 15 次调用后、末轮之前落一笔真实
+      // compaction 事务（harness appendOurTransaction，真实事件经
+      // Session.append 落盘，shadowed 为第 2 个 exchange 的
+      // user/message + 紧随的 assistant/message 表面序号对；不碰锚定的
+      // 第一条 assistant，避免 baseline 锚点被阴影覆盖）。下一 pre-step
+      // 样本的 counts 差分必现 nativeCompressCompleted+1 → §5.5 重锚轮
+      // 被真实样本行使，门5 方向可登记。
+      let compressLandedAtSample = -1;
+      {
+        const evts = session.snapshotEvents() as AnyRecord[];
+        const userEvents = evts.filter((e) => e.type === 'user/message');
+        const secondUser = userEvents[1];
+        const shadowedAssistant = evts.find(
+          (e) => e.type === 'assistant/message' && typeof e.seq === 'number'
+            && typeof secondUser?.seq === 'number' && e.seq > secondUser.seq,
+        );
+        expect(secondUser, 'second user/message must exist before compress').toBeTruthy();
+        expect(shadowedAssistant, 'assistant after second user must exist').toBeTruthy();
+        appendOurTransaction(session, host, {
+          compactionId: 'a3f1c2d4-5e6b-4c7d-8e9f-0a1b2c3d4e5f',
+          shadowedSeqs: [secondUser!.seq, shadowedAssistant!.seq],
+          turn: null,
+          summaryText: 'anchor probe phase0 summary (compressed exchange 2)',
+        });
+        compressLandedAtSample = samples.length;
+        const snapAfter = adapter.getSnapshot(session);
+        const countsAfter = (snapAfter as { ok?: boolean }).ok === false
+          ? null
+          : (snapAfter as Exclude<SnapshotResult, { ok: false }>).counts;
+        expect(countsAfter?.nativeCompressCompleted ?? 0).toBeGreaterThanOrEqual(1);
+      }
+
       await ask(cnText('t14-user', 3800));
 
       // 末尾导出会话日志 usage 序列（真值配对面；对账报告锚点配对法）。
       const events = session.snapshotEvents() as AnyRecord[];
       const assistantEvents = events.filter((e) => e.type === 'assistant/message');
-      if (assistantEvents.length > 0) {
-        probeLog('[S13] first assistant data keys:', Object.keys(assistantEvents[0]?.data ?? {}).join(','),
-          'usage:', JSON.stringify(assistantEvents[0]?.data?.usage ?? null));
-      }
       const usageSequence = assistantEvents.map((e) => ({
         seq: numOrNull(e.seq),
         turn: numOrNull(e.data?.turn),
@@ -358,12 +411,6 @@ describe('S13 anchor probe (Phase 0, §7 sampling face)', () => {
         ? null
         : (finalSnapResult as Exclude<SnapshotResult, { ok: false }>);
       const kinds = samples.map((r) => String(r.kind));
-      probeLog('[S13] samples:', samples.length, 'calls:', stack.calls.length,
-        'kinds:', kinds.join(','));
-      probeLog('[S13] first row:', JSON.stringify(samples[0]));
-      probeLog('[S13] last row:', JSON.stringify(samples[samples.length - 1]));
-      probeLog('[S13] usage sequence len:', usageSequence.length,
-        'first:', JSON.stringify(usageSequence[0] ?? null));
 
       // §7 Step2 契约：行数与模型步数一致、字段无缺键。
       expect(fileRows.length).toBe(samples.length);
@@ -390,7 +437,14 @@ describe('S13 anchor probe (Phase 0, §7 sampling face)', () => {
       for (let i = 1; i < fileRows.length; i += 1) {
         expect(fileRows[i]!.logRevision).toBeGreaterThanOrEqual(fileRows[i - 1]!.logRevision);
       }
-      expect(LONG_TEXT.length).toBeGreaterThan(0); // harness import sanity
+      // 门5 取证：compress 落盘后至少一个真实样本行的 counts 差分含
+      // nativeCompressCompleted（§5.5 重锚轮的真实行使面，非注入）。
+      expect(compressLandedAtSample).toBeGreaterThanOrEqual(0);
+      expect(compressLandedAtSample).toBeLessThan(samples.length);
+      const postCompressRows = fileRows.slice(compressLandedAtSample);
+      expect(postCompressRows.some(
+        (r) => (r.counts?.nativeCompressCompleted ?? 0) >= 1,
+      )).toBe(true);
     } finally {
       await stack.dispose();
     }
