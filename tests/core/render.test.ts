@@ -157,6 +157,19 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
 
+  it('首提醒变体：firstReminder=true 用「自会话开始以来」、后续用「自上次提醒以来」（次数不入标题，数值同式填充）', () => {
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+    const firstZh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 51000, firstReminder: true });
+    expect(firstZh).toContain('自会话开始以来增长约 51000 tokens');
+    expect(firstZh).not.toContain('自上次提醒以来');
+    const laterZh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 51000 });
+    expect(laterZh).toContain('自上次提醒以来增长约 51000 tokens');
+    expect(laterZh).not.toContain('自会话开始以来');
+    const firstEn = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', growthTokens: 51000, firstReminder: true });
+    expect(firstEn).toContain('growth since the session start is about 51000 tokens');
+    expect(firstEn).not.toContain('since the last reminder');
+  });
+
   it('含当前压力总量，但不含窗口与占比（常规档按增长量触发）', () => {
     expect(text).toContain('5000');
     expect(text).not.toContain('200000');
@@ -499,7 +512,7 @@ describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定�
     expect(zh).toContain(expectedZh);
     const zhLines = zh.split('\n');
     const footerIdx = zhLines.findIndex((l) => l.includes('摘要长度参考'));
-    const submitIdx = zhLines.findIndex((l) => l.includes('已消费完的区间可以先提交'));
+    const submitIdx = zhLines.findIndex((l) => l.includes('已消费完的区间用一次 context_compress 批量提交'));
     expect(footerIdx).toBeGreaterThanOrEqual(0);
     expect(submitIdx).toBeGreaterThan(footerIdx);
 

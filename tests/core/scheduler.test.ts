@@ -117,6 +117,7 @@ function runtimeWith(
     lastNudgeStep: -1000,
     defer: { streak: 0 },
     emergencySuppressArmed: false,
+    nudgeCount: 0,
     configSnapshot: BASE,
     ...rest,
   };
@@ -132,6 +133,7 @@ describe('regular tier: growth threshold and cooldown (§6.1/§6.2/§13.1)', () 
     expect(below.decision).toBe('none');
     expect(below.newRuntime.stepBaselineTokens).toBe(1000);
     expect(below.newRuntime.defer.pending).toBeUndefined();
+    expect(below.newRuntime.nudgeCount).toBe(0);
 
     const at = decide(snap(1100, 100000), rt, BASE, 10);
     expect(at.decision).toBe('regular');
@@ -139,6 +141,18 @@ describe('regular tier: growth threshold and cooldown (§6.1/§6.2/§13.1)', () 
     expect(at.newRuntime.lastNudgeStep).toBe(10);
     expect(at.newRuntime.defer.pending).toEqual({ step: 10, turn: 7 });
     expect(at.newRuntime.defer.streak).toBe(0);
+    expect(at.newRuntime.nudgeCount).toBe(1);
+  });
+
+  it('nudgeCount 只增不清：compress 信号不清零，二次 emit 递增到 2（仅供标题首提醒变体选择）', () => {
+    const rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
+    const first = decide(snap(1100, 100000), rt, BASE, 10);
+    expect(first.newRuntime.nudgeCount).toBe(1);
+    const compressed = decide(snap(1100, 100000), first.newRuntime, BASE, 11, { compressCompleted: 1 });
+    expect(compressed.newRuntime.nudgeCount).toBe(1);
+    const second = decide(snap(1300, 100000), compressed.newRuntime, BASE, 16);
+    expect(second.decision).toBe('regular');
+    expect(second.newRuntime.nudgeCount).toBe(2);
   });
 
   it('does not fire again inside the cooldown window, fires at its edge', () => {

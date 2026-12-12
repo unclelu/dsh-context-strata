@@ -27,6 +27,13 @@ export interface RenderOptions {
   /** 本轮触发增长量（decide 出口值；锚定模式为锚定累计量）；常规档标题的触发依据，缺失时回退无数字标题。 */
   growthTokens?: number;
   /**
+   * 首提醒变体选择：true 时常规带数值标题用 firstTitle（「自会话开始以来…」）；
+   * 由 index 按 newRuntime.nudgeCount===1 传入。缺省/false 走 regularTitle
+   * （「自上次提醒以来…」）。无数值时两路同落 plain（plain 版不含相对表述，
+   * 无须首/后续区分）；紧急档不受影响。次数值本身永不入文案。
+   */
+  firstReminder?: boolean;
+  /**
    * status 增长行的只读现算覆盖值（锚定计量 §5.6）：status 工具以执行时刻
    * 新鲜样本现算后传入，render 仅展示。在场（有限）时增长行用该值并携带
    * 来源标识；缺省/非有限时与现行步进差口径逐字一致（heuristic 字节面不变）。
@@ -175,8 +182,9 @@ export function renderNudgeList(
     const growth = finiteNumber(opts.growthTokens);
     const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
     if (growth !== undefined && Number.isFinite(threshold)) {
+      const title = opts.firstReminder === true ? n.firstTitle : n.regularTitle;
       lines.push(
-        n.regularTitle
+        title
           .replace('{growth}', String(Math.round(growth)))
           .replace('{threshold}', String(Math.round(threshold))),
       );
