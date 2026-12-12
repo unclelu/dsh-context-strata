@@ -115,6 +115,13 @@ export interface SessionRuntime {
   anchorPrevLogRevision?: number;
   /** 最近一次有效 rho（净化钳制后落账，B 分支回退链的一环）。 */
   anchorLastRho?: number;
+  /**
+   * 压缩后重锚挂起（2026-12-12 修正，见 LESSONS「重锚时点补录」）：true = 压缩增量
+   * 已消费，但宿主 `measure()` 的锚此刻仍是压缩前那条 assistant usage，本轮样本
+   * 含「真实缩量 − 启发式缩量」的假零点，不能当零点。挂起期间累计停在 0、prev
+   * 与翻转/rho 原样保留（样本不入账）；压后首个样本到达时清零重锚并同步 prev。
+   */
+  anchorResyncPending?: boolean;
   /** kind 翻转累计次数（仅样本轮计数）。 */
   anchorFlipCount?: number;
   /**
@@ -322,6 +329,7 @@ export function decide(
   let anchorPrevLogRevision = runtime.anchorPrevLogRevision;
   let anchorLastRho = runtime.anchorLastRho;
   let anchorFlipCount = runtime.anchorFlipCount;
+  let anchorResyncPending = runtime.anchorResyncPending === true;
   const chainEstablished = runtime.anchorPrevStepTokens !== undefined;
   const entryPrevKind = runtime.anchorPrevKind;
   const entryFlipCount = runtime.anchorFlipCount;
@@ -403,7 +411,19 @@ export function decide(
         anchorPrevTotalTokens = undefined;
         anchorPrevKind = undefined;
         anchorPrevLogRevision = undefined;
+        // 2026-12-12 修正：压后首个有效样本仍是「锚未换代」的样本，同样不能当
+        // 零点，故此处一并挂起（否则下一有效轮走校准、以压前口径重锚，病灶复现）。
+        anchorResyncPending = true;
       }
+    } else if (anchorResyncPending) {
+      // 步 5'（2026-12-12 修正）：压后首样本。宿主此刻已换锚（该样本的 usage
+      // 来自压后请求），但本轮差分 = 真实步进增长 + 真实缩量，含压缩造成的
+      // 一次性巨幅跳变（样本 3 为 −51085），必须整轮丢弃；清零重锚并同步 prev，
+      // 锚定赛道自此续行（代价 ≤ 一个模型步的真实增长，换掉的是系统性负差）。
+      anchorResyncPending = false;
+      anchorGrowthTokens = 0;
+      if (anchorSample !== null) applySamplePrev(anchorSample);
+      else applyNullPrev();
     } else if (Number.isNaN(anchorGrowthTokens) || !Number.isFinite(baseline)) {
       // 步 3：校准轮（哨兵未清或步进基线未校准；基线判定在步骤 2 之后，故
       // valid-meter compress 已重锚有限基线的轮次落入步 5 而非本轮）。清零并
@@ -412,14 +432,18 @@ export function decide(
       anchorGrowthTokens = 0;
       if (anchorSample !== null) applySamplePrev(anchorSample);
       else applyNullPrev();
+    } else if (compressConsumed) {
+      // 步 5（2026-12-12 修正）：压缩轮不重锚到本轮样本——宿主 `measure()` 的锚
+      // 此刻仍指向压缩前那条 assistant usage（压缩只在投影里换了 surface，锚从未
+      // 换代），本轮样本 = 压后真实压力 + (真实缩量 − 启发式 shadow 价)，把它当
+      // 零点会让下一轮的巨幅负差吞掉累计（样本 3：−3.5%→−36% 逐段恶化）。
+      // 处置：累计清零（模型已响应压缩、段重置），但 prev 与翻转/rho 原样保留
+      // （样本的 rho 分母由压前 usage 与压后 surface 混合，已失真，不入账），
+      // 挂起至压后首样本再同步。本条先于建链判定，避免无链时也把压前口径落链。
+      anchorGrowthTokens = 0;
+      anchorResyncPending = true;
     } else if (!chainEstablished) {
       // 步 4：建链轮。清零并以当前轮落链，不推进差分。
-      anchorGrowthTokens = 0;
-      if (anchorSample !== null) applySamplePrev(anchorSample);
-      else applyNullPrev();
-    } else if (compressConsumed) {
-      // 步 5：重锚轮。本轮差分丢弃、累计清零，prev 重同步到压后样本
-      // （样本尾照常：翻转计数、rho 落账）。
       anchorGrowthTokens = 0;
       if (anchorSample !== null) applySamplePrev(anchorSample);
       else applyNullPrev();
@@ -473,6 +497,7 @@ export function decide(
       ...(anchorPrevLogRevision !== undefined ? { anchorPrevLogRevision } : {}),
       ...(anchorLastRho !== undefined ? { anchorLastRho } : {}),
       ...(anchorFlipCount !== undefined ? { anchorFlipCount } : {}),
+      ...(anchorResyncPending ? { anchorResyncPending } : {}),
     },
   });
 

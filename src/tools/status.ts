@@ -106,7 +106,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
       // 步进差现算式（步进差亦不可得时标 unknown，与现行缺失口径一致）。
       let anchorGrowthOverride: number | undefined;
-      if (resolveGrowthMeasurement(effectiveConfig) === 'anchor') {
+      // 压缩后重锚挂起期（2026-12-12 修正）：prev 刻意停在压前口径、本轮样本含
+      // 压缩一次性跳变，不现算（否则 status 会打出上万的假增长），回退步进差行。
+      if (resolveGrowthMeasurement(effectiveConfig) === 'anchor' && runtime.anchorResyncPending !== true) {
         try {
           const sample = typeof adapter.sampleAnchor === 'function' ? adapter.sampleAnchor(session) : null;
           const anchorGrowth = runtime.anchorGrowthTokens;

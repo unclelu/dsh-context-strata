@@ -730,36 +730,83 @@ describe('anchor accumulation step 2.5 (§5.5)', () => {
     expect(r.newRuntime.anchorGrowthTokens).toBe(110);
   });
 
-  it('compress/native consumption re-anchors to zero and resyncs prev', () => {
+  it('compress/native consumption zeroes the segment but defers the resync to the post-compression sample', () => {
     let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
     let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1));
     rt = r.newRuntime;
     r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(10040, 'usage', 2));
     expect(r.newRuntime.anchorGrowthTokens).toBe(40);
     rt = r.newRuntime;
-    // compress 轮：delta 丢弃、累计清零、prev 重同步到压后样本，rho 更新 lastRho。
+    // compress 轮（2026-12-12 修正）：累计清零（段重置），但本轮样本可能仍是压前
+    // 口径——prev/flip/rho 一律不入账，挂起重锚。
     r = decide(snap(900, 100000), rt, ANCHOR_WIDE, 12, { compressCompleted: 1 }, 0, anchorSample(9000, 'usage', 3, 1.8));
     expect(r.decision).toBe('none');
     expect(r.growthTokens).toBe(0);
     expect(r.newRuntime.anchorGrowthTokens).toBe(0);
-    expect(r.newRuntime.anchorPrevStepTokens).toBe(900);
-    expect(r.newRuntime.anchorPrevTotalTokens).toBe(9000);
-    expect(r.newRuntime.anchorLastRho).toBe(1.8);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1040);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10040);
+    expect(r.newRuntime.anchorLastRho).toBeUndefined();
+    expect(r.newRuntime.anchorResyncPending).toBe(true);
     expect(r.newRuntime.anchorFlipCount ?? 0).toBe(0);
     expect(r.newRuntime.stepBaselineTokens).toBe(900);
     rt = r.newRuntime;
+    // 压后首样本：差分丢弃（含压缩一次性跳变），清零重锚并同步 prev。
     r = decide(snap(930, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(9030, 'usage', 4));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(9030);
+    expect(r.newRuntime.anchorResyncPending).toBeUndefined();
+    rt = r.newRuntime;
+    r = decide(snap(960, 100000), rt, ANCHOR_WIDE, 14, undefined, 0, anchorSample(9060, 'usage', 5));
     expect(r.newRuntime.anchorGrowthTokens).toBe(30);
     rt = r.newRuntime;
-    // native 轮同样重锚清零，且 kind 转移照常计数、rho 更新。
-    r = decide(snap(800, 100000), rt, ANCHOR_WIDE, 14, { nativeCompressCompleted: 1 }, 0, anchorSample(8000, 'estimated', 5, 2.5));
+    // native 轮同样处置：清零 + 挂起；压后首样本才记 kind 翻转与 rho。
+    r = decide(snap(800, 100000), rt, ANCHOR_WIDE, 15, { nativeCompressCompleted: 1 }, 0, anchorSample(8000, 'estimated', 6, 2.5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorResyncPending).toBe(true);
+    expect(r.newRuntime.anchorPrevKind).toBe('usage');
+    expect(r.newRuntime.anchorFlipCount ?? 0).toBe(0);
+    rt = r.newRuntime;
+    r = decide(snap(830, 100000), rt, ANCHOR_WIDE, 16, undefined, 0, anchorSample(8100, 'estimated', 7, 2.5));
     expect(r.newRuntime.anchorGrowthTokens).toBe(0);
     expect(r.newRuntime.anchorFlipCount).toBe(1);
     expect(r.newRuntime.anchorLastRho).toBe(2.5);
     expect(r.newRuntime.anchorPrevKind).toBe('estimated');
     rt = r.newRuntime;
-    r = decide(snap(830, 100000), rt, ANCHOR_WIDE, 15, undefined, 0, anchorSample(8100, 'estimated', 6));
+    r = decide(snap(860, 100000), rt, ANCHOR_WIDE, 17, undefined, 0, anchorSample(8200, 'estimated', 8));
+    // 双 estimated 不满足 A（要求双 usage），走 B：rho 2.5 × 步长 30 = 75。
     expect(r.newRuntime.anchorGrowthTokens).toBe(75);
+  });
+
+  it('stale-anchor compress round is not the zero point (2026-12-12 fix)', () => {
+    // 真实样本 3（session-779749db）形态：压缩落地后的首个 pre-step，宿主 measure()
+    // 的锚仍指向压缩前的 assistant usage，报 130653（压后真实压力 ≈79.6K + 假零点
+    // 54.8K）；下一个样本锚换新，报 79568（较上一样本 −51K，即真实缩量）。
+    // 修复前：压缩轮把 130653 当零点 → 下轮加 −51085，累计被压穿，提醒系统性迟到。
+    let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
+    let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(181786, 'usage', 1));
+    rt = r.newRuntime; // 建链轮
+    r = decide(snap(1010, 100000), rt, ANCHOR_WIDE, 11, undefined, 0, anchorSample(191000, 'usage', 2));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(9214);
+    rt = r.newRuntime;
+    // 压缩轮：样本可能是压前口径 → 不进零点，累计清零、prev 原样、挂起重锚。
+    r = decide(snap(1010, 100000), rt, ANCHOR_WIDE, 12, { compressCompleted: 1 }, 0, anchorSample(130653, 'usage', 3));
+    expect(r.decision).toBe('none');
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(191000);
+    expect(r.newRuntime.anchorPrevLogRevision).toBe(2);
+    expect(r.newRuntime.anchorResyncPending).toBe(true);
+    rt = r.newRuntime;
+    // 压后首样本：差分里含真实缩量（−51085），必须丢弃，只做重锚同步。
+    r = decide(snap(1020, 100000), rt, ANCHOR_WIDE, 13, undefined, 0, anchorSample(79568, 'usage', 4));
+    expect(r.decision).toBe('none');
+    expect(r.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(79568);
+    expect(r.newRuntime.anchorPrevLogRevision).toBe(4);
+    expect(r.newRuntime.anchorResyncPending).toBeUndefined();
+    rt = r.newRuntime;
+    // 之后照常累加，不再被负差抵消。
+    r = decide(snap(1030, 100000), rt, ANCHOR_WIDE, 14, undefined, 0, anchorSample(84000, 'usage', 5));
+    expect(r.newRuntime.anchorGrowthTokens).toBe(4432);
   });
 
   it('compress during metering-gap step: NaN sentinel then recalibration step', () => {
@@ -831,15 +878,22 @@ describe('anchor accumulation step 2.5 (§5.5)', () => {
       anchorPrevLogRevision: 2,
       anchorLastRho: 1.5,
     });
-    // 步骤 2 的 valid-meter compress 先把基线重锚为有限值 → 走重锚轮而非校准轮：
-    // growthTokens 到达判定段写入 0（非校准轮的 undefined）。
+    // 步骤 2 的 valid-meter compress 先把基线重锚为有限值 → 走压缩轮而非校准轮：
+    // growthTokens 到达判定段写入 0（非校准轮的 undefined）；锚定侧只清零挂起，
+    // prev 保持压前口径直到压后样本（2026-12-12 修正）。
     const r = decide(snap(900, 100000), rt0, ANCHOR_WIDE, 20, { compressCompleted: 1 }, 0.99, anchorSample(9000, 'usage', 3));
     expect(r.decision).toBe('none');
     expect(r.growthTokens).toBe(0);
     expect(r.newRuntime.anchorGrowthTokens).toBe(0);
-    expect(r.newRuntime.anchorPrevStepTokens).toBe(900);
+    expect(r.newRuntime.stepBaselineTokens).toBe(900);
+    expect(r.newRuntime.anchorPrevStepTokens).toBe(1000);
+    expect(r.newRuntime.anchorPrevTotalTokens).toBe(10000);
+    expect(r.newRuntime.anchorResyncPending).toBe(true);
     const r2 = decide(snap(930, 100000), r.newRuntime, ANCHOR_WIDE, 21, undefined, 0, anchorSample(9030, 'usage', 4));
-    expect(r2.newRuntime.anchorGrowthTokens).toBe(30);
+    expect(r2.newRuntime.anchorGrowthTokens).toBe(0);
+    expect(r2.newRuntime.anchorPrevTotalTokens).toBe(9030);
+    const r3 = decide(snap(960, 100000), r2.newRuntime, ANCHOR_WIDE, 22, undefined, 0, anchorSample(9060, 'usage', 5));
+    expect(r3.newRuntime.anchorGrowthTokens).toBe(30);
   });
 
   it('metering gap without compress: prev kept, recovery step spans the gap once', () => {
