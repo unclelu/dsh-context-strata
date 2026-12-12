@@ -13,9 +13,14 @@
  * 或持久 checkpoint（§10）。
  *
  * 五动作定案签名（Task 3 §4.2）：
- * - `getSnapshot(session, agent?, intent?)` — 一份不可变快照；
+ * - `getSnapshot(session, agent?, intent?, reuseCalibrateTokens?)` — 一份不可变快照；
  *   `intent='step'`（默认）增量计量，`'calibrate'` 在快照构建内调一次全量
- *   `measure()`（M-8：校准触发归快照构建，调用方永不单独调 measure）。
+ *   `measure()`；传入 `reuseCalibrateTokens` 时复用该已铸品牌总量、不再调
+ *   `measure()`（判定轮同源复用）。校准触发点登记修订（锚定计量设计 §6.4，
+ *   取代 M-8「校准触发归快照构建」单点定案）：`sampleAnchor()` 为新的校准
+ *   触发点，每 pre-step 至多一次 `measure()` 由采样面承担，命中档位后的
+ *   calibrate 快照以复用入参同源总量构建；调用方永不单独调 `measure()`，
+ *   两个触发点之外无第三处，不留双定案。
  *   一处签名扩展登记：返回 `SnapshotResult = Snapshot | (GateResult & {ok:false})`
  *   ——§4.1 硬规则 3（错误只以结构化回执越界）+ Task 6 M1 裁决（锚点缺失须回
  *   结构化失败而非裸抛/错误块表）要求此通道；原定案裸 `Snapshot` 无法表达。
@@ -63,6 +68,8 @@ import { buildSnapshot } from '../core/snapshot.js';
 import {
   mintCalibrateTokens,
   mintStepTokens,
+  type AnchorKind,
+  type AnchorSample,
   type CalibrateTokens,
   type CoreEvent,
   type CoreNodeKind,
@@ -425,30 +432,46 @@ export class HostAdapter {
   }
 
   /**
+   * tools 启发价单源（仅依赖 `session.requestHeader()`）：header 缺失、无
+   * tools 或读取/定价抛错一律 0（与拆分前 `#computeStepTokens` 内联口径
+   * 逐字一致）。`#computeStepTokens` 与 `sampleAnchor` 的 rho 分母共用。
+   */
+  #toolsTokens(session: Session): number {
+    try {
+      const header = session.requestHeader?.() as any;
+      if (header?.tools !== undefined && header?.tools !== null) {
+        return estimateToolsTokens(header);
+      }
+    } catch {
+      // 按 0 计（见方法注释）
+    }
+    return 0;
+  }
+
+  /**
    * 步进口径单源（结构修复 Task 2）：投影表面节点 tokens 和 + tools 估算，
    * 两意图共用，`getSnapshot` 恒定携带 `stepTokens`（品牌铸造点，adapter 唯一）。
    */
   #computeStepTokens(state: ProjectionState, session: Session): StepTokens {
     const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
-    let toolsTokens = 0;
-    try {
-      const header = session.requestHeader?.() as any;
-      if (header?.tools !== undefined && header?.tools !== null) {
-        toolsTokens = estimateToolsTokens(header);
-      }
-    } catch {
-      toolsTokens = 0;
-    }
-    return mintStepTokens(surfaceTokens + toolsTokens);
+    return mintStepTokens(surfaceTokens + this.#toolsTokens(session));
   }
 
   /**
    * 一份快照（§4.2）：`stepTokens` 恒定携带（步进口径，`#computeStepTokens` 单源）；
    * `intent='calibrate'` 额外计算 `calibrateTokens`（全量 `measure().totalTokens`，
-   * 快照构建内唯一校准点）。窗口恒取 tokenMeter contextPressure 面（缺配/缺失 →
+   * 快照构建内校准点之一，另一触发点为 `sampleAnchor`，见文件头 §6.4 登记）。
+   * 传入 `reuseCalibrateTokens` 时以该已铸品牌值填 `meter.calibrateTokens`、
+   * 不再调 `measure()`（判定轮复用采样面同源总量）；不传时行为与既有逐字一致。
+   * 窗口恒取 tokenMeter contextPressure 面（缺配/缺失 →
    * meter 不带窗口）。锚点缺失等投影错误回结构化失败（M1），不抛裸异常、不返回错误块表。
    */
-  getSnapshot(session: Session, agent?: AgentLike, intent: 'step' | 'calibrate' = 'step'): SnapshotResult {
+  getSnapshot(
+    session: Session,
+    agent?: AgentLike,
+    intent: 'step' | 'calibrate' = 'step',
+    reuseCalibrateTokens?: CalibrateTokens,
+  ): SnapshotResult {
     try {
       if (this.#handle === undefined) {
         return {
@@ -475,16 +498,22 @@ export class HostAdapter {
       const stepTokens = this.#computeStepTokens(state, session);
       let calibrateTokens: CalibrateTokens | undefined;
       if (intent === 'calibrate') {
-        // Minor-7：校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
-        if (typeof this.#tokenMeter?.measure !== 'function') {
-          return {
-            ok: false,
-            code: 'TOKEN_METER_UNAVAILABLE',
-            detail: 'tokenMeter service not available for calibrate measure',
-            retryable: true,
-          };
+        if (reuseCalibrateTokens !== undefined) {
+          // 复用已铸总量：判定轮已由 sampleAnchor 调过一次 measure，
+          // 此处不再调（至多一次不变式）；tokenMeter 缺配亦不阻断。
+          calibrateTokens = reuseCalibrateTokens;
+        } else {
+          // Minor-7：校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
+          if (typeof this.#tokenMeter?.measure !== 'function') {
+            return {
+              ok: false,
+              code: 'TOKEN_METER_UNAVAILABLE',
+              detail: 'tokenMeter service not available for calibrate measure',
+              retryable: true,
+            };
+          }
+          calibrateTokens = mintCalibrateTokens(this.#tokenMeter.measure(session).totalTokens as number);
         }
-        calibrateTokens = mintCalibrateTokens(this.#tokenMeter.measure(session).totalTokens as number);
       }
 
       return buildSnapshot(
@@ -507,6 +536,78 @@ export class HostAdapter {
       }
       const detail = err instanceof Error ? err.message : String(err);
       return { ok: false, code: 'PROJECTION_READ_FAILED', detail, retryable: true };
+    }
+  }
+
+  /**
+   * 锚定采样面（锚定计量设计 §5.1/§5.3）：调一次 `measure(session)`（不传
+   * header）转译为 `AnchorSample`；measure-only，不依赖投影 handle。
+   * 返回粒度定案：`measure` 缺配（非函数）或抛错、`totalTokens` 非有限 →
+   * 整样本 `null`；样本结构成立但 usage 某桶非有限或 rho 分母不可用 →
+   * 仅 `rhoAnchor` 置 `undefined`（键不建），样本保留。`kind='usage'` 时
+   * 提取四桶（cache 字段 `?? 0`），prompt 侧量（input+cacheRead+cacheWrite，
+   * 三桶有限时）存 `usagePromptTokens`；`rhoAnchor` 仅 `kind='usage'` 且
+   * 分母 > 0 时定义：usageTotal / ((surfaceTokens-surfaceDeltaTokens) +
+   * toolsTokensNow)（与官方 guard 同配对，§5.3）。adapter 只给原始值，
+   * rho 净化/clamp 在核心层。不抛异常。
+   */
+  sampleAnchor(session: Session): AnchorSample | null {
+    try {
+      const meter = this.#tokenMeter;
+      if (typeof meter?.measure !== 'function') return null;
+      const measurement = meter.measure(session) as {
+        totalTokens?: unknown;
+        logRevision?: unknown;
+        baseline?: {
+          kind?: unknown;
+          usage?: {
+            inputTokens?: unknown;
+            outputTokens?: unknown;
+            cacheReadTokens?: unknown;
+            cacheWriteTokens?: unknown;
+          } | null;
+        } | null;
+        surfaceTokens?: unknown;
+        surfaceDeltaTokens?: unknown;
+      } | null | undefined;
+      const totalTokens = measurement?.totalTokens;
+      if (typeof totalTokens !== 'number' || !Number.isFinite(totalTokens)) return null;
+      const baseline = measurement?.baseline;
+      const rawKind = baseline?.kind;
+      const kind: AnchorKind = rawKind === 'usage'
+        ? 'usage'
+        : rawKind === 'estimated'
+          ? 'estimated'
+          : 'none';
+      const sample: AnchorSample = {
+        total: mintCalibrateTokens(totalTokens),
+        kind,
+        logRevision: measurement?.logRevision as number,
+      };
+      if (kind !== 'usage') return sample;
+      const usage = baseline?.usage;
+      if (usage === undefined || usage === null || typeof usage !== 'object') return sample;
+      const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+      const inputTokens = usage.inputTokens;
+      const outputTokens = usage.outputTokens;
+      const cacheReadTokens = usage.cacheReadTokens ?? 0;
+      const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
+      // prompt 侧三桶有限才建 usagePromptTokens（output 非有限不污染 prompt 侧）
+      if (finite(inputTokens) && finite(cacheReadTokens) && finite(cacheWriteTokens)) {
+        sample.usagePromptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+      }
+      if (!finite(inputTokens) || !finite(cacheReadTokens) || !finite(cacheWriteTokens) || !finite(outputTokens)) {
+        return sample;
+      }
+      const surfaceTokens = measurement?.surfaceTokens;
+      const surfaceDeltaTokens = measurement?.surfaceDeltaTokens;
+      if (!finite(surfaceTokens) || !finite(surfaceDeltaTokens)) return sample;
+      const denominator = (surfaceTokens - surfaceDeltaTokens) + this.#toolsTokens(session);
+      if (!Number.isFinite(denominator) || denominator <= 0) return sample;
+      sample.rhoAnchor = (inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens) / denominator;
+      return sample;
+    } catch {
+      return null;
     }
   }
 

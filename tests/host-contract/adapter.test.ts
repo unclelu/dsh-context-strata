@@ -21,9 +21,14 @@
  *   可见；subagent 会话（origin:'subagent'）同权——工具可见 + pre-step 正常
  *   调度（2026-12-11 用户定案反转旧排除定案）。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
-import { ProjectionAnchorError, reduceEvents, STRATA_COMPACTION_ID_PREFIX } from '../../src/core/projection.js';
+import {
+  emptyProjectionState,
+  ProjectionAnchorError,
+  reduceEvents,
+  STRATA_COMPACTION_ID_PREFIX,
+} from '../../src/core/projection.js';
 import { createSessionRuntime, decide } from '../../src/core/scheduler.js';
 import { mintCalibrateTokens, mintStepTokens, type Snapshot } from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
@@ -979,5 +984,287 @@ describe('ContextStrata inject declaration (link install activation)', () => {
       expect.arrayContaining(['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents']),
     );
     probeLog('[LINK] ContextStrata.inject covers sessionProjections/systemPrompt/tools/tokenMeter/agents');
+  });
+});
+
+// ── Task 3（锚定采样面）：sampleAnchor 五形态 mock + tools helper 等价 +
+// getSnapshot 复用计数 + real-stack 不变式。mock 面以可控 stub tokenMeter
+// 构造（adapter 经鸭子类型取 (ctx as any).tokenMeter），不改 adapter 取法；
+// sampleAnchor 为 measure-only，不依赖投影 handle（stub ctx 无 handle）。
+describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
+  /** stub ctx 适配器：tokenMeter 经 (ctx as any).tokenMeter 鸭子面注入。 */
+  const stubAdapter = (tokenMeter: unknown, handle?: unknown) =>
+    new HostAdapter({ tokenMeter } as never, handle as never);
+
+  const stubSession = (header: unknown = {}) => ({ requestHeader: () => header }) as any;
+
+  /** 宿主 estimateToolsTokens 口径（克隆 estimate.ts：ceil(JSON 长度/4)+块开销4）。 */
+  const hostToolsPrice = (tools: unknown[]): number => Math.ceil(JSON.stringify(tools).length / 4) + 4;
+
+  const usageMeasurement = (usage: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+    logRevision: 42,
+    baseline: { kind: 'usage', tokens: 999, usage },
+    surfaceDeltaTokens: 30,
+    surfaceTokens: 180,
+    totalTokens: 260,
+    nodes: [],
+    ...over,
+  });
+
+  it('sampleAnchor maps usage kind with rho via guard-aligned pairing', async () => {
+    // guard 同配对（§5.3）：分子=usage 总量（含 output），分母=锚表面价
+    // （surfaceTokens-surfaceDeltaTokens，含锚次助手启发价）+当前 tools 价。
+    const tools = [{ name: 'probe_tool', description: 'anchor sampling probe tool schema padding' }];
+    const measure = vi.fn((_session: unknown) => usageMeasurement({
+      inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: 25,
+    }));
+    const adapter = stubAdapter({ measure });
+    const session = stubSession({ tools });
+
+    const sample = adapter.sampleAnchor(session);
+    expect(sample).not.toBeNull();
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(measure.mock.calls[0]?.[0]).toBe(session);
+    expect(measure.mock.calls[0]).toHaveLength(1); // 不传 header
+    expect(sample?.kind).toBe('usage');
+    expect(Number(sample?.total)).toBe(260);
+    expect(sample?.logRevision).toBe(42);
+    expect(sample?.usagePromptTokens).toBe(175); // 100+50+25，不含 output
+    const expectedRho = 200 / ((180 - 30) + hostToolsPrice(tools)); // 分子含 output 25
+    expect(sample?.rhoAnchor).toBeCloseTo(expectedRho, 12);
+    // prompt 侧分子（175）或仅表面分母（150）都会偏离期望值，钉住配对口径
+    expect(sample?.rhoAnchor).not.toBeCloseTo(175 / ((180 - 30) + hostToolsPrice(tools)), 6);
+  });
+
+  it('sampleAnchor: surfaceTokens - surfaceDeltaTokens identity, cache fields ?? 0', async () => {
+    // cacheRead/cacheWrite 缺失按 ?? 0；锚表面经恒等式反推（180-30 形态的
+    // 小数：surface=120, delta=20 → 锚价 100，rho=100/100=1；误用 surface
+    // 本体 120 作分母将得 0.833…）。
+    const measure = vi.fn(() => usageMeasurement(
+      { inputTokens: 80, outputTokens: 20 },
+      { surfaceTokens: 120, surfaceDeltaTokens: 20, totalTokens: 111, logRevision: 7 },
+    ));
+    const adapter = stubAdapter({ measure });
+    const sample = adapter.sampleAnchor(stubSession());
+    expect(sample?.kind).toBe('usage');
+    expect(sample?.usagePromptTokens).toBe(80);
+    expect(sample?.rhoAnchor).toBe(1);
+    expect(Number(sample?.total)).toBe(111);
+    expect(sample?.logRevision).toBe(7);
+  });
+
+  it('sampleAnchor: non-finite usage bucket drops only rho, keeps sample', async () => {
+    // output 桶非有限：rho 丢弃，样本保留（kind/total 可供 A 分支），
+    // prompt 侧三桶有限故 usagePromptTokens 保留（与 spike-s13 同判据）。
+    const byOutput = stubAdapter({
+      measure: () => usageMeasurement({
+        inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: Number.NaN,
+      }),
+    });
+    const s1 = byOutput.sampleAnchor(stubSession());
+    expect(s1).not.toBeNull();
+    expect(s1?.kind).toBe('usage');
+    expect(Number(s1?.total)).toBe(260);
+    expect(s1?.rhoAnchor).toBeUndefined();
+    expect(s1?.usagePromptTokens).toBe(175);
+
+    // prompt 侧桶非有限：rho 与 prompt 均不可信（同丢），样本其余字段保留。
+    const byInput = stubAdapter({
+      measure: () => usageMeasurement({
+        inputTokens: Number.POSITIVE_INFINITY, cacheReadTokens: 50, outputTokens: 25,
+      }),
+    });
+    const s2 = byInput.sampleAnchor(stubSession());
+    expect(s2?.kind).toBe('usage');
+    expect(Number(s2?.total)).toBe(260);
+    expect(s2?.rhoAnchor).toBeUndefined();
+    expect(s2?.usagePromptTokens).toBeUndefined();
+
+    // 分母不可用（锚价 0 且无 tools / surface 非有限）：仅 rho 丢弃。
+    const zeroDenom = stubAdapter({
+      measure: () => usageMeasurement(
+        { inputTokens: 10, outputTokens: 5 },
+        { surfaceTokens: 30, surfaceDeltaTokens: 30 },
+      ),
+    });
+    const s3 = zeroDenom.sampleAnchor(stubSession());
+    expect(s3?.rhoAnchor).toBeUndefined();
+    expect(s3?.usagePromptTokens).toBe(10);
+    const nanSurface = stubAdapter({
+      measure: () => usageMeasurement(
+        { inputTokens: 10, outputTokens: 5 },
+        { surfaceTokens: Number.NaN },
+      ),
+    });
+    expect(nanSurface.sampleAnchor(stubSession())?.rhoAnchor).toBeUndefined();
+
+    // usage kind 但 usage 对象缺失：rho/prompt 同丢，样本保留。
+    const noUsage = stubAdapter({
+      measure: () => ({
+        logRevision: 3,
+        baseline: { kind: 'usage', tokens: 10 },
+        surfaceDeltaTokens: 1, surfaceTokens: 11, totalTokens: 12, nodes: [],
+      }),
+    });
+    const s5 = noUsage.sampleAnchor(stubSession());
+    expect(s5?.kind).toBe('usage');
+    expect(s5?.rhoAnchor).toBeUndefined();
+    expect(s5?.usagePromptTokens).toBeUndefined();
+  });
+
+  it('sampleAnchor: missing/throwing measure returns null without throwing', async () => {
+    const session = stubSession();
+    // 缺配：tokenMeter 未装配 / measure 非函数
+    expect(stubAdapter(undefined).sampleAnchor(session)).toBeNull();
+    expect(stubAdapter({}).sampleAnchor(session)).toBeNull();
+    expect(stubAdapter({ measure: 'not-a-function' }).sampleAnchor(session)).toBeNull();
+    // 抛错：整样本 null，不抛异常穿透
+    const throwing = stubAdapter({
+      measure: () => { throw new Error('measure boom'); },
+    });
+    expect(() => throwing.sampleAnchor(session)).not.toThrow();
+    expect(throwing.sampleAnchor(session)).toBeNull();
+    // totalTokens 非有限 → null
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
+      const badTotal = stubAdapter({
+        measure: () => usageMeasurement({ inputTokens: 1, outputTokens: 1 }, { totalTokens: bad }),
+      });
+      expect(badTotal.sampleAnchor(session)).toBeNull();
+    }
+  });
+
+  it('sampleAnchor: estimated/none kinds carry no rho or prompt tokens', async () => {
+    const estimated = stubAdapter({
+      measure: () => ({
+        logRevision: 11,
+        baseline: { kind: 'estimated', tokens: 90 },
+        surfaceDeltaTokens: 5, surfaceTokens: 95, totalTokens: 95, nodes: [],
+      }),
+    });
+    const s1 = estimated.sampleAnchor(stubSession());
+    expect(s1?.kind).toBe('estimated');
+    expect(Number(s1?.total)).toBe(95);
+    expect(s1?.logRevision).toBe(11);
+    expect(s1?.rhoAnchor).toBeUndefined();
+    expect(s1?.usagePromptTokens).toBeUndefined();
+
+    const none = stubAdapter({
+      measure: () => ({
+        logRevision: 0,
+        baseline: { kind: 'none', tokens: 0 },
+        surfaceDeltaTokens: 0, surfaceTokens: 0, totalTokens: 0, nodes: [],
+      }),
+    });
+    const s2 = none.sampleAnchor(stubSession());
+    expect(s2?.kind).toBe('none');
+    expect(Number(s2?.total)).toBe(0);
+    expect(s2?.rhoAnchor).toBeUndefined();
+    expect(s2?.usagePromptTokens).toBeUndefined();
+  });
+
+  it('toolsTokens helper keeps stepTokens values identical after split', async () => {
+    // 期望取自拆分前 #computeStepTokens 行为：表面节点 tokens 和 +
+    // estimateToolsTokens(header)（header 无 tools/读取抛错 → 0）。
+    const handleWith = (nodes: { seq: number; kind: 'user' | 'assistant'; tokens: number }[]) => ({
+      stateOf: () => ({ ...emptyProjectionState(), surfaceNodes: nodes, historyNodes: nodes }),
+    }) as never;
+    const nodes = [
+      { seq: 1, kind: 'user' as const, tokens: 100 },
+      { seq: 2, kind: 'assistant' as const, tokens: 250 },
+    ];
+    const tools = [{ name: 'probe_tool', description: 'split equivalence probe' }];
+    const adapter = stubAdapter({}, handleWith(nodes));
+
+    const withTools = asSnap(adapter.getSnapshot(stubSession({ tools })));
+    expect(Number(withTools.meter.stepTokens)).toBe(350 + hostToolsPrice(tools));
+    const noTools = asSnap(adapter.getSnapshot(stubSession({})));
+    expect(Number(noTools.meter.stepTokens)).toBe(350);
+    const emptyTools = asSnap(adapter.getSnapshot(stubSession({ tools: [] })));
+    expect(Number(emptyTools.meter.stepTokens)).toBe(350);
+    const throwingHeader = asSnap(adapter.getSnapshot({
+      requestHeader: () => { throw new Error('header boom'); },
+    } as any));
+    expect(Number(throwingHeader.meter.stepTokens)).toBe(350);
+  });
+
+  it('getSnapshot calibrate with reuse token does not call measure again', async () => {
+    // stub 计数锁定：判定轮 sampleAnchor 调一次 measure 后，calibrate
+    // 意图带复用总量再调 getSnapshot 不得增计；不带复用则照常调一次。
+    const measure = vi.fn(() => usageMeasurement({
+      inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: 25,
+    }));
+    const handle = { stateOf: () => emptyProjectionState() } as never;
+    const adapter = stubAdapter({ measure }, handle);
+    const session = stubSession();
+
+    const sample = adapter.sampleAnchor(session);
+    expect(sample).not.toBeNull();
+    expect(measure).toHaveBeenCalledTimes(1);
+
+    const reused = asSnap(adapter.getSnapshot(session, undefined, 'calibrate', sample!.total));
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(Number(reused.meter.calibrateTokens)).toBe(Number(sample!.total));
+
+    const fresh = asSnap(adapter.getSnapshot(session, undefined, 'calibrate'));
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(Number(fresh.meter.calibrateTokens)).toBe(260);
+
+    // step 意图不消费复用值、不调 measure、不携带 calibrateTokens。
+    const stepped = asSnap(adapter.getSnapshot(session, undefined, 'step', sample!.total));
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(stepped.meter.calibrateTokens).toBeUndefined();
+  });
+
+  it('real-stack invariant: installed tokenMeter sample identity and legal kind', async () => {
+    const { host, adapter, meter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      const { session } = await createProbeSession('t3-real-anchor');
+      appendSystem(session);
+      appendRequestHeader(session);
+      append1(session, ['turn/start', { turn: 0 }]);
+      appendExchange(session, host, { turn: 0, step: 1, userText: 'real stack anchor user', assistantText: 'real stack anchor reply' });
+      appendExchange(session, host, { turn: 0, step: 2, userText: 'second real user text', assistantText: 'second real reply' });
+      append1(session, ['turn/end', { turn: 0 }]);
+
+      const sample = adapter.sampleAnchor(session);
+      expect(sample).not.toBeNull();
+      // 安装版 measure 真值面（测试侧二次调用仅作 oracle 对照）
+      const measurement = meter.measure(session) as any;
+      expect(['usage', 'estimated', 'none']).toContain(sample!.kind);
+      expect(sample!.kind).toBe(measurement.baseline.kind);
+      expect(Number(sample!.total)).toBe(measurement.totalTokens);
+      expect(sample!.logRevision).toBe(measurement.logRevision);
+      // 恒等式：totalTokens = max(0, baseline.tokens + surfaceDeltaTokens)
+      expect(measurement.totalTokens).toBe(
+        Math.max(0, measurement.baseline.tokens + measurement.surfaceDeltaTokens),
+      );
+      if (sample!.kind === 'usage') {
+        const usage = measurement.baseline.usage;
+        const prompt = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+        expect(sample!.usagePromptTokens).toBe(prompt);
+        const toolsNow = (() => {
+          try {
+            const header = session.requestHeader?.();
+            return header?.tools ? hostToolsPrice(header.tools) : 0;
+          } catch {
+            return 0;
+          }
+        })();
+        const denom = (measurement.surfaceTokens - measurement.surfaceDeltaTokens) + toolsNow;
+        const usageTotal = prompt + usage.outputTokens;
+        if (denom > 0) {
+          expect(sample!.rhoAnchor).toBeCloseTo(usageTotal / denom, 12);
+        } else {
+          expect(sample!.rhoAnchor).toBeUndefined();
+        }
+      } else {
+        expect(sample!.rhoAnchor).toBeUndefined();
+        expect(sample!.usagePromptTokens).toBeUndefined();
+      }
+      probeLog('[T3] real-stack anchor sample: kind=', sample!.kind,
+        'total=', sample!.total, 'logRevision=', sample!.logRevision);
+    } finally {
+      await dispose();
+    }
   });
 });
