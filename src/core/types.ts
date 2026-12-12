@@ -96,6 +96,27 @@ export function mintCalibrateTokens(n: number): CalibrateTokens {
 }
 
 /**
+ * G6 摘要长度下限常数单源（§5.3.1）：render footer、工具描述与门判定共用下限
+ * 公式，避免多份手抄源分叉。定义域 = 源 tokens；与 shadow 计量同源于
+ * `tokens×4` 字符代理（和核心计量 `ceil(len/4)` 互逆）。
+ */
+export const MIN_SUMMARY_CHARS = 50;
+
+/** 源字符数代理系数：tokens×4（与核心 ceil(len/4) 计量互逆）。 */
+export const SOURCE_CHARS_PER_TOKEN = 4;
+
+/** 公式下限费率：源字符 ×1%。 */
+export const G6_FLOOR_RATE = 0.01;
+
+/** 警告带下沿：trim 长 / floor < 该值硬拒，[该值, 1) 警告放行（探针定格 0.65）。 */
+export const G6_WARNING_RATE = 0.65;
+
+/** 摘要长度下限（字符）：max(50, ceil(源 tokens × 4 × 1%))，与现行下限恒等。 */
+export function summaryFloorChars(sourceTokens: number): number {
+  return Math.max(MIN_SUMMARY_CHARS, Math.ceil(sourceTokens * SOURCE_CHARS_PER_TOKEN * G6_FLOOR_RATE));
+}
+
+/**
  * 一次判定使用的不可变快照（设计 §4.1 硬规则 1：一份快照走到底）。
  * `bridge`：当前存活的 surface 块 ↔ 其组成的 history 块集合。
  * `counts`/`compressTransactions` 为 Task 6 增补的必备字段（M-1 计数贯通），

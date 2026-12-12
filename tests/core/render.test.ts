@@ -17,7 +17,7 @@ import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
 import { computeProtectedBlocks, maxBenefitInterval, renderNudgeList, renderStatus } from '../../src/core/render.js';
 import { createSessionRuntime, type SessionRuntime } from '../../src/core/scheduler.js';
-import { mintCalibrateTokens, mintStepTokens } from '../../src/core/types.js';
+import { mintCalibrateTokens, mintStepTokens, summaryFloorChars } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCompactionEnd,
@@ -440,6 +440,45 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与子集口
     const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
     expect(text).toContain('of window');
     expect(text).toContain('%');
+  });
+});
+
+describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定同源 summaryFloorChars）', () => {
+  it('含 footer 行且行内数字 = summaryFloorChars(可压总量)（同源函数算期望、逐字断言）；位置在块清单后、submitHint 前', () => {
+    const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+    const protectedIds = computeProtectedBlocks(snap, cfg);
+    const compressible = snap.surfaceBlocks
+      .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
+      .reduce((sum, b) => sum + b.tokens, 0);
+    expect(compressible).toBeGreaterThan(0);
+    const expectedZh = `摘要长度参考：全压约需 ${summaryFloorChars(compressible)} 字符（子集按比例；下限公式见 context_compress 工具说明）。`;
+    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
+    expect(zh).toContain(expectedZh);
+    const zhLines = zh.split('\n');
+    const footerIdx = zhLines.findIndex((l) => l.includes('摘要长度参考'));
+    const submitIdx = zhLines.findIndex((l) => l.includes('已消费完的区间可以先提交'));
+    expect(footerIdx).toBeGreaterThanOrEqual(0);
+    expect(submitIdx).toBeGreaterThan(footerIdx);
+
+    const expectedEn = `Summary length reference: compressing everything needs about ${summaryFloorChars(compressible)} characters (scale proportionally for subsets; see the context_compress tool description for the floor formula).`;
+    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
+    expect(en).toContain(expectedEn);
+  });
+
+  it('可压总量为 0（全块受保护）时 footer 行缺席', () => {
+    const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+    // preserveRecentBlocks 足够大覆盖全部非检查点块 + 最新检查点块 → 可压总量 0
+    const cfg = { ...CONFIG, preserveRecentBlocks: 99 };
+    const protectedIds = computeProtectedBlocks(snap, cfg);
+    const compressible = snap.surfaceBlocks
+      .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
+      .reduce((sum, b) => sum + b.tokens, 0);
+    expect(compressible).toBe(0);
+    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
+    expect(zh).not.toContain('摘要长度参考');
+    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
+    expect(en).not.toContain('Summary length reference');
   });
 });
 

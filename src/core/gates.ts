@@ -53,12 +53,16 @@
  *   同锁多区间各报一次。
  * - G5 尾区集合复用 render 的 `computeProtectedBlocks` 单源（最近 K 个非
  *   检查点块 + 最新检查点块，§8.5 G5），不在门内复制第二份派生。
- * - G6 源量代理：Snapshot 无原文字符数，只有块 tokens。源字符数以
- *   `tokens×4` 估算（与核心计量 `ceil(len/4)` 互逆；真实链路 tokens 含
- *   宿主 framing 开销，代理偏高 → 下限偏严，fail-safe 方向）。下限
- *   `max(50, ceil(源字符×1%))`，摘要长度取 `trim()` 后字符数；长于源量
- *   严格大于才警告，等于不警告。区间不可解析（G8 主责）时 G6 只判
- *   50 字符绝对下限、不报警告。
+ * - G6 源量代理与三分判定（§5.3.1）：常数与 `summaryFloorChars` 单源于
+ *   `types.ts`（本文件仅 re-export 保既有 import 路径零破坏）。Snapshot 无
+ *   原文字符数，只有块 tokens，源字符数以 `tokens×4` 估算（与核心计量
+ *   `ceil(len/4)` 互逆；真实链路 tokens 含宿主 framing 开销，代理偏高 →
+ *   下限偏严，fail-safe 方向）。下限 `floor = max(50, ceil(源字符×1%))`，
+ *   摘要长度取 `trim()` 后字符数；以比值计三分：`< G6_WARNING_RATE (0.65)`
+ *   硬拒、警告带内放行并产 `SUMMARY_NEAR_FLOOR`、`≥1` 干净放行；长于源量
+ *   严格大于才警告（`SUMMARY_LONGER_THAN_SOURCE`），等于不警告，与近失警告
+ *   互斥（先近失）。区间不可解析（G8 主责）时 G6 只判 50 字符绝对下限、
+ *   不报警告。
  * - G3/G8 分工：未解析（块号畸形/不存在/重复/空 span）的越界根因单码主归
  *   G8 `STALE_REF`（避免同因双报）；G3 只判已解析区间的 `RANGE_INVERTED`
  *   与区间间 `RANGE_OVERLAP`（重复区间计入重叠，报在后出现的 rangeIndex）。
@@ -75,6 +79,12 @@ import type {
   Snapshot,
   SurfaceBlock,
   SurfaceBlockId,
+} from './types.js';
+import {
+  G6_WARNING_RATE,
+  MIN_SUMMARY_CHARS,
+  SOURCE_CHARS_PER_TOKEN,
+  summaryFloorChars,
 } from './types.js';
 
 /** 校验门编号（管线顺序即 §8.5 表序）。 */
@@ -100,11 +110,8 @@ export type RunGatesResult =
   | { ok: true; warnings: GateWarning[] }
   | { ok: false; failures: GateFailure[]; warnings: GateWarning[] };
 
-/** 模块摘要长度下限中的绝对值项（§8.5 G6 公式：max(50, 源×1%)）。 */
-export const MIN_SUMMARY_CHARS = 50;
-
-/** 源字符数代理系数：tokens×4（与核心 ceil(len/4) 计量互逆，见文件头定案）。 */
-export const SOURCE_CHARS_PER_TOKEN = 4;
+/** G6 常数与下限函数单源于 types.ts（§5.3.1）；此处 re-export 保既有 import 路径（`core/gates.js`）零破坏。 */
+export { G6_FLOOR_RATE, G6_WARNING_RATE, MIN_SUMMARY_CHARS, SOURCE_CHARS_PER_TOKEN, summaryFloorChars } from './types.js';
 
 /** 单区间解析结果（runGates 预计算后供各门共享，避免逐门重复找块）。 */
 export interface RangeResolution {
@@ -394,14 +401,25 @@ const gateG6: Gate = {
     }
     const sourceTokens = blocks.reduce((sum, b) => sum + b.tokens, 0);
     const sourceCharsEst = sourceTokens * SOURCE_CHARS_PER_TOKEN;
-    const floor = Math.max(MIN_SUMMARY_CHARS, Math.ceil(sourceCharsEst * 0.01));
-    if (trimmedLen < floor) {
+    const floor = summaryFloorChars(sourceTokens);
+    // 硬拒 iff trimmedLen / floor < G6_WARNING_RATE；用交叉乘法整数比较
+    // （trimmedLen*1000 < floor*650，等价于 ratio < 0.65）避免浮点边界误差，
+    // 如 floor=100 时 64 拒、65 进警告带，floor=50 时 32 拒、33 进警告带。
+    const warningNumerator = Math.round(G6_WARNING_RATE * 1000);
+    if (trimmedLen * 1000 < floor * warningNumerator) {
       const why = trimmedLen === 0 ? 'summary is empty; ' : '';
       return outcome([fail(
         'SUMMARY_TOO_SHORT',
         `${why}summary length ${trimmedLen} is below minimum ${floor} (max(50, 1% of ~${sourceCharsEst} source chars))`,
         true,
       )]);
+    }
+    if (trimmedLen < floor) {
+      const ratio = trimmedLen / floor;
+      return outcome([], [{
+        code: 'SUMMARY_NEAR_FLOOR',
+        detail: `summary length ${trimmedLen} is near the minimum ${floor} (ratio ${ratio.toFixed(2)} of floor; est. from ${sourceTokens} tokens); accepted with warning`,
+      }]);
     }
     if (trimmedLen > sourceCharsEst) {
       return outcome([], [{
@@ -477,7 +495,7 @@ export const GATES: readonly Gate[] = [
 /**
  * 对全部区间跑一遍门管线（纯函数，无副作用）。
  * failures 按 rangeIndex 聚合、区间序 × 门序排列，单区间多门失败全报；
- * warnings 独立通道（G6 长于源量），成功/失败两侧均携带、永不阻断。
+ * warnings 独立通道（G6 长于源量/近失下限），成功/失败两侧均携带、永不阻断。
  * 空 ranges 真空通过。门内异常只有 G1 助手抛错被捕获映射（§8.5 G1），
  * 其余门抛错即缺陷信号、原样穿透（不静默吞）。
  */

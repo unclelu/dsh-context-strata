@@ -226,6 +226,13 @@ export interface FourConnectedOptions {
   baseSeq: number;
   turn: number | null;
   summaryText: string;
+  /**
+   * Checkpoint (`user/message`) text when it diverges from the summary
+   * event text. Defaults to `summaryText` (all pre-existing probes keep
+   * the identical-two-copies shape). Retrieval-index contract probe uses
+   * a divergent value (pure summary + suffix line).
+   */
+  checkpointText?: string;
   provider?: string;
   model?: string;
   shadowedTokenCount?: number;
@@ -250,6 +257,7 @@ export function buildFourConnected(opts: FourConnectedOptions): AppendInput[] {
     ? shadowed
     : [startSeq, summarySeq, ...shadowed];
   const summary = [{ type: 'text', text: opts.summaryText }];
+  const checkpoint = [{ type: 'text', text: opts.checkpointText ?? opts.summaryText }];
   return [
     ['compaction/start', { compactionId: host.CompactionId(opts.compactionId), turn: opts.turn }],
     ['compaction/summary', {
@@ -264,7 +272,8 @@ export function buildFourConnected(opts: FourConnectedOptions): AppendInput[] {
     }],
     ['user/message',
       host.createUserMessage({
-        content: summary,
+        // distinct copy: deep-frozen by the host, must not alias the summary payload
+        content: checkpoint,
         source: host.compactCheckpointSource(host.CompactionId(opts.compactionId)),
       }),
       {

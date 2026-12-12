@@ -25,6 +25,7 @@ export interface NudgeTexts {
   uncompressibleMark: string;
   tierLabel: string;
   maxBenefitLabel: string;
+  summaryFloorHint: string;
   submitHint: string;
   effectiveHint: string;
   tokensUnit: string;
@@ -71,10 +72,11 @@ const ZH_SECTION = [
   'PTC 预设下不要直调顶层工具：经 `run_code` 以子调用形式调用同名工具（`context_compress`、`context_status` 等）。',
   '',
   '### 摘要写法',
-  '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。',
+  '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。摘要长度下限见 context_compress 工具说明，提交前自检。',
   '',
   '### 恢复面',
   '被压原文不会消失：用 `context_retrieve` 按历史块号 `hN` 取回，也可以用 `context_search` 全局搜索定位。未知就先查，不要猜。',
+  '检查点末尾的 [originals: hX..hY · context_retrieve] 行是插件附带的原文定位：hX..hY 是被该检查点压掉的原文块范围，需要细节时按 hN 取回。',
 ].join('\n');
 
 const EN_SECTION = [
@@ -86,18 +88,19 @@ const EN_SECTION = [
   'Under the PTC preset do not call top-level tools directly: invoke the same-named tools as subcalls inside `run_code` (`context_compress`, `context_status`, etc.).',
   '',
   '### Writing summaries',
-  'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information.',
+  'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information. Check the summary length floor in the context_compress tool description before submitting.',
   '',
   '### Recovery surface',
   'Compressed originals are not gone: use `context_retrieve` with history block ids `hN` to fetch them back, or `context_search` to search globally. When unsure, look it up — do not guess.',
+  'The [originals: hX..hY · context_retrieve] line appended to a checkpoint is a plugin locator: hX..hY is the range of original blocks that checkpoint replaced; retrieve by hN when you need the details.',
 ].join('\n');
 
 const ZH: PromptTexts = {
   section: ZH_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: '上下文增长提醒：自上次提醒以来增长约 {growth} tokens，已达到提醒阈值 {threshold}。下列区间为压缩候选——只需提交其中已消费完的子集，未消费完的保留，后续提醒会再列出。',
-    regularTitlePlain: '上下文增长提醒：下列区间为压缩候选——只需提交其中已消费完的子集，未消费完的保留，后续提醒会再列出。',
+    regularTitle: '上下文增长提醒：自上次提醒以来增长约 {growth} tokens，已达到提醒阈值 {threshold}。下列区间为压缩候选——其中已消费完的可以先行提交，未消费完的保留，后续提醒会再列出。',
+    regularTitlePlain: '上下文增长提醒：下列区间为压缩候选——其中已消费完的可以先行提交，未消费完的保留，后续提醒会再列出。',
     emergencyTitle: '上下文即将触顶——请先压缩再继续工作。',
     escalatedLine: '已连续忽略提醒 {streak} 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。',
     pressureLabel: '当前压力',
@@ -108,7 +111,8 @@ const ZH: PromptTexts = {
     uncompressibleMark: '不可压',
     tierLabel: 'tier',
     maxBenefitLabel: '收益最大区间（优先处理）：',
-    submitHint: '只需提交已消费完的区间（可为子集），多个区间用一次 context_compress 批量提交；未消费完的保留。',
+    summaryFloorHint: '摘要长度参考：全压约需 {chars} 字符（子集按比例；下限公式见 context_compress 工具说明）。',
+    submitHint: '已消费完的区间可以先提交，多个区间用一次 context_compress 批量提交；未消费完的保留。',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
   },
@@ -139,8 +143,8 @@ const EN: PromptTexts = {
   section: EN_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: 'Context growth reminder: growth since the last reminder is about {growth} tokens, reaching the reminder threshold {threshold}. The ranges below are compression candidates — submit only the consumed subset; keep the rest for a later reminder.',
-    regularTitlePlain: 'Context growth reminder: the ranges below are compression candidates — submit only the consumed subset; keep the rest for a later reminder.',
+    regularTitle: 'Context growth reminder: growth since the last reminder is about {growth} tokens, reaching the reminder threshold {threshold}. The ranges below are compression candidates — submit the already-consumed subset when ready; keep the rest for a later reminder.',
+    regularTitlePlain: 'Context growth reminder: the ranges below are compression candidates — submit the already-consumed subset when ready; keep the rest for a later reminder.',
     emergencyTitle: 'Context nearly exhausted — compress before continuing your work.',
     escalatedLine: 'Ignored {streak} nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin\'s structured summaries or retrieval surface.',
     pressureLabel: 'Current pressure',
@@ -151,7 +155,8 @@ const EN: PromptTexts = {
     uncompressibleMark: 'uncompressible',
     tierLabel: 'tier',
     maxBenefitLabel: 'Largest-benefit range (handle first):',
-    submitHint: 'Submit only the consumed ranges (a subset is fine) in one batched context_compress call; keep unconsumed ranges.',
+    summaryFloorHint: 'Summary length reference: compressing everything needs about {chars} characters (scale proportionally for subsets; see the context_compress tool description for the floor formula).',
+    submitHint: 'Submit the already-consumed ranges in one batched context_compress call; keep unconsumed ranges for a later reminder.',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',
   },

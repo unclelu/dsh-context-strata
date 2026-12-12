@@ -15,11 +15,18 @@
  *   经 S1/S11 探针验证宿主接受，且 tier 派生（§5.4）对不存在 seq 本就忽略。
  * - topic 标题行：`topic` trim 后非空时，摘要文本 = `# {topic.trim()}\n\n{summary}`
  *   （单 text 块）；空白/缺省 topic 不加行；summary 原文不 trim。
- *   同一文本组装两份独立拷贝，分别入 summary 事件与检查点 content
- *   （宿主 `createUserMessage` 深冻结其 content，同引用会冻住 summary 载荷）。
+ * - 取回定位索引（retrieval-index 设计 §5.1，双文本分流）：纯模型摘要只入
+ *   `compaction/summary` 事件；检查点 content = 纯摘要 + 插件索引行后缀
+ *   `\n\n[originals: <显示文本> · context_retrieve]`（显示文本按连续段分组）；
+ *   两份文本各一份独立拷贝（宿主 `createUserMessage` 深冻结其 content，
+ *   同引用会冻住 summary 载荷）。异文整批落盘与原生跨压经
+ *   tests/host-contract/retrieval-index-contract.test.ts 探针证实。
+ *   `historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确集合）；
+ *   桥无条目 → 空集 → 不附索引行、事务照常落盘（fail-open 于索引）。
  * - 计量（§5.3）：`shadowedTokenCount` = span 块 tokens 和（gross 口径）；
- *   `summaryTokens` = 核心 `estimateNodeTokens(组装文本)`（ceil(len/4) 占位口径，
- *   真宿主计量在 adapter 侧，纯层不可得，实现局限登记报告）；`net = gross − summaryTokens`
+ *   `summaryTokens` = 核心 `estimateNodeTokens(检查点实际文本)`（含索引行，
+ *   ceil(len/4) 占位口径，真宿主计量在 adapter 侧，纯层不可得，实现局限登记报告；
+ *   G6 门只判模型入参摘要，与计量刻意不同源）；`net = gross − summaryTokens`
  *   不钳位（摘要长于源时为负，如实呈现膨胀量）。
  * - 前置条件：本函数不重跑门（编排层保证已过门）；区间不可解析/inverted/空 span
  *   抛 `TxBuildError{INVALID_RANGE, retryable:true}`；route 缺失（快照无 route 或
@@ -29,6 +36,7 @@
 import { estimateNodeTokens } from './projection.js';
 import type {
   CompressRangeInput,
+  HistoryBlockId,
   Snapshot,
   SurfaceBlock,
   SurfaceBlockId,
@@ -84,6 +92,8 @@ export interface TransactionPayload {
   grossTokens: number;
   summaryTokens: number;
   netTokens: number;
+  /** 被压 span 命中的 history 块精确集合（history 序、去重；回执与索引行同源真值）。 */
+  historyBlockIds: HistoryBlockId[];
   provider: string;
   model: string;
   events: {
@@ -125,6 +135,59 @@ export function assembleSummaryText(range: CompressRangeInput): string {
   const summary = typeof range.summary === 'string' ? range.summary : '';
   const topic = typeof range.topic === 'string' ? range.topic.trim() : '';
   return topic.length > 0 ? `# ${topic}\n\n${summary}` : summary;
+}
+
+/** `hN` 数值序解析（显示分组用）；非 `h<digits>` 形态返回 NaN。 */
+function historyNumber(id: HistoryBlockId): number {
+  const m = /^h(\d+)$/.exec(id);
+  return m ? Number(m[1]) : Number.NaN;
+}
+
+/**
+ * 被压 span 命中的 history 块精确集合（retrieval-index 设计 §5.1）：对 span 内
+ * 每块取快照桥条目并集，按 `historyBlocks` 下标排序去重。桥无条目的块跳过
+ * （空桥 → 空集，调用方据此降级不附索引行）；桥中出现但 historyBlocks 里找不到
+ * 的 id 置于末尾按数值序（防御口径，生产快照不应出现）。
+ */
+export function historyIdsForSpan(
+  snapshot: Snapshot,
+  blocks: readonly SurfaceBlock[],
+): HistoryBlockId[] {
+  const order = new Map<HistoryBlockId, number>(
+    snapshot.historyBlocks.map((b, i) => [b.id, i] as const),
+  );
+  const seen = new Set<HistoryBlockId>();
+  for (const block of blocks) {
+    for (const id of snapshot.bridge.get(block.id) ?? []) seen.add(id);
+  }
+  return [...seen].sort((a, b) => {
+    const oa = order.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const ob = order.get(b) ?? Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    const na = historyNumber(a);
+    const nb = historyNumber(b);
+    return (Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0);
+  });
+}
+
+/**
+ * 集合显示文本（retrieval-index 设计 §5.1）：排序后按连续段分组——单块写 `hN`、
+ * 连续段（≥2）写 `hX..hY`、多段以 `, ` 连接；空集合返回空串。范围记法只允许
+ * 表示精确连续集合，绝不吞入间隔块。非 `hN` 形态的 id 原样附在末尾（防御）。
+ */
+export function formatHistoryRefs(ids: readonly HistoryBlockId[]): string {
+  const nums = [...new Set(ids.map(historyNumber).filter((n) => Number.isFinite(n)))]
+    .sort((a, b) => a - b);
+  const others = ids.filter((id) => !Number.isFinite(historyNumber(id)));
+  const parts: string[] = [];
+  for (let i = 0; i < nums.length;) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j += 1;
+    parts.push(j > i ? `h${nums[i]}..h${nums[j]}` : `h${nums[i]}`);
+    i = j + 1;
+  }
+  parts.push(...others);
+  return parts.join(', ');
 }
 
 interface ResolvedRange {
@@ -223,7 +286,12 @@ export function buildTransactions(
     const endSeq = shadowedSeqs[shadowedSeqs.length - 1];
 
     const summaryText = assembleSummaryText(range);
-    const summaryTokens = estimateNodeTokens(summaryText);
+    const historyBlockIds = historyIdsForSpan(snapshot, blocks);
+    const refsText = formatHistoryRefs(historyBlockIds);
+    const checkpointText = refsText.length > 0
+      ? `${summaryText}\n\n[originals: ${refsText} · context_retrieve]`
+      : summaryText;
+    const summaryTokens = estimateNodeTokens(checkpointText);
 
     return {
       rangeIndex,
@@ -236,6 +304,7 @@ export function buildTransactions(
       grossTokens,
       summaryTokens,
       netTokens: grossTokens - summaryTokens,
+      historyBlockIds: [...historyBlockIds],
       provider: route.provider,
       model: route.model,
       events: {
@@ -250,7 +319,7 @@ export function buildTransactions(
           model: route.model,
         },
         checkpoint: {
-          content: [{ type: 'text' as const, text: summaryText }],
+          content: [{ type: 'text' as const, text: checkpointText }],
           sourceEventSeqs: [...shadowedSeqs],
           surfaceOp: { op: 'replace', startSeq, endSeq },
         },

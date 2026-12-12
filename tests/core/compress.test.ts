@@ -32,14 +32,16 @@ import {
   SELECTOR_PRUNER_PRESENT_CODE,
   SELECTOR_PRUNER_TOOL_NAME,
 } from '../../src/host/adapter.js';
-import type { GateWarning } from '../../src/core/gates.js';
+import { summaryFloorChars as summaryFloorCharsFromGates, type GateWarning } from '../../src/core/gates.js';
 import type {
   BlockKind,
   Snapshot,
   SnapshotRoute,
   SurfaceBlockId,
 } from '../../src/core/types.js';
-import { mintStepTokens } from '../../src/core/types.js';
+import { mintStepTokens, summaryFloorChars as summaryFloorCharsFromTypes } from '../../src/core/types.js';
+import { estimateNodeTokens } from '../../src/core/projection.js';
+import { formatHistoryRefs } from '../../src/core/txbuilder.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   COMPRESS_INTERNAL_ERROR_CODE,
@@ -179,6 +181,13 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
     expect(typeof tool.output.render).toBe('function');
     expect(typeof tool.execute).toBe('function');
   });
+
+  it('工具描述含 G6 公式句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
+    const { tool } = makeTool(new FakeAdapter());
+    expect(summaryFloorCharsFromGates).toBe(summaryFloorCharsFromTypes);
+    const expected = ` Summary length floor scales with range size: at least max(50, ~1% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorCharsFromTypes(80000)} chars; shorter summaries near the floor are accepted with a warning.`;
+    expect(tool.description).toContain(expected);
+  });
 });
 
 describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
@@ -196,26 +205,36 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     expect(value.warnings).toEqual([]);
     expect(value.results).toHaveLength(2);
     // rangeIndex 升序回执；倒序落盘铸 id：range1=c1 先行、range0=c2
+    const cp0 = `# Done topic\n\n${'s'.repeat(200)}\n\n[originals: h0..h1 · context_retrieve]`;
+    const cp1 = `${'t'.repeat(200)}\n\n[originals: h2..h3 · context_retrieve]`;
     expect(value.results?.[0]).toMatchObject({
       rangeIndex: 0,
       compactionId: 'strata:c2',
       newBlockId: 'b0',
       grossTokens: 200,
-      summaryTokens: 54, // '# Done topic\n\n' + 200 chars = 214 -> ceil(214/4)
-      netTokens: 146,
+      summaryTokens: estimateNodeTokens(cp0), // 计检查点实文（含索引行后缀）
+      netTokens: 200 - estimateNodeTokens(cp0),
       shadowedTokenCount: 200,
+      historyRefs: ['h0', 'h1'],
+      summaryChars: 200, // 入参摘要 trim 长（topic 前缀不计）
+      summaryFloorChars: summaryFloorCharsFromTypes(200),
     });
     expect(value.results?.[1]).toMatchObject({
       rangeIndex: 1,
       compactionId: 'strata:c1',
       newBlockId: 'b1',
       grossTokens: 200,
-      summaryTokens: 50,
-      netTokens: 150,
+      summaryTokens: estimateNodeTokens(cp1),
+      netTokens: 200 - estimateNodeTokens(cp1),
       shadowedTokenCount: 200,
+      historyRefs: ['h2', 'h3'],
+      summaryChars: 200,
+      summaryFloorChars: summaryFloorCharsFromTypes(200),
     });
     expect(value.text).toContain('strata:c2');
     expect(value.text).toContain('b0');
+    expect(value.text).toContain('originals h0..h1');
+    expect(value.text).toContain('originals h2..h3');
 
     // 一次 appendBatch、8 个事件、倒序（range1 在前）
     expect(adapter.appendCalls).toHaveLength(1);
@@ -237,19 +256,41 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     });
     const checkpoint = inputs[2][1];
     expect(checkpoint.source).toMatchObject({ kind: 'compact-checkpoint', compactionId: 'strata:c1' });
-    expect(checkpoint.content).toEqual([{ type: 'text', text: 't'.repeat(200) }]);
+    expect(checkpoint.content).toEqual([{ type: 'text', text: cp1 }]);
+    expect(inputs[1][1].summary).toEqual([{ type: 'text', text: 't'.repeat(200) }]);
     expect(inputs[2][2]).toEqual({
       surfaceOp: { op: 'replace', startSeq: 4, endSeq: 5 },
       sourceEventSeqs: [4, 5],
     });
     expect(inputs[3][1]).toEqual({ compactionId: 'strata:c1', turn: 4 });
-    // range0 的 topic 标题行进入检查点与 summary 两处
-    expect(inputs[6][1].content).toEqual([{ type: 'text', text: `# Done topic\n\n${'s'.repeat(200)}` }]);
+    // range0：topic 标题行进入两处；索引行后缀只进检查点、summary 保持纯模型文本
+    expect(inputs[6][1].content).toEqual([{ type: 'text', text: cp0 }]);
     expect(inputs[5][1].summary).toEqual([{ type: 'text', text: `# Done topic\n\n${'s'.repeat(200)}` }]);
 
     // 基线不在工具层回写：runtime 同一对象、baseline 不变（投影 counts + 次步 decide 消费）
     expect(store.get('sess-1')).toBe(baselineBefore);
     expect(store.get('sess-1')?.stepBaselineTokens).toBe(12345);
+  });
+
+  it('回执 historyRefs 与落盘检查点索引行同源（按 compactionId 对齐，不按落盘位置）', async () => {
+    const adapter = new FakeAdapter();
+    adapter.snapshots = [cleanSnap(), postSnap()];
+    const { tool } = makeTool(adapter);
+    const value = await run(tool, { ranges: TWO_RANGES });
+    expect(value.ok).toBe(true);
+
+    const inputs = adapter.appendCalls[0] as Array<[string, any, any?]>;
+    const checkpointTextByCid = new Map<string, string>();
+    const summaryTextByCid = new Map<string, string>();
+    for (const [type, data] of inputs) {
+      if (type === 'user/message') checkpointTextByCid.set(String(data.source.compactionId), data.content[0].text);
+      if (type === 'compaction/summary') summaryTextByCid.set(String(data.compactionId), data.summary[0].text);
+    }
+    for (const r of value.results ?? []) {
+      const expectedSuffix = `[originals: ${formatHistoryRefs(r.historyRefs)} · context_retrieve]`;
+      expect(checkpointTextByCid.get(r.compactionId)?.endsWith(expectedSuffix)).toBe(true);
+      expect(summaryTextByCid.get(r.compactionId)).not.toContain('[originals:');
+    }
   });
 
   it('警告-only：ok=true 且回执透出 SUMMARY_LONGER_THAN_SOURCE（rangeIndex+code），net 不钳位', async () => {
@@ -274,7 +315,41 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
       code: 'SUMMARY_LONGER_THAN_SOURCE',
     });
     expect(value.text).toContain('SUMMARY_LONGER_THAN_SOURCE');
-    expect(value.results?.[0]).toMatchObject({ grossTokens: 100, summaryTokens: 125, netTokens: -25 });
+    const cpWarn = `${'s'.repeat(500)}\n\n[originals: h0 · context_retrieve]`;
+    expect(value.results?.[0]).toMatchObject({
+      grossTokens: 100,
+      summaryTokens: estimateNodeTokens(cpWarn), // 计检查点实文；G6 警告仍只判模型摘要 500 字
+      netTokens: 100 - estimateNodeTokens(cpWarn),
+      historyRefs: ['h0'],
+    });
+  });
+
+  it('近失摘要（0.65 警告带内）成功：回执 warnings 含 SUMMARY_NEAR_FLOOR，summaryChars/summaryFloorChars 按 trim 长与函数值', async () => {
+    // 本夹具 b0=100tok → floor=50；40 字比值 0.8 ∈ [0.65,1) 警告带放行
+    // （简报原「0.6 倍」构造在 0.65 定格下属硬拒区，故按 controller 锚点折算为带内值并登记翻面）。
+    const adapter = new FakeAdapter();
+    const post = makeSnap([
+      { kind: 'checkpoint', seqs: [203], tokens: 20 },
+      { kind: 'assistant', seqs: [2, 3] },
+      { kind: 'user', seqs: [4] },
+      { kind: 'assistant', seqs: [5] },
+      { kind: 'user', seqs: [6] },
+    ]);
+    adapter.snapshots = [cleanSnap(), post];
+    const { tool } = makeTool(adapter);
+    const value = await run(tool, {
+      ranges: [{ fromBlock: 'b0', toBlock: 'b0', summary: `  ${'s'.repeat(40)}  ` }],
+    });
+    expect(value.ok).toBe(true);
+    expect(adapter.appendCalls).toHaveLength(1);
+    expect(value.warnings).toHaveLength(1);
+    expect(value.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+    expect(value.text).toContain('SUMMARY_NEAR_FLOOR');
+    expect(value.results?.[0]).toMatchObject({
+      grossTokens: 100,
+      summaryChars: 40, // trim 后长（两侧空格不计）
+      summaryFloorChars: summaryFloorCharsFromTypes(100),
+    });
   });
 
   it('落盘后重取快照失败：仍成功，新块号降级 null', async () => {
@@ -327,6 +402,9 @@ describe('整批拒绝（零落盘 + warnings 不丢）', () => {
     expect(value.failures?.some((f) => f.rangeIndex === 1 && f.code === 'SUMMARY_TOO_SHORT')).toBe(true);
     expect(value.text).toContain('SUMMARY_TOO_SHORT');
     expect(adapter.appendCalls).toHaveLength(0);
+    // 整批拒绝：无成功回执字段泄漏（含新 historyRefs 不出现）
+    expect(value.results).toBeUndefined();
+    expect(value.text).not.toContain('originals');
   });
 
   it('失败侧 warnings 不丢弃：长摘要警告随整批失败回执透出', async () => {

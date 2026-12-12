@@ -34,10 +34,17 @@
 import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { PluginConfig } from '../config.js';
-import { runGates, type GateWarning } from '../core/gates.js';
-import { TxBuildError, buildTransactions, type TransactionPayload } from '../core/txbuilder.js';
+import {
+  G6_FLOOR_RATE,
+  MIN_SUMMARY_CHARS,
+  runGates,
+  summaryFloorChars,
+  type GateWarning,
+} from '../core/gates.js';
+import { TxBuildError, buildTransactions, formatHistoryRefs, type TransactionPayload } from '../core/txbuilder.js';
 import type {
   CompressRangeInput,
+  HistoryBlockId,
   Snapshot,
   SurfaceBlockId,
 } from '../core/types.js';
@@ -86,6 +93,12 @@ export interface CompressRangeReceipt {
   netTokens: number;
   summaryTokens: number;
   shadowedTokenCount: number;
+  /** 该检查点所压原文的 history 块精确集合（与检查点索引行同源同值）。 */
+  historyRefs: HistoryBlockId[];
+  /** 入参摘要 trim 后长度（非字符串按 0，与门侧同口径）。 */
+  summaryChars: number;
+  /** 该区间摘要下限（字符）= `summaryFloorChars(grossTokens)`，与门判定同源。 */
+  summaryFloorChars: number;
 }
 
 /** 结构化失败回执单元（门失败原样透出 GateResult；附加 gate/rangeIndex）。 */
@@ -221,8 +234,11 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       'Persist one or more compression ranges in a single batched transaction set: '
       + 'give surface blocks (bN) from the current context_status block table plus a '
       + 'self-written summary per range (optional topic becomes a title line). Any '
-      + 'rejected range rejects the whole batch (no partial writes). Exclusive: one '
-      + 'call per turn — after a call, re-check context_status for fresh block numbers.',
+      + 'rejected range rejects the whole batch (no partial writes). Successful '
+      + 'results include the history block ids each checkpoint replaced (historyRefs). '
+      + 'Exclusive: one call per turn — after a call, re-check context_status for '
+      + 'fresh block numbers.'
+      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`,
     parameters: {
       type: 'object',
       properties: {
@@ -368,6 +384,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         const results: CompressRangeReceipt[] = payloads
           .map((p, i) => {
             const checkpointSeq = appendResult.seqs[i * 4 + 2];
+            const inputSummary = ranges[p.rangeIndex]?.summary;
             return {
               rangeIndex: p.rangeIndex,
               compactionId: p.compactionId,
@@ -376,13 +393,18 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
               netTokens: p.netTokens,
               summaryTokens: p.summaryTokens,
               shadowedTokenCount: p.shadowedTokenCount,
+              historyRefs: [...p.historyBlockIds],
+              summaryChars: typeof inputSummary === 'string' ? inputSummary.trim().length : 0,
+              summaryFloorChars: summaryFloorChars(p.grossTokens),
             };
           })
           .sort((a, b) => a.rangeIndex - b.rangeIndex);
 
-        const lines = results.map(
-          (r) => `range ${r.rangeIndex} -> ${r.newBlockId ?? '(unknown block)'} compaction ${r.compactionId} gross ${r.grossTokens} net ${r.netTokens}`,
-        );
+        const lines = results.map((r) => {
+          const base = `range ${r.rangeIndex} -> ${r.newBlockId ?? '(unknown block)'} compaction ${r.compactionId} gross ${r.grossTokens} net ${r.netTokens}`;
+          const refs = formatHistoryRefs(r.historyRefs);
+          return refs.length > 0 ? `${base} originals ${refs}` : base;
+        });
         return {
           ok: true,
           text: `${CONTEXT_COMPRESS_TOOL_NAME} ok: ${lines.join('; ')}` + formatWarnings(warnings),

@@ -10,10 +10,16 @@
  *   surfaceOp replace} / end 同 start；无 rawOutput/llmStreamCall；
  * - `sourceEventSeqs` 定案 **shadowed-only**（= span 全节点 seq，§5.2/§9.3 字面；
  *   纯构建无宿主 base-seq 面，原生拼法需预测未落盘批内 seq）；
- * - topic 标题行定案：`# {topic.trim()}\n\n{summary}` 单文本块同入 summary 与检查点
- *   content；空白 topic 不加行；summary 原样保留；
+ * - topic 标题行定案：`# {topic.trim()}\n\n{summary}`（空白 topic 不加行；summary
+ *   原样保留）构成纯模型摘要，只入 `compaction/summary` 事件；检查点 content =
+ *   纯摘要 + 插件索引行后缀（双文本分流，retrieval-index 设计 §5.1；Task 1 探针
+ *   retrieval-index-contract 已证宿主整批接受异文）；
+ * - 取回定位索引：`historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确
+ *   集合）；显示按连续段分组（单块 hN / 连续段 hX..hY / 多段逗号连）；空桥降级
+ *   不附行、事务照常落盘；
  * - `turn` = 快照 openTurn（两轮间 null）；`shadowedTokenCount` = span 块 tokens 和
- *   （gross 口径，§5.3）；summaryTokens = 核心 `estimateNodeTokens(组装文本)`，
+ *   （gross 口径，§5.3）；summaryTokens = 核心 `estimateNodeTokens(检查点实际文本)`
+ *   （含索引行；G6 门仍只判模型入参摘要，刻意不同源），
  *   net = gross − summaryTokens（不钳位，摘要长于源时可为负）；
  * - route 双缺失（快照无 route 或 provider/model 空白）→ 纯构建前置抛
  *   `TxBuildError{NO_ROUTE, retryable:false}`，工厂不被调用（不铸无主 id）。
@@ -22,8 +28,11 @@ import { describe, expect, it } from 'vitest';
 import {
   TxBuildError,
   buildTransactions,
+  formatHistoryRefs,
+  historyIdsForSpan,
   type TransactionPayload,
 } from '../../src/core/txbuilder.js';
+import { estimateNodeTokens } from '../../src/core/projection.js';
 import type {
   BlockKind,
   CompressRangeInput,
@@ -38,6 +47,10 @@ const bid = (n: number): SurfaceBlockId => `b${n}` as SurfaceBlockId;
 interface SnapOpts {
   openTurn?: number | null;
   route?: SnapshotRoute;
+  /** 覆盖 history 块 id 列表（缺省与 surface 块 1:1 的 h0..hN）。 */
+  historyIds?: string[];
+  /** 覆盖桥（缺省 1:1）；键为 surface 块 id，值为其命中的 history id 列表。 */
+  bridge?: ReadonlyMap<string, readonly string[]>;
 }
 
 function makeSnap(opts: SnapOpts = {}): Snapshot {
@@ -57,11 +70,11 @@ function makeSnap(opts: SnapOpts = {}): Snapshot {
     tokens: s.tokens,
     tier: 0,
   }));
-  const historyBlocks = specs.map((s, i) => ({
-    id: `h${i}` as `h${number}`,
-    kind: s.kind,
-    seqs: [...s.seqs],
-    tokens: s.tokens,
+  const historyBlocks = (opts.historyIds ?? specs.map((_, i) => `h${i}`)).map((id, i) => ({
+    id: id as `h${number}`,
+    kind: specs[i]?.kind ?? 'user',
+    seqs: specs[i] ? [...specs[i].seqs] : [],
+    tokens: specs[i]?.tokens ?? 100,
     tier: 0,
     shadowed: false,
   }));
@@ -69,7 +82,9 @@ function makeSnap(opts: SnapOpts = {}): Snapshot {
     generation: 0,
     surfaceBlocks,
     historyBlocks,
-    bridge: new Map(surfaceBlocks.map((b, i) => [b.id, [historyBlocks[i].id]])),
+    bridge: opts.bridge
+      ? new Map([...opts.bridge.entries()].map(([k, v]) => [k as SurfaceBlockId, v.map((x) => x as `h${number}`)]))
+      : new Map(surfaceBlocks.map((b, i) => [b.id, [historyBlocks[i].id]])),
     meter: { stepTokens: mintStepTokens(specs.reduce((sum, s) => sum + s.tokens, 0)) },
     lock: {},
     openTurn: opts.openTurn === undefined ? 7 : opts.openTurn,
@@ -122,8 +137,10 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
     expect(p1.shadowedSeqs).toEqual([14, 15, 16, 17]);
     expect(p1.shadowedTokenCount).toBe(410);
     expect(p1.grossTokens).toBe(410);
-    expect(p1.summaryTokens).toBe(16); // ceil(64/4)
-    expect(p1.netTokens).toBe(394);
+    const cp1 = `${'B'.repeat(64)}\n\n[originals: h3..h5 · context_retrieve]`;
+    expect(p1.summaryTokens).toBe(estimateNodeTokens(cp1)); // 计检查点实文（含索引行）
+    expect(p1.netTokens).toBe(410 - estimateNodeTokens(cp1));
+    expect(p1.historyBlockIds).toEqual(['h3', 'h4', 'h5']);
     expect(p1.events.start).toEqual({ compactionId: 'strata:tx-1', turn: 7 });
     expect(p1.events.end).toEqual({ compactionId: 'strata:tx-1', turn: 7 });
     expect(p1.events.summary).toEqual({
@@ -136,7 +153,7 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
       model: ROUTE.model,
     });
     expect(p1.events.checkpoint).toEqual({
-      content: [{ type: 'text', text: 'B'.repeat(64) }],
+      content: [{ type: 'text', text: cp1 }],
       sourceEventSeqs: [14, 15, 16, 17],
       surfaceOp: { op: 'replace', startSeq: 14, endSeq: 17 },
     });
@@ -145,13 +162,16 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
 
     // ---- range 0：b0..b2，seqs [10..13]，tokens 120+180+90=390；topic 标题行
     const text0 = `# Alpha\n\n${'A'.repeat(80)}`;
+    const cp0 = `${text0}\n\n[originals: h0..h2 · context_retrieve]`;
     expect(p0.turn).toBe(7);
     expect(p0.shadowedTokenCount).toBe(390);
     expect(p0.grossTokens).toBe(390);
-    expect(p0.summaryTokens).toBe(Math.ceil(text0.length / 4));
-    expect(p0.netTokens).toBe(390 - Math.ceil(text0.length / 4));
+    expect(p0.summaryTokens).toBe(estimateNodeTokens(cp0));
+    expect(p0.netTokens).toBe(390 - estimateNodeTokens(cp0));
+    expect(p0.historyBlockIds).toEqual(['h0', 'h1', 'h2']);
+    // 分流：summary 事件纯模型摘要（带 topic 标题行、无后缀）；检查点加索引行后缀
     expect(p0.events.summary.summary).toEqual([{ type: 'text', text: text0 }]);
-    expect(p0.events.checkpoint.content).toEqual([{ type: 'text', text: text0 }]);
+    expect(p0.events.checkpoint.content).toEqual([{ type: 'text', text: cp0 }]);
     expect(p0.events.checkpoint.sourceEventSeqs).toEqual([10, 11, 12, 13]);
     expect(p0.events.checkpoint.surfaceOp).toEqual({ op: 'replace', startSeq: 10, endSeq: 13 });
     expect(p0.events.summary.shadowedRange).toEqual({ start: 10, end: 13 });
@@ -180,11 +200,15 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
       { mintCompactionId: mint },
     );
     const byIndex = new Map(payloads.map((p) => [p.rangeIndex, p] as const));
-    expect((byIndex.get(0) as TransactionPayload).events.checkpoint.content).toEqual([
-      { type: 'text', text: ' keep spaces ' },
+    const pA = byIndex.get(0) as TransactionPayload;
+    const pB = byIndex.get(1) as TransactionPayload;
+    expect(pA.events.summary.summary).toEqual([{ type: 'text', text: ' keep spaces ' }]);
+    expect(pA.events.checkpoint.content).toEqual([
+      { type: 'text', text: ' keep spaces \n\n[originals: h0 · context_retrieve]' },
     ]);
-    expect((byIndex.get(1) as TransactionPayload).events.checkpoint.content).toEqual([
-      { type: 'text', text: 'plain' },
+    expect(pB.events.summary.summary).toEqual([{ type: 'text', text: 'plain' }]);
+    expect(pB.events.checkpoint.content).toEqual([
+      { type: 'text', text: 'plain\n\n[originals: h1..h2 · context_retrieve]' },
     ]);
   });
 
@@ -220,6 +244,70 @@ describe('buildTransactions 四连形状（双区间倒序落盘）', () => {
     // fromIndex 大者先铸号（倒序落盘序），与入参下标无关
     expect(payloads[0].compactionId).toBe('strata:tx-1');
     expect(payloads[1].compactionId).toBe('strata:tx-2');
+  });
+});
+
+describe('取回定位索引（historyBlockIds 派生与显示格式）', () => {
+  it('formatHistoryRefs：分组、单块、无序去重与空集', () => {
+    const h = (...ns: number[]) => ns.map((n) => `h${n}` as `h${number}`);
+    expect(formatHistoryRefs([])).toBe('');
+    expect(formatHistoryRefs(h(5))).toBe('h5');
+    expect(formatHistoryRefs(h(0, 1, 2))).toBe('h0..h2');
+    expect(formatHistoryRefs(h(0, 2, 3, 5))).toBe('h0, h2..h3, h5');
+    // 无序 + 重复输入防御性规整（真值排序在 historyIdsForSpan，显示层再保险）
+    expect(formatHistoryRefs(h(3, 0, 2, 2))).toBe('h0, h2..h3');
+  });
+
+  it('多段精确集合：间隔块不被范围吞入，集合与显示双真值', () => {
+    const snap = makeSnap({
+      historyIds: ['h0', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+      bridge: new Map<string, readonly string[]>([
+        ['b0', ['h0']],
+        ['b1', ['h2']],
+        ['b2', ['h3', 'h5']],
+      ]),
+    });
+    const { mint } = mintFactory();
+    const [p] = buildTransactions(snap, [range('b0', 'b2', 'S'.repeat(60))], { mintCompactionId: mint });
+    expect(p.historyBlockIds).toEqual(['h0', 'h2', 'h3', 'h5']);
+    expect(p.events.checkpoint.content).toEqual([
+      { type: 'text', text: `${'S'.repeat(60)}\n\n[originals: h0, h2..h3, h5 · context_retrieve]` },
+    ]);
+    expect(p.events.summary.summary).toEqual([{ type: 'text', text: 'S'.repeat(60) }]);
+    // historyIdsForSpan 直测与载荷同源
+    expect(historyIdsForSpan(snap, snap.surfaceBlocks.slice(0, 3))).toEqual(['h0', 'h2', 'h3', 'h5']);
+  });
+
+  it('含既有检查点块再压：集合含其自身 hN，新文本仅一条新索引行', () => {
+    const snap = makeSnap();
+    snap.surfaceBlocks[2] = { ...snap.surfaceBlocks[2], kind: 'checkpoint' as BlockKind };
+    const { mint } = mintFactory();
+    const [p] = buildTransactions(snap, [range('b1', 'b3', 'again '.repeat(10))], { mintCompactionId: mint });
+    expect(p.historyBlockIds).toEqual(['h1', 'h2', 'h3']);
+    const cpText = p.events.checkpoint.content[0].text;
+    expect(cpText.match(/\[originals:/g)).toHaveLength(1);
+    expect(cpText.endsWith('[originals: h1..h3 · context_retrieve]')).toBe(true);
+  });
+
+  it('空桥降级：无后缀、计量按纯摘要、事务照常产出不抛错', () => {
+    const snap = makeSnap();
+    snap.bridge = new Map();
+    const { mint } = mintFactory();
+    const [p] = buildTransactions(snap, [range('b0', 'b2', 'S'.repeat(60))], { mintCompactionId: mint });
+    expect(p.historyBlockIds).toEqual([]);
+    expect(p.events.checkpoint.content).toEqual(p.events.summary.summary);
+    expect(p.events.checkpoint.content).toEqual([{ type: 'text', text: 'S'.repeat(60) }]);
+    expect(p.summaryTokens).toBe(estimateNodeTokens('S'.repeat(60)));
+  });
+
+  it('计量含后缀：summaryTokens 按检查点实文计、大于纯摘要口径', () => {
+    const snap = makeSnap();
+    const { mint } = mintFactory();
+    const [p] = buildTransactions(snap, [range('b0', 'b1', 'S'.repeat(60))], { mintCompactionId: mint });
+    const cpText = p.events.checkpoint.content[0].text;
+    expect(p.summaryTokens).toBe(estimateNodeTokens(cpText));
+    expect(p.summaryTokens).toBeGreaterThan(estimateNodeTokens('S'.repeat(60)));
+    expect(p.netTokens).toBe(p.grossTokens - p.summaryTokens);
   });
 });
 

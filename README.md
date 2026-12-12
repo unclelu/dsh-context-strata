@@ -4,14 +4,14 @@
 
 DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务——零 wire 拦截、零自有账本、与原生 compaction 共存兜底。
 
-**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；其中复审收紧断言（哨兵于工具结果面 ≥3、beta/gamma 整行子串、route 等长分母）已由第二次 live 实跑验证通过（2026-12-11，21 次真实调用全过，证据存本地 `evidence/task10-live/`）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。个人 web profile 的 link 安装面已定案（2026-12-11，见「安装与运行」）并实测激活；面向他人的公开发布/分发面仍未决。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
+**Status**：M1–M5 全部完成，整分支最终复审 **Ready with advisories**（无 Critical；advisories 为已登记的发布前/后续项，见文末）。能力面：双块投影、增长驱动调度、`context_compress`（G1–G9 门 + 四连事务落盘 + 检查点原文定位索引：桥单源派生集合、检查点尾行 `[originals: … · context_retrieve]`、回执同源 `historyRefs`，2026-12-12 实施）、`context_retrieve` / `context_search`、Live 长任务验收通过（设计 §13.3：读入大文件迭代实现、中途 ≥2 次模型自写压缩、压后按历史块号取回原文核对关键事实、压力曲线在 emergency 线下、log 重放 surface 一致）；其中复审收紧断言（哨兵于工具结果面 ≥3、beta/gamma 整行子串、route 等长分母）已由第二次 live 实跑验证通过（2026-12-11，21 次真实调用全过，证据存本地 `evidence/task10-live/`）；全量测试与 typecheck 绿（默认套件零真实模型调用，live 面门控跳过）。个人 web profile 的 link 安装面已定案（2026-12-11，见「安装与运行」）并实测激活；面向他人的公开发布/分发面仍未决。验收证据存本地 `evidence/`（不入库）；开发历史以 git 提交记录与本地台账为准，本页只记已决状态。
 
 ## 工具面
 
 | 工具 | 用途 |
 |---|---|
 | `context_status` | 当前上下文状态：压力、块表、可压区间、已完成事务、锁状态 |
-| `context_compress` | 模型自写摘要批量压缩：一次调用提交全部区间（`bN` 寻址），每区间一个宿主四连事务 |
+| `context_compress` | 模型自写摘要批量压缩：一次调用提交全部区间（`bN` 寻址），每区间一个宿主四连事务；检查点末尾自动附原文定位行（`[originals: … · context_retrieve]`），回执带同源 `historyRefs` 精确集合 |
 | `context_retrieve` | 按稳定历史块号 `hN` 取回原文（被压区间逐字可达） |
 | `context_search` | 全局子串搜索原文块与摘要块，命中回执含 `hN` 与已压状态，精读用 `context_retrieve` |
 

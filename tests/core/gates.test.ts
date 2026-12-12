@@ -18,9 +18,14 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import {
+  G6_FLOOR_RATE,
+  G6_WARNING_RATE,
   GATES,
+  MIN_SUMMARY_CHARS,
+  SOURCE_CHARS_PER_TOKEN,
   formatFreshBlockTable,
   runGates,
+  summaryFloorChars,
   toolPairingBalancedAfter,
   toolPairingBalancedBefore,
   type GateId,
@@ -35,7 +40,14 @@ import type {
   Snapshot,
   SurfaceBlockId,
 } from '../../src/core/types.js';
-import { mintStepTokens } from '../../src/core/types.js';
+import {
+  G6_FLOOR_RATE as G6_FLOOR_RATE_FROM_TYPES,
+  G6_WARNING_RATE as G6_WARNING_RATE_FROM_TYPES,
+  MIN_SUMMARY_CHARS as MIN_SUMMARY_CHARS_FROM_TYPES,
+  SOURCE_CHARS_PER_TOKEN as SOURCE_CHARS_PER_TOKEN_FROM_TYPES,
+  mintStepTokens,
+  summaryFloorChars as summaryFloorCharsFromTypes,
+} from '../../src/core/types.js';
 import {
   makeAssistant,
   makeSystem,
@@ -366,38 +378,82 @@ describe('G5 尾区保护', () => {
 });
 
 describe('G6 摘要成色', () => {
+  it('summaryFloorChars 纯函数（types 单源、gates re-export 同一引用）：0→50、2500→100、83797→3352', () => {
+    expect(summaryFloorCharsFromTypes(0)).toBe(50);
+    expect(summaryFloorCharsFromTypes(2500)).toBe(100);
+    expect(summaryFloorCharsFromTypes(83797)).toBe(3352);
+    expect(summaryFloorChars).toBe(summaryFloorCharsFromTypes);
+    expect(G6_WARNING_RATE).toBe(0.65);
+    expect(G6_WARNING_RATE_FROM_TYPES).toBe(0.65);
+    expect(MIN_SUMMARY_CHARS).toBe(MIN_SUMMARY_CHARS_FROM_TYPES);
+    expect(SOURCE_CHARS_PER_TOKEN).toBe(SOURCE_CHARS_PER_TOKEN_FROM_TYPES);
+    expect(G6_FLOOR_RATE).toBe(G6_FLOOR_RATE_FROM_TYPES);
+  });
+
   it('达下限放行且无警告', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1', 's'.repeat(200))], cfg());
     expect(r.ok).toBe(true);
     expect(r.warnings).toEqual([]);
   });
 
-  it('低于公式下限拒：max(50, 源字符×1%)，源 2500tok(≈10000 字符) 时下限为 100', () => {
+  it('警告带硬拒下沿（0.65 定格翻面）：源 2500tok 时 floor=100，64 字（0.64<0.65; 旧 60 字同属硬拒区）→ SUMMARY_TOO_SHORT', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1], tokens: 2500 },
       { kind: 'user', seqs: [2] },
     ]);
-    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(60))], cfg());
+    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(64))], cfg());
     expect(r.ok).toBe(false);
     expect(gateCodes(r, 'G6')).toContain('SUMMARY_TOO_SHORT');
+    expect(r.warnings).toEqual([]);
   });
 
-  it('恰等于下限放行', () => {
+  it('警告带放行：源 2500tok 时 floor=100，65 字（恰 0.65）与 99 字 → ok 且恰一条 SUMMARY_NEAR_FLOOR（detail 含摘要长/floor/比值）', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1], tokens: 2500 },
+      { kind: 'user', seqs: [2] },
+    ]);
+    for (const [len, ratio] of [[65, '0.65'], [99, '0.99']] as const) {
+      const r = runGates(snap, [range('b0', 'b0', 's'.repeat(len))], cfg());
+      expect(r.ok).toBe(true);
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+      expect(r.warnings[0].detail).toContain(String(len));
+      expect(r.warnings[0].detail).toContain('100');
+      expect(r.warnings[0].detail).toContain(ratio);
+    }
+  });
+
+  it('恰等于下限放行且无警告', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1], tokens: 2500 },
       { kind: 'user', seqs: [2] },
     ]);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(true);
+    expect(r.warnings).toEqual([]);
   });
 
-  it('绝对下限边界：49 拒 / 50 放（源量小、floor 即 50 时的临界行）', () => {
-    const below = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(49))], cfg());
-    expect(below.ok).toBe(false);
-    expect(gateCodes(below, 'G6')).toContain('SUMMARY_TOO_SHORT');
+  it('绝对下限警告带（翻面现行「49 拒」）：floor=50 时 33 与 49 字警告放行、50 字干净放行', () => {
+    // cleanSnap b0=100tok → floor=max(50, ceil(100*4*0.01))=50；0.65*50=32.5
+    for (const len of [33, 49]) {
+      const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
+      expect(r.ok).toBe(true);
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+      expect(r.warnings[0].detail).toContain(String(len));
+      expect(r.warnings[0].detail).toContain('50');
+    }
     const at = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(50))], cfg());
     expect(at.ok).toBe(true);
     expect(at.warnings).toEqual([]);
+  });
+
+  it('绝对下限硬拒沿：floor=50 时 32 字（<0.65）与 24 字 → SUMMARY_TOO_SHORT', () => {
+    for (const len of [32, 24]) {
+      const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
+      expect(r.ok).toBe(false);
+      expect(gateCodes(r, 'G6')).toContain('SUMMARY_TOO_SHORT');
+    }
   });
 
   it('空摘要与纯空白摘要拒', () => {

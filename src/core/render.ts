@@ -18,6 +18,7 @@ import {
 } from '../prompt/text.js';
 import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
+import { summaryFloorChars } from './types.js';
 
 export interface RenderOptions {
   decision?: 'regular' | 'emergency';
@@ -186,6 +187,14 @@ export function renderNudgeList(
   lines.push(n.blocksHeader);
   for (const block of snapshot.surfaceBlocks) {
     lines.push(` ${blockLine(block, protectedIds, n)}`);
+  }
+  // G6 契约前移：可压总量口径与 status 行同式（非受保护且非 unknown 块 tokens 和）；
+  // 总量 >0 时在 submitHint 前加 footer 行，{chars} 与门判定同源 summaryFloorChars。
+  const compressibleTokens = snapshot.surfaceBlocks
+    .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
+    .reduce((sum, b) => sum + b.tokens, 0);
+  if (compressibleTokens > 0) {
+    lines.push(n.summaryFloorHint.replace('{chars}', String(summaryFloorChars(compressibleTokens))));
   }
   lines.push(n.submitHint);
   lines.push(n.effectiveHint);
