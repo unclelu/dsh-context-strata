@@ -25,6 +25,14 @@ export interface SurfaceBlock {
   seqs: number[];
   tokens: number;
   tier: number;
+  /**
+   * standing 块的分组键（standing 分级设计 §4.1/§4.3，2026-12-12）：由宿主
+   * `source.kind`+`form`+`baseline` 派生（`src/core/standing-policy.ts`），
+   * 供 `classifyProtection` 判断「同组只保表面最新一块」。非 standing 块不带
+   * 该字段；从单节点透传、`buildSnapshot` 逐块拷贝——漏拷则派生点恒读不到
+   * key、策略静默退化为全保（评审 B1）。
+   */
+  standingKey?: string;
 }
 
 /** append-origin 事件流上的一个块；被 shadow 的块不消失（设计 §5.1）。 */
@@ -196,6 +204,12 @@ export interface CoreEvent {
   type: string;
   /** 节点类别（有 surface 节点分段需求的事件才填）。 */
   nodeKind?: CoreNodeKind;
+  /**
+   * standing 块的分组键（standing 分级设计 §4.3.1）：adapter 在判定 standing 时
+   * 由 `standingKeyOf(source)` 填入；非 standing 事件省略。核心层只透传，
+   * 不重新拼装（派生单源在 `src/core/standing-policy.ts`）。
+   */
+  standingKey?: string;
   /** 节点文本（非文本事件可为空串）。 */
   text: string;
   /** 来源事件 seq 全覆盖集合（§5.2）。 */

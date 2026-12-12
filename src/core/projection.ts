@@ -62,6 +62,12 @@ export interface ProjectionNode {
   kind: CoreNodeKind;
   /** 节点计量：译文 tokens（宿主口径，Task 6 M4）或 `estimateNodeTokens` 占位值。 */
   tokens: number;
+  /**
+   * standing 分组键（standing 分级设计 §4.3.2）：随节点进出 surface/history，
+   * fold 与 re-anchor 后保留；非 standing 节点不带。键缺失 = 表外，
+   * 派生点按 `protect-all` 处理（fail-closed）。
+   */
+  standingKey?: string;
 }
 
 /** 在途/遗留事务 start 的账本条目（锁 fold 增量状态，plain JSON）。 */
@@ -439,7 +445,13 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     typeof e.tokens === 'number' && Number.isFinite(e.tokens) && e.tokens >= 0
       ? e.tokens
       : estimateNodeTokens(e.text);
-  const node: ProjectionNode = { seq: e.seq, kind: nodeKind, tokens };
+  const node: ProjectionNode = {
+    seq: e.seq,
+    kind: nodeKind,
+    tokens,
+    // 分组键随节点持久（§4.3.2）：只在 standing 节点上存在，其余省略以保状态形状最小
+    ...(nodeKind === 'standing' && e.standingKey !== undefined ? { standingKey: e.standingKey } : {}),
+  };
   draft.historyNodes.push(node);
   if (kind === 'checkpoint') {
     draft.checkpointSources[String(e.seq)] = e.sourceEventSeqs ? [...e.sourceEventSeqs] : [];

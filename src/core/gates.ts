@@ -52,8 +52,9 @@
  *   不得把共存回执当纯 busy 无限重试。G4 按区间逐个报（§8.1 逐区间跑管线），
  *   同锁多区间各报一次。
  * - G5 尾区集合复用 render 的 `computeProtectedBlocks` 单源（最近 K 个非
- *   检查点块 + 最新检查点块 + 全部 standing 块，§8.5 G5），不在门内复制第二
- *   份派生（standing 恒保护、不占 K，2026-12-12）。
+ *   检查点非 standing 块 + 最新检查点块 + standing 块按 key 分级：`latest-only`
+ *   键只保表面最新一块、表外键全保，standing 分级设计 §4.4），不在门内复制第二
+ *   份派生（standing 不占 K；被取代的旧块可压但不得跨过其同键最新块，2026-12-12）。
  * - G6 源量代理与三分判定（§5.3.1）：常数与 `summaryFloorChars` 单源于
  *   `types.ts`（本文件仅 re-export 保既有 import 路径零破坏）。Snapshot 无
  *   原文字符数，只有块 tokens，源字符数以 `tokens×4` 估算（与核心计量
@@ -395,7 +396,7 @@ const gateG5: Gate = {
     if (hardHits.length > 0) {
       failures.push(fail(
         'HARD_PROTECTED',
-        `range ${ctx.rangeIndex} touches hard-protected block(s): ${hardHits.map(blockIdentity).join(', ')}${legal}; standing blocks and the latest checkpoint cannot be forced`,
+        `range ${ctx.rangeIndex} touches hard-protected block(s): ${hardHits.map(blockIdentity).join(', ')}${legal}; hard-protected blocks cannot be forced (latest-only keys' newest block, protect-all standing blocks, and the latest checkpoint)`,
         false,
       ));
     }

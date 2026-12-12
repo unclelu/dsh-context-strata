@@ -7,8 +7,10 @@
  * 文案资源来自 `../prompt/text.ts`（纯数据），locale 由调用方解析后传入。
  *
  * 保护尾区派生（G5，两处共用 `computeProtectedBlocks`）：
- * 最近 `preserveRecentBlocks` 个**非检查点** surface 块 + 最新一个检查点块
- * + 全部 standing 块。检查点块与 standing 块均不计入 K（§8.5 G5）。
+ * 最近 `preserveRecentBlocks` 个**非检查点、非 standing** surface 块 + 最新一个
+ * 检查点块 + standing 块（按 key 分级：`latest-only` 键只保表面最新一块，
+ * 表外键与 `protect-all` 键全部恒保）。检查点块与 standing 块均不计入 K
+ * （§8.5 G5）；被取代的 standing 旧块按无保护处理，观测面单列「已取代·可压」。
  */
 import type { PluginConfig } from '../config.js';
 import {
@@ -17,6 +19,7 @@ import {
   type PromptLocale,
 } from '../prompt/text.js';
 import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import { policyFor } from './standing-policy.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 import { summaryFloorChars } from './types.js';
 
@@ -54,16 +57,23 @@ export interface RenderOptions {
 }
 
 /**
- * G5 保护分级（2026-12-12 块引用身份化设计 B3）：把尾区保护拆成两级——
- * 硬（standing / 最新检查点，`force` 不可越）与软（最近 K 个非检查点块，
- * `force` 可越）。`computeProtectedBlocks` 保留为两者并集：render、nudge、
- * `maxBenefitInterval` 与既有门判定的调用面因此零改动，派生源仍只有一份。
+ * G5 保护分级（2026-12-12 块引用身份化设计 B3 + standing 分级设计 §4.4）：把尾区
+ * 保护拆成两级——硬（`protect-all` standing / `latest-only` 键的最新块 / 最新检查点，
+ * `force` 不可越）与软（最近 K 个非检查点非 standing 块，`force` 可越）。
+ * `computeProtectedBlocks` 保留为两者并集：render、nudge、`maxBenefitInterval`
+ * 与既有门判定的调用面因此零改动，派生源仍只有一份。
  */
 export interface ProtectionTiers {
-  /** 硬保护：全部 standing 块 + 最新检查点块；`force` 无法越过。 */
+  /** 硬保护：`protect-all` 键的 standing 块 + 各 `latest-only` 键的表面最新块 + 最新检查点；`force` 无法越过。 */
   hard: ReadonlySet<SurfaceBlockId>;
   /** 软保护：最近 `preserveRecentBlocks` 个非检查点、非 standing 块。 */
   soft: ReadonlySet<SurfaceBlockId>;
+  /**
+   * 被取代的 standing 块（`latest-only` 键的非最新块，standing 分级设计 §4.5）：
+   * 既不在 `hard` 也不占 `soft` 名额——属**无保护**可压块，观测面单列一级标记。
+   * 不进 `computeProtectedBlocks`（union 面仍是 hard ∪ soft）。
+   */
+  superseded: ReadonlySet<SurfaceBlockId>;
   /**
    * 软保护块还需新增多少个非检查点块才能脱离尾区（拒绝消息里的可执行等待量）。
    * 块在非检查点序列中从末尾数的排名为 rank、序列长为 C、保留数为 K 时，
@@ -77,18 +87,43 @@ export function classifyProtection(snapshot: Snapshot, config: PluginConfig): Pr
   const hard = new Set<SurfaceBlockId>();
   const soft = new Set<SurfaceBlockId>();
   const waitFor = new Map<SurfaceBlockId, number>();
-  // 硬保护：最新检查点（surface 序最后一个）+ 全部 standing。standing 由宿主
-  // 环境注入、按可见面去重后于下一 pre-step 重发，压掉即回吃，故恒保护且不占 K。
+  const superseded = new Set<SurfaceBlockId>();
+  // 硬保护之一：最新检查点（surface 序最后一个）。
   for (let i = snapshot.surfaceBlocks.length - 1; i >= 0; i--) {
     if (snapshot.surfaceBlocks[i].kind === 'checkpoint') {
       hard.add(snapshot.surfaceBlocks[i].id);
       break;
     }
   }
+  // 硬保护之二：standing 块按 key 分级（standing 分级设计 §4.4）。
+  // `latest-only` 键（登记表里已证实「producer 只认表面最新一份」的键）只保
+  // surface 序最后一块；其余键（含表外、含 `:unknown`、含缺键）全部恒保。
+  //
+  // 前提与引理（同 §4.3.6，勿删）：
+  // 1) `segmentNodes` 对 standing 节点一律每节点自成一块，故 standing 块恒单节点、
+  //    块键良定义（`buildSnapshot` 取块内首节点键）；
+  // 2) append 单调 + replace 为保序连续 span ⇒ surface 上 standing 块的相对顺序
+  //    恒等于 seq 序，故「surface 序最后一块」与 producer 的「seq 最大且可见」等价。
+  //    若未来允许 standing 合块，须改为「块内键全等才按 latest-only 判，否则全保」。
+  // 判定不缓存：每次调用按当次快照现算（压缩后块号漂移，缓存即错）。
+  const lastByKey = new Map<string, SurfaceBlockId>();
   for (const block of snapshot.surfaceBlocks) {
-    if (block.kind === 'standing') hard.add(block.id);
+    if (block.kind === 'standing' && block.standingKey !== undefined) {
+      lastByKey.set(block.standingKey, block.id);
+    }
   }
-  // 软保护：非检查点、非 standing 序列的最后 K 个（检查点与 standing 不占名额）。
+  for (const block of snapshot.surfaceBlocks) {
+    if (block.kind !== 'standing') continue;
+    const key = block.standingKey;
+    if (key !== undefined && policyFor(key) === 'latest-only') {
+      if (lastByKey.get(key) === block.id) hard.add(block.id);
+      else superseded.add(block.id); // 被取代：可压，观测面单列第四级标记（§4.5）
+    } else {
+      hard.add(block.id); // protect-all：表外 key、未验证 form、缺键一律恒保（fail-closed）
+    }
+  }
+  // 软保护：非检查点、非 standing 序列的最后 K 个（检查点与 standing 不占名额，
+  // 被取代的 standing 旧块亦不占——它不属该序列）。
   const k = config.preserveRecentBlocks;
   if (k > 0) {
     const sequence = snapshot.surfaceBlocks.filter((b) => b.kind !== 'checkpoint' && b.kind !== 'standing');
@@ -101,7 +136,7 @@ export function classifyProtection(snapshot: Snapshot, config: PluginConfig): Pr
       }
     });
   }
-  return { hard, soft, waitFor };
+  return { hard, soft, waitFor, superseded };
 }
 
 /** G5 保护集（调用面兼容）：`classifyProtection` 的 hard ∪ soft。 */
@@ -199,19 +234,22 @@ function blockLine(
 }
 
 /**
- * status 块表行（B1）：与 nudge 同源块格式，但保护标记区分两级——硬保护
- * （standing / 最新检查点，不可 force）与软保护（尾区，可 force）。
+ * status 块表行（B1）：与 nudge 同源块格式，四级标记——硬保护（`protect-all`
+ * standing / latest-only 最新块 / 最新检查点，不可 force）、被取代（同组旧
+ * standing 块，可压）、软保护（尾区，可 force）、其余无标记。
  */
 function statusBlockLine(
   block: SurfaceBlock,
   tiers: ProtectionTiers,
-  texts: { hardProtectedMark: string; softProtectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
+  texts: { hardProtectedMark: string; supersededMark: string; softProtectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
 ): string {
   const mark = tiers.hard.has(block.id)
     ? ` · ${texts.hardProtectedMark}`
-    : tiers.soft.has(block.id)
-      ? ` · ${texts.softProtectedMark}`
-      : '';
+    : tiers.superseded.has(block.id)
+      ? ` · ${texts.supersededMark}`
+      : tiers.soft.has(block.id)
+        ? ` · ${texts.softProtectedMark}`
+        : '';
   const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
   return `${blockBase(block, texts)}${mark}${uncompressibleMark}`;
 }
@@ -370,6 +408,7 @@ export function renderStatus(
     const tiers = classifyProtection(snapshot, config);
     const blockTexts = {
       hardProtectedMark: s.hardProtectedMark,
+      supersededMark: s.supersededMark,
       softProtectedMark: s.softProtectedMark,
       uncompressibleMark: texts.nudge.uncompressibleMark,
       tierLabel: texts.nudge.tierLabel,
@@ -433,3 +472,4 @@ export function renderStatus(
 
   return lines.join('\n');
 }
+

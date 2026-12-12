@@ -343,6 +343,30 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(bare(85, userMsg([{ kind: 'agent-instructions' }])).nodeKind).toBe('user');
   });
 
+  it('standing key 透传（standing 分级设计 §4.1/§4.3）：按 source.kind/form/baseline 派生，非 standing 不带键', () => {
+    const tr = (seq: number, source: unknown) => translateSessionEvent({
+      seq, type: 'user/message',
+      data: { role: 'user', content: [{ type: 'text', text: 'x' }], source },
+    } as never);
+    expect(tr(90, { kind: 'runtime-context', form: 'snapshot', sections: [] }).standingKey)
+      .toBe('runtime-context:snapshot');
+    expect(tr(91, { kind: 'runtime-context' }).standingKey).toBe('runtime-context:unknown');
+    expect(tr(92, { kind: 'runtime-context', form: 'notice', summary: 'n' }).standingKey)
+      .toBe('runtime-context:notice');
+    expect(tr(93, { kind: 'skill-catalog', form: 'catalog', entries: [] }).standingKey)
+      .toBe('skill-catalog:catalog');
+    expect(tr(94, { kind: 'agent-instructions', form: 'instructions', baseline: true }).standingKey)
+      .toBe('agent-instructions:baseline');
+    expect(tr(95, { kind: 'agent-instructions', form: 'instructions' }).standingKey)
+      .toBe('agent-instructions:delta');
+    // 白名单外 / 非 standing 分流：不派生键
+    expect(tr(96, { kind: 'time-context' }).standingKey).toBeUndefined();
+    expect(tr(97, { kind: 'user' }).standingKey).toBeUndefined();
+    // standing 但 source 畸形（kind 非字符串）→ 判 user，不带键
+    expect(tr(98, { kind: 42 }).nodeKind).toBe('user');
+    expect(tr(98, { kind: 42 }).standingKey).toBeUndefined();
+  });
+
   it('Minor-1: 非 eligible 未知类型永不译节点', () => {
     const noOp = translateSessionEvent({
       seq: 51, type: 'vendor/message',

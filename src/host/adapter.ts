@@ -33,7 +33,7 @@
  * - `getRoute(session, agent?)` — 定义为 `getSnapshot(...).route`（单源，
  *   第二信源直查禁止）；双缺失 → null，调用方落盘前拒 NO_ROUTE。
  * - `registerProjectionUnit()` — 初始化时 await 注册 host-only unit
- *   （key `context-strata:blocks`，stateVersion 3（以 projection-unit.ts 单源为准），plain JSON）。
+ *   （key `context-strata:blocks`，stateVersion 以 projection-unit.ts 单源为准，plain JSON）。
  *
  * 宿主事件 → CoreEvent 翻译（`translateSessionEvent`，M5 契约）：
  * 分段权威字段是译文 `nodeKind`（见 core/projection.ts 文件头登记）。
@@ -68,6 +68,7 @@ import {
   type ProjectionState,
 } from '../core/projection.js';
 import { buildSnapshot } from '../core/snapshot.js';
+import { isStandingSourceKindOf, standingKeyOf } from '../core/standing-policy.js';
 import {
   mintCalibrateTokens,
   mintStepTokens,
@@ -208,13 +209,12 @@ export function translateSessionEvent(
     nodeKind = undefined;
   } else if (sourceKind === 'compact-checkpoint') {
     nodeKind = 'checkpoint';
-  } else if (event.type === 'user/message'
-    && (sourceKind === 'agent-instructions' || sourceKind === 'runtime-context' || sourceKind === 'skill-catalog')) {
-    // 宿主环境注入白名单（2026-12-12 定案）：AGENTS.md 基线 / 运行时快照 /
-    // 技能目录三 producer 均按「最新消息仍在可见表面」去重，被压入 shadow
-    // 即在下一 pre-step 原样重发，故归 standing 恒受保护。time-context
-    // 不入选（按时间变化触发、内容会过期）。仅限 user/message：system
-    // 头豁免依赖 kind='system'，误改类会破坏该不变量。
+  } else if (event.type === 'user/message' && isStandingSourceKindOf(source)) {
+    // 宿主环境注入白名单（2026-12-12 定案；白名单与 key 派生单源于
+    // `core/standing-policy.ts`）：AGENTS.md 基线 / 运行时快照 / 技能目录三
+    // producer 均按「最新消息仍在可见表面」去重，被压入 shadow 即在下一
+    // pre-step 原样重发。time-context 不入选（按时间变化触发、内容会过期）。
+    // 仅限 user/message：system 头豁免依赖 kind='system'，误改类会破坏该不变量。
     nodeKind = 'standing';
   } else if (event.type === 'system/message') {
     nodeKind = 'system';
@@ -258,6 +258,11 @@ export function translateSessionEvent(
     ? data.shadowedTokenCount
     : undefined;
 
+  // standing 分组键（standing 分级设计 §4.3.1）：只在判成 standing 时派生，
+  // 其余一律不带。派生失败（理论上不会发生）时留空缺键——派生点按表外
+  // `protect-all` 处理，fail-closed 不静默降级。
+  const standingKey = nodeKind === 'standing' ? standingKeyOf(source) : undefined;
+
   const op = event.surfaceOp;
   const surfaceOp = op !== undefined && typeof op === 'object' && op !== null && op.op === 'replace'
     ? { op: 'replace' as const, startSeq: Number(op.startSeq), endSeq: Number(op.endSeq) }
@@ -286,13 +291,21 @@ export function translateSessionEvent(
     ...(shadowedTokenCount !== undefined ? { shadowedTokenCount } : {}),
     ...(data.error !== undefined ? { error: true } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(standingKey !== undefined ? { standingKey } : {}),
     ...(tokens !== undefined ? { tokens } : {}),
   };
 }
 
 /** 投影状态 zod schema（注册面）：与 ProjectionState 形状逐字对齐，strict 防漂移。 */
-function projectionStateSchema() {
-  const node = z.object({ seq: z.number(), kind: z.string(), tokens: z.number() }).strict();
+export function projectionStateSchema() {
+  const node = z.object({
+    seq: z.number(),
+    kind: z.string(),
+    tokens: z.number(),
+    // v5（standing 分级设计 §4.3.4，评审 B2）：恢复期 `stateSchema.parse` 会跑在
+    // 持久化节点上，`.strict()` 下漏这个字段=「装上当天好用、重启后整片坏」。
+    standingKey: z.string().optional(),
+  }).strict();
   const lockRef = z.object({ compactionId: z.string(), seq: z.number() }).strict();
   return z.object({
     generation: z.number(),

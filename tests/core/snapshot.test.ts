@@ -10,6 +10,7 @@ import {
   makeDeveloper,
   makeReplaceCheckpoint,
   makeSystem,
+  makeStanding,
   makeToolResult,
   makeTurnStart,
   makeUnknown,
@@ -302,5 +303,56 @@ describe('snapshot assembly: meter, route, lock, openTurn, generation', () => {
       expect.arrayContaining([2, 3, 4, 5]),
     );
     expect(snap.generation).toBe(2);
+  });
+});
+
+/**
+ * standing key 拷贝到 SurfaceBlock（standing 分级设计 §4.3.3，评审 B1）：
+ * surfaceBlocks 原只拷 kind/seqs/tokens/tier 且快照深冻结——漏这步则派生点读不到
+ * 任何 key，全部落 protect-all，功能静默不生效而测试可能假绿。
+ */
+describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
+  it('buildSnapshot 逐块拷贝 standingKey；非 standing 块不带该字段', () => {
+    const snap = snapshotOf([
+      makeUser(1, t('u1')),
+      makeStanding(2, t('s1'), 'runtime-context:snapshot'),
+      makeStanding(3, t('s2'), 'skill-catalog:catalog'),
+      makeStanding(4, t('s3')),
+    ]);
+    expect(snap.surfaceBlocks.map((b) => b.standingKey)).toEqual([
+      undefined,
+      'runtime-context:snapshot',
+      'skill-catalog:catalog',
+      undefined,
+    ]);
+    expect('standingKey' in snap.surfaceBlocks[0]).toBe(false);
+    expect('standingKey' in snap.surfaceBlocks[3]).toBe(false);
+    // 快照冻结口径不变：块仍是冻结对象
+    expect(Object.isFrozen(snap.surfaceBlocks[1])).toBe(true);
+  });
+
+  it('矩阵 7：快照侧 key 与 fold 侧逐块相等（堵「两处各拼一份」）', () => {
+    const state = reduceEvents([
+      makeSystem(0, t('sys')),
+      makeStanding(1, t('s1'), 'runtime-context:snapshot'),
+      makeUser(2, t('u1')),
+      makeStanding(3, t('s2'), 'runtime-context:snapshot'),
+      makeStanding(4, t('s3'), 'skill-catalog:catalog'),
+      makeStanding(5, t('s4')),
+    ]);
+    const snap = buildSnapshot(state, { stepTokens: mintStepTokens(123) });
+    const foldKeys = state.surfaceNodes
+      .filter((n) => n.kind === 'standing')
+      .map((n) => n.standingKey);
+    const snapKeys = snap.surfaceBlocks
+      .filter((b) => b.kind === 'standing')
+      .map((b) => b.standingKey);
+    expect(snapKeys).toEqual(foldKeys);
+    expect(snapKeys).toEqual([
+      'runtime-context:snapshot',
+      'runtime-context:snapshot',
+      'skill-catalog:catalog',
+      undefined,
+    ]);
   });
 });

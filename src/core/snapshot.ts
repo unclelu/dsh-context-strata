@@ -101,15 +101,23 @@ export function buildSnapshot(
   );
 
   const surfaceSegments = segmentNodes(state.surfaceNodes);
-  const surfaceBlocks: SurfaceBlock[] = surfaceSegments.map((seg, i) => ({
-    id: `b${i}` as SurfaceBlockId,
-    kind: seg.kind,
-    seqs: seg.nodes.map((n) => n.seq),
-    tokens: seg.nodes.reduce((sum, n) => sum + n.tokens, 0),
-    tier: seg.kind === 'checkpoint'
-      ? checkpointTier(seg, state.checkpointSources, seqTier)
-      : 0,
-  }));
+  const surfaceBlocks: SurfaceBlock[] = surfaceSegments.map((seg, i) => {
+    const node = seg.nodes[0];
+    return {
+      id: `b${i}` as SurfaceBlockId,
+      kind: seg.kind,
+      seqs: seg.nodes.map((n) => n.seq),
+      tokens: seg.nodes.reduce((sum, n) => sum + n.tokens, 0),
+      tier: seg.kind === 'checkpoint'
+        ? checkpointTier(seg, state.checkpointSources, seqTier)
+        : 0,
+      // standing 分组键（§4.3.3，评审 B1）：segmentNodes 保证 standing 块恒单节点，
+      // 故取首节点即块键；漏这一步派生点读不到 key、策略静默退化为全保。
+      ...(seg.kind === 'standing' && node?.standingKey !== undefined
+        ? { standingKey: node.standingKey }
+        : {}),
+    };
+  });
 
   const bridge = new Map<SurfaceBlockId, HistoryBlockId[]>();
   for (const sb of surfaceBlocks) {

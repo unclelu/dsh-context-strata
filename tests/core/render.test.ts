@@ -20,6 +20,7 @@ import { createSessionRuntime, type SessionRuntime } from '../../src/core/schedu
 import { mintCalibrateTokens, mintStepTokens, summaryFloorChars } from '../../src/core/types.js';
 import {
   makeAssistant,
+  makeCheckpoint,
   makeCompactionEnd,
   makeCompactionStart,
   makeReplaceCheckpoint,
@@ -147,6 +148,26 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
     const none = computeProtectedBlocks(snap, { ...CONFIG, preserveRecentBlocks: 0 });
     expect(none.has('b0')).toBe(true);
     expect(none.has('b2')).toBe(false);
+  });
+
+  it('矩阵 14：nudge 清单只标同键最新块（被取代块无标记），可压总量把它计入', () => {
+    const snap = buildSnapshot(
+      reduceEvents([
+        makeSystem(0, 'sys!'),
+        makeStanding(1, 'old-snapshot '.repeat(6), 'runtime-context:snapshot'),
+        makeUser(2, 'user-alpha '.repeat(6)),
+        makeStanding(3, 'new-snapshot '.repeat(6), 'runtime-context:snapshot'),
+      ]),
+      { stepTokens: mintStepTokens(5000), calibrateTokens: mintCalibrateTokens(5000) },
+    );
+    const config: PluginConfig = { ...CONFIG, preserveRecentBlocks: 0 };
+    const text = renderNudgeList(snap, config, { decision: 'regular', locale: 'zh' });
+    const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
+    expect(line('b0')).not.toContain('受保护'); // 被取代：nudge 侧不标（status 侧另行标「已取代·可压」）
+    expect(line('b2')).toContain('受保护');
+    // union 口径：被取代块进 computeProtectedBlocks 之外 → 计入可压池
+    expect(computeProtectedBlocks(snap, config).has('b0' as never)).toBe(false);
+    expect(line('b0')).toContain('tokens');
   });
 
   it('尾部 standing 不占 K 名额且 history 侧块 kind 同步为 standing', () => {
@@ -702,8 +723,52 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(line(tail!.id)).toContain('tail, force-able');
   });
 
-  it('none：不出块表小节（其余字段照常）', () => {
-    const snap = twoCheckpointSnapshot();
+  it('矩阵 13：四态共现——protect-all 全保 / latest-only 最新硬保 / 被取代可压 / 尾区软保', () => {
+    // 面：b0 指令族(全保) b1 旧快照(被取代) b2/b3 user b4 最新快照 b5 user b6 最新检查点
+    const snap = buildSnapshot(
+      reduceEvents([
+        makeStanding(1, 'instructions-baseline', 'agent-instructions:baseline'),
+        makeStanding(2, 'runtime-snapshot-old', 'runtime-context:snapshot'),
+        makeUser(3, 'u1'),
+        makeUser(4, 'u2'),
+        makeStanding(5, 'runtime-snapshot-new', 'runtime-context:snapshot'),
+        makeUser(6, 'u3'),
+        makeCheckpoint(7, 'c1', [1, 2, 3, 4, 5, 6]),
+      ]),
+      { stepTokens: mintStepTokens(100) },
+    );
+    const config: PluginConfig = { ...CONFIG, preserveRecentBlocks: 1 };
+    const text = renderStatus(snap, rt, config, { locale: 'en', blocks: 'all' });
+    const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
+
+    expect(line('b0')).toContain('protected, cannot force'); // protect-all 键
+    expect(line('b4')).toContain('protected, cannot force'); // latest-only 最新块
+    expect(line('b6')).toContain('protected, cannot force'); // 最新检查点
+    expect(line('b1')).toContain('superseded, compressible'); // 被取代块：第四级标记
+    expect(line('b1')).not.toContain('cannot force');
+    expect(line('b5')).toContain('tail, force-able'); // 软保护尾块
+  });
+
+  it('矩阵 13（zh）：被取代块标 `已取代·可压`，与硬/软两标记互斥', () => {
+    const snap = buildSnapshot(
+      reduceEvents([
+        makeStanding(1, 'runtime-snapshot-old', 'runtime-context:snapshot'),
+        makeUser(2, 'u1'),
+        makeStanding(3, 'runtime-snapshot-new', 'runtime-context:snapshot'),
+      ]),
+      { stepTokens: mintStepTokens(100) },
+    );
+    const text = renderStatus(snap, rt, { ...CONFIG, preserveRecentBlocks: 1 }, {
+      locale: 'zh',
+      blocks: 'all',
+    });
+    const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
+    expect(line('b0')).toContain('已取代·可压');
+    expect(line('b0')).not.toContain('受保护·不可 force');
+    expect(line('b2')).toContain('受保护·不可 force');
+  });
+
+  it('none：不出块表小节（其余字段照常）', () => {    const snap = twoCheckpointSnapshot();
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en', blocks: 'none' });
     expect(text).not.toContain('block table');
     expect(text).toContain('surface blocks:');

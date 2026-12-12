@@ -79,6 +79,8 @@ interface BlockSpec {
   seqs: number[];
   tokens?: number;
   tier?: number;
+  /** standing 分组键（§4.1）；缺省 = 表外，protect-all。 */
+  standingKey?: string;
 }
 
 function makeSnap(specs: BlockSpec[], lock: LockState = {}): Snapshot {
@@ -88,6 +90,7 @@ function makeSnap(specs: BlockSpec[], lock: LockState = {}): Snapshot {
     seqs: [...s.seqs],
     tokens: s.tokens ?? 100,
     tier: s.tier ?? 0,
+    ...(s.standingKey !== undefined ? { standingKey: s.standingKey } : {}),
   }));
   const historyBlocks = specs.map((s, i) => ({
     id: `h${i}` as `h${number}`,
@@ -432,6 +435,69 @@ describe('G5 尾区保护', () => {
     // preserve=0 时仅全部 standing 受保护，user 块全放行
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b2', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
+  });
+
+  /**
+   * standing 分级后的 G5 交互（standing 分级设计测试矩阵 9/10）：被取代块转可压，
+   * 但「跨过某键最新块」仍是整区间拒绝——这条无法通过本设计消除，故单列观察。
+   */
+  it('矩阵 9：同区间含某键旧块 + 最新块 → 整区间 HARD_PROTECTED（retryable=false），合法子范围只到旧块', () => {
+    const snap = makeSnap([
+      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
+      { kind: 'user', seqs: [2] },
+      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
+    ]);
+    const c0 = cfg({ preserveRecentBlocks: 0 });
+    const r = runGates(snap, [range('b0', 'b2', 's'.repeat(300))], c0);
+    const g5 = failuresOf(r).find((x) => x.gate === 'G5');
+    expect(g5?.result.code).toBe('HARD_PROTECTED');
+    expect(g5?.result.retryable).toBe(false);
+    expect(g5?.result.detail).toContain('b2');
+    expect(g5?.result.detail).not.toContain('b0(seq'); // 旧块可压，不出现在违规名单
+    expect(g5?.result.detail).toContain('legal sub-ranges: b0..b1');
+  });
+
+  it('矩阵 10：区间只含被取代块 → 通过；force:true 对被取代块无额外影响（它本就无保护）', () => {
+    const snap = makeSnap([
+      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
+      { kind: 'user', seqs: [2] },
+      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
+    ]);
+    const c0 = cfg({ preserveRecentBlocks: 0 });
+    expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0).ok).toBe(true);
+    expect(runGates(snap, [{ ...range('b0', 'b0', 's'.repeat(100)), force: true }], c0).ok).toBe(true);
+    // 最新块 force 也越不过
+    expect(gateCodes(runGates(snap, [{ ...range('b2', 'b2', 's'.repeat(100)), force: true }], c0), 'G5'))
+      .toContain('HARD_PROTECTED');
+  });
+
+  it('矩阵 10（身份面）：expectSeq 与区间块身份不一致 → 仍是 G8 RANGE_IDENTITY_MISMATCH（被取代块与最新块同规则）', () => {
+    const snap = makeSnap([
+      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
+      { kind: 'user', seqs: [2] },
+      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
+    ]);
+    const c0 = cfg({ preserveRecentBlocks: 0 });
+    const g8 = (from: string, to: string, expectSeq: number) =>
+      gateCodes(runGates(snap, [{ ...range(from, to, 's'.repeat(300)), expectSeq }], c0), 'G8');
+    // 区间只含被取代块、却声称身份是新块 seq → 拒
+    expect(g8('b0', 'b0', 3)).toContain('RANGE_IDENTITY_MISMATCH');
+    // 区间只含最新块、却声称身份是被取代块 seq → 拒
+    expect(g8('b2', 'b2', 1)).toContain('RANGE_IDENTITY_MISMATCH');
+    // 身份一致 → 不报 G8
+    expect(g8('b0', 'b0', 1)).not.toContain('RANGE_IDENTITY_MISMATCH');
+  });
+
+  it('矩阵 9（文案）：硬保护尾句按新口径说明，不再声称 standing 块全不可 force', () => {
+    const snap = makeSnap([
+      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
+      { kind: 'standing', seqs: [2], standingKey: 'runtime-context:snapshot' },
+    ]);
+    const detail = failuresOf(runGates(snap, [range('b1', 'b1', 's'.repeat(300))], cfg({ preserveRecentBlocks: 0 })))
+      .find((x) => x.gate === 'G5')?.result.detail ?? '';
+    expect(detail).toContain('cannot be forced');
+    expect(detail).toContain('latest-only');
+    expect(detail).not.toContain('standing blocks and the latest checkpoint cannot be forced');
   });
 });
 

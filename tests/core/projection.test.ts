@@ -6,6 +6,7 @@ import {
   buildSeqTextMap,
   estimateNodeTokens,
   reduceEvents,
+  segmentNodes,
 } from '../../src/core/projection.js';
 import {
   deserializeProjectionState,
@@ -27,6 +28,7 @@ import {
   makeToolCall,
   makeToolResult,
   makeTurnEnd,
+  makeStanding,
   makeTurnStart,
   makeUnknown,
   makeUser,
@@ -374,11 +376,12 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    // v4（2026-12-12）：工具调用计数属 fold 语义变更，存量检查点须全量重折
-    expect(PROJECTION_STATE_VERSION).toBe(4);
+    // v5（2026-12-12）：standing key 属 fold 语义变更；恢复按持久化节点形状重建，
+    // 不升版则恢复过的会话 key 恒空、策略静默退化为全保（standing 分级设计 §4.3.5）
+    expect(PROJECTION_STATE_VERSION).toBe(5);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 4,
+      stateVersion: 5,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
@@ -403,6 +406,86 @@ describe('checkpoint sources & token estimate', () => {
     expect(estimateNodeTokens('a')).toBe(1);
     expect(estimateNodeTokens('aaaaaaaa')).toBe(2);
     expect(estimateNodeTokens('aaaaaaaaa')).toBe(3);
+  });
+});
+
+/**
+ * standing key 贯通（standing 分级设计 §4.3，评审 B1/B4）：字段必须一路到达
+ * 派生点——节点存 key、序列化往返保留 key；否则恢复过的会话 key 恒空、策略
+ * 静默退化为全保而无任何报错。
+ */
+describe('standing key 进入投影节点（§4.3）', () => {
+  it('fold 保留节点 standingKey；无 key 的 standing 节点不带该字段', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeStanding(1, 'snap-1', 'runtime-context:snapshot'),
+      makeStanding(2, 'legacy-no-key'),
+    ]);
+    expect(state.surfaceNodes[0].standingKey).toBe('runtime-context:snapshot');
+    expect('standingKey' in state.surfaceNodes[1]).toBe(false);
+    expect(state.historyNodes[0].standingKey).toBe('runtime-context:snapshot');
+  });
+
+  it('增量 apply 与全量重折产出一致（key 不因恢复路径丢失）', () => {
+    const events = [
+      makeSystem(0, 'sys!!!'),
+      makeStanding(1, 'snap-1', 'runtime-context:snapshot'),
+      makeStanding(2, 'snap-2', 'runtime-context:snapshot'),
+    ];
+    const folded = reduceEvents(events);
+    const viaApply = events.reduce((state, e) => applyCoreEvent(state, e), reduceEvents([]));
+    expect(viaApply.surfaceNodes).toEqual(folded.surfaceNodes);
+    expect(serializeProjectionState(viaApply)).toBe(serializeProjectionState(folded));
+  });
+
+  it('矩阵 8：segmentNodes 单节点前提——standing 节点永不与他节点合块', () => {
+    const blocks = segmentNodes([
+      { seq: 1, kind: 'standing', tokens: 10 },
+      { seq: 2, kind: 'standing', tokens: 10 },
+      { seq: 3, kind: 'assistant', tokens: 10 },
+      { seq: 4, kind: 'tool-result', tokens: 10 },
+      { seq: 5, kind: 'standing', tokens: 10 },
+    ]);
+    expect(blocks.map((b) => b.kind)).toEqual(['standing', 'standing', 'assistant', 'standing']);
+    expect(blocks.filter((b) => b.kind === 'standing').every((b) => b.nodes.length === 1)).toBe(true);
+  });
+
+  it('矩阵 8：replace 保序 + append 单调 ⇒ surface 上 standing 相对顺序 == seq 序', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeStanding(1, 's1', 'runtime-context:snapshot'),
+      makeUser(2, 'u1'),
+      makeStanding(3, 's2', 'runtime-context:snapshot'),
+      makeUser(4, 'u2'),
+      makeStanding(5, 's3', 'runtime-context:snapshot'),
+      makeReplaceCheckpoint(6, 'c1', [1, 2, 3], 'summary!!'),
+      makeStanding(7, 's4', 'runtime-context:snapshot'),
+    ]);
+    const standingSeqs = state.surfaceNodes.filter((n) => n.kind === 'standing').map((n) => n.seq);
+    // replace 吞掉 seq1..3 后：checkpoint(6) 落在头部，存活 standing 为 5，再接 append 的 7
+    expect(standingSeqs).toEqual([5, 7]);
+    expect(standingSeqs).toEqual([...standingSeqs].sort((a, b) => a - b));
+    // 未压第二条 replace：再次确认相对顺序单调
+    const before = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeStanding(1, 's1', 'runtime-context:snapshot'),
+      makeUser(2, 'u1'),
+      makeStanding(3, 's2', 'runtime-context:snapshot'),
+      makeUser(4, 'u2'),
+      makeStanding(5, 's3', 'runtime-context:snapshot'),
+    ]);
+    const seqs = before.surfaceNodes.filter((n) => n.kind === 'standing').map((n) => n.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+  });
+
+  it('v5 序列化往返保留 standingKey，缺字段的旧节点仍可反序列化', () => {    const state = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeStanding(1, 'snap-1', 'runtime-context:snapshot'),
+      makeStanding(2, 'legacy-no-key'),
+    ]);
+    const restored = deserializeProjectionState(serializeProjectionState(state));
+    expect(restored.surfaceNodes[0].standingKey).toBe('runtime-context:snapshot');
+    expect('standingKey' in restored.surfaceNodes[1]).toBe(false);
   });
 });
 

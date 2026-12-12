@@ -52,6 +52,11 @@ export interface StatusTexts {
   hardProtectedMark: string;
   /** 软保护标记（尾区最近 K 块，可 force）。 */
   softProtectedMark: string;
+  /**
+   * 被取代标记（`latest-only` 键的旧 standing 块，standing 分级设计 §4.5）：
+   * 可压、无任何保护，但语义上是「已被同组新块取代」而非普通块。
+   */
+  supersededMark: string;
   /** 更早检查点折叠行（{n} = 折叠个数）。 */
   collapsedCheckpoints: string;
   transactionsLabel: string;
@@ -150,6 +155,7 @@ const ZH: PromptTexts = {
     blockTableLabel: '块表（bN 位置会漂移，压前先核对 seq/种类）',
     hardProtectedMark: '受保护·不可 force',
     softProtectedMark: '尾区·可 force',
+  supersededMark: '已取代·可压',
     collapsedCheckpoints: '另有 {n} 个更早的检查点已折叠（blocks:all 全列）',
     transactionsLabel: '最近压缩事务',
     noTransactions: `${UNKNOWN_TEXT}（暂无最近压缩事务）`,
@@ -202,6 +208,7 @@ const EN: PromptTexts = {
     blockTableLabel: 'block table (bN positions drift; check seq/kind before compressing)',
     hardProtectedMark: 'protected, cannot force',
     softProtectedMark: 'tail, force-able',
+  supersededMark: 'superseded, compressible',
     collapsedCheckpoints: 'plus {n} earlier checkpoint(s) collapsed (blocks:all lists them)',
     transactionsLabel: 'recent compress transactions',
     noTransactions: `${UNKNOWN_TEXT} (no recent transactions)`,
