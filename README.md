@@ -41,7 +41,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 |---|---|---|---|
 | `enabled` | boolean | `true` | nudge 调度开关（关：停发自动提示，工具手动调用仍可用） |
 | `growthTokens` | number | `50000` | 两次 nudge 间的增长 token 量（小窗有效值派生见设计 §6.1；计量口径随下行 `growthMeasurement`） |
-| `growthMeasurement` | `'anchor' \| 'heuristic'` | 未设置（解析为 `'heuristic'`） | 增长计量模式（可选键）：`'anchor'` 为官方 usage 锚定差分+转移规则，缺省/非法值经 `resolveGrowthMeasurement` 解析为 `'heuristic'` 步进口径（fail-safe，锚定计量设计 §5.7） |
+| `growthMeasurement` | `'anchor' \| 'heuristic'` | `'anchor'` | 增长计量模式（可选键）：`'anchor'` 为官方 usage 锚定差分+转移规则，缺省/非法值经 `resolveGrowthMeasurement` 解析为 `'anchor'`；仅显式 `'heuristic'` 回步进口径（2026-12-12 翻默认，真实测试期，结论后可回退；锚定计量设计 §5.7） |
 | `emergencyPct` | number | `0.95` | 紧急档触发线（最近请求压力比 `pressureTokens` / 窗口，设计 §6.2） |
 | `preserveRecentBlocks` | number | `3` | 尾区保护的非检查点块数（设计 §8.5 G5） |
 | `nudgeCooldownSteps` | number | `5` | nudge 最小间隔步数（投影累计模型步，跨轮不重置） |

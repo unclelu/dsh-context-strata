@@ -685,12 +685,14 @@ describe('多区间聚合与纯度', () => {
 });
 
 describe('resolveGrowthMeasurement（锚定计量地基，规格 §5.7）', () => {
-  it('resolveGrowthMeasurement: anchor only for explicit anchor, heuristic otherwise', () => {
+  it('resolveGrowthMeasurement: explicit heuristic only, anchor otherwise (flipped default)', () => {
     expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'anchor' })).toBe('anchor');
-    expect(resolveGrowthMeasurement(BASE)).toBe('heuristic');
-    expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'bogus' as never })).toBe('heuristic');
+    expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'heuristic' })).toBe('heuristic');
+    expect(resolveGrowthMeasurement(BASE)).toBe('anchor');
+    expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'bogus' as never })).toBe('anchor');
   });
-  it('DEFAULT_PLUGIN_CONFIG leaves growthMeasurement unset (heuristic default)', () => {
-    expect(DEFAULT_PLUGIN_CONFIG.growthMeasurement).toBeUndefined();
+  it('DEFAULT_PLUGIN_CONFIG sets growthMeasurement anchor (flipped default)', () => {
+    expect(DEFAULT_PLUGIN_CONFIG.growthMeasurement).toBe('anchor');
+    expect(resolveGrowthMeasurement(DEFAULT_PLUGIN_CONFIG)).toBe('anchor');
   });
 });

@@ -169,8 +169,13 @@ export async function installStrata(
     if (decision !== 'none') {
       const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
       // 判定轮 calibrate 复用本轮样本总量（已铸品牌）：已有采样时至多一次
-      // measure；样本为 null / 未采样（heuristic）时不传复用值，走既有校准路径。
-      const calibrated = adapter.getSnapshot(session, agent, 'calibrate', anchorSample?.total);
+      // measure；未采样（heuristic）时不传复用值，走既有校准路径。
+      // 锚定模式样本为 null（采样失败）时跳过校准快照、回退 step 快照渲染：
+      // 守「每 pre-step 至多一次 measure」字面不变式——失败同源下二次调用
+      // 几乎必再失败，压力行标 unknown（render 既有降级）即可。
+      const calibrated = anchorSample === null
+        ? snapshot
+        : adapter.getSnapshot(session, agent, 'calibrate', anchorSample?.total);
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
       // 标题读 decide 触发值出口（§5.6 同源）：显示 max(0,·) 纪律沿现行预算式；
       // undefined（计量缺失/校准早返回轮）经 render 既有回退落无数字标题。

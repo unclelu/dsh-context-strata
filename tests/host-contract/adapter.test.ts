@@ -1316,7 +1316,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
 
   it('heuristic mode: zero measure calls during pre-step ticks', async () => {
     const w = await wiringStack({
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, emergencyPct: 0.99, promptLocale: 'en',
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, growthMeasurement: 'heuristic', emergencyPct: 0.99, promptLocale: 'en',
     });
     try {
       const session = await seedSession(w.host, 't4-heuristic-zero');
@@ -1324,7 +1324,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
       appendExchange(session, w.host, { turn: 0, step: 2, userText: 'heuristic user two', assistantText: 'heuristic reply two' });
       await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
-      // 门控读解析模式：heuristic（含缺省 growthMeasurement）永不采样、永不 measure
+      // 门控读解析模式：显式 heuristic 永不采样、永不 measure（缺省已翻 anchor）
       expect(sampleSpy).toHaveBeenCalledTimes(0);
       expect(w.measureCalls()).toBe(0);
       expect(w.nudges).toHaveLength(0);
@@ -1408,6 +1408,37 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
     }
   });
 
+  it('anchor mode null sample: emit tick skips calibrate snapshot, no second measure call', async () => {
+    const w = await wiringStack({
+      ...DEFAULT_PLUGIN_CONFIG,
+      growthTokens: 1,
+      growthMeasurement: 'anchor',
+      emergencyPct: 0.99,
+      promptLocale: 'en',
+    });
+    try {
+      const session = await seedSession(w.host, 't4-anchor-null-sample');
+      // 采样失败恒 null（内部不再调 meter）：本 tick 若再走 calibrate 快照
+      // 构建必触发第二次 meter.measure —— 修复后应为 0 且仍正常 emit（步进兜底）。
+      const sampleSpy = vi.spyOn(w.installation.adapter, 'sampleAnchor')
+        .mockImplementation(() => null);
+
+      await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(1);
+      expect(w.nudges).toHaveLength(0); // 校准轮不发
+      expect(w.measureCalls()).toBe(0);
+
+      appendExchange(session, w.host, { turn: 0, step: 2, userText: 'null sample user two', assistantText: 'null sample reply two' });
+      await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(2);
+      expect(w.nudges).toHaveLength(1); // 步进兜底增长触发 emit，渲染走 step 快照
+      expect(w.measureCalls()).toBe(0); // 无二次 measure（不变式字面成立）
+      probeLog('[T4] anchor null sample: emit via step fallback, measure calls stay 0');
+    } finally {
+      await w.dispose();
+    }
+  });
+
   it('status in-step read-only compute reflects in-step compress drop, runtime untouched', async () => {
     const anchorCfg: PluginConfig = {
       ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'anchor', promptLocale: 'en', growthTokens: 50000,
@@ -1479,7 +1510,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
     };
     // heuristic：现行步进差现算（16000-15000=1000，距阈值 50000 还差 49000），
     // 增长行逐字不变、无来源标识、零采样。
-    const heurCfg: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en', growthTokens: 50000 };
+    const heurCfg: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'heuristic', promptLocale: 'en', growthTokens: 50000 };
     const heurStore = new SessionRuntimeStore();
     heurStore.set('status-heur-1', createSessionRuntime(heurCfg, mintStepTokens(15000), 20));
     const heurSample = vi.fn(() => null);
