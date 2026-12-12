@@ -58,6 +58,14 @@ export interface ContextStatusValue {
   visible: boolean;
 }
 
+/** 块表模式（B1）：relevant 缺省；非法/缺失值一律回 relevant（不报错、不静默给空表）。 */
+type BlockTableMode = 'relevant' | 'all' | 'none';
+
+function resolveBlockMode(args: unknown): BlockTableMode {
+  const raw = (args as { blocks?: unknown } | null | undefined)?.blocks;
+  return raw === 'all' || raw === 'none' ? raw : 'relevant';
+}
+
 /** context_status 工具定义（宿主 ToolDefinition 契约：output 必填声明，S8/Task 3 定案）。 */
 export function createContextStatusTool(deps: ContextStatusDeps) {
   const { adapter, store, config } = deps;
@@ -69,8 +77,25 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       + '(context_compress / context_retrieve / context_search plus any other tool used '
       + 'in this session — 0 means that path was never used), '
       + 'landed compressions, recent compress transactions and lock state. '
-      + 'Missing fields are reported as unknown.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+      + 'Missing fields are reported as unknown. '
+      + 'By default it also lists the block table (every non-checkpoint block with its seq span, '
+      + 'kind, tokens and protection level, plus the latest checkpoint; earlier checkpoints are '
+      + 'collapsed to a count) so you can verify a bN before compressing it: pass blocks:"all" '
+      + 'to list every block, blocks:"none" to omit the table.',
+    parameters: {
+      type: 'object',
+      properties: {
+        blocks: {
+          type: 'string',
+          enum: ['relevant', 'all', 'none'],
+          description:
+            'Block table mode: relevant (default) = all non-checkpoint blocks + the latest '
+            + 'checkpoint, earlier checkpoints collapsed to a count; all = every surface block; '
+            + 'none = omit the table.',
+        },
+      },
+      additionalProperties: false,
+    },
     isConcurrencySafe: true,
     output: {
       schema: {
@@ -86,7 +111,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
         { type: 'text', text: value.text },
       ],
     },
-    async execute(_args: unknown, exec: any): Promise<ContextStatusValue> {
+    async execute(args: unknown, exec: any): Promise<ContextStatusValue> {
       const session = (exec?.agent?.session ?? exec?.session) as any;
       if (session === undefined || session === null) {
         return { text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: no session in execution context`, visible: true };
@@ -137,7 +162,14 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
           anchorGrowthOverride = undefined;
         }
       }
-      return { text: renderStatus(snapshot, runtime, effectiveConfig, { locale, anchorGrowthOverride }), visible: true };
+      return {
+        text: renderStatus(snapshot, runtime, effectiveConfig, {
+          locale,
+          anchorGrowthOverride,
+          blocks: resolveBlockMode(args),
+        }),
+        visible: true,
+      };
     },
   };
 }

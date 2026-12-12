@@ -93,6 +93,21 @@ function runtimeWith(
   };
 }
 
+/** 双检查点面（B1 折叠用例）：c1 压 seq1..2、c2 压 seq4..5，尾块 user(seq7)。 */
+function twoCheckpointSnapshot() {
+  const state = reduceEvents([
+    makeSystem(0, 'sys!'),
+    makeUser(1, 'user-alpha '.repeat(4)),
+    makeAssistant(2, 'assistant-beta '.repeat(8)),
+    makeReplaceCheckpoint(3, 'strata:tx1', [1, 2], 'summary-one '.repeat(2)),
+    makeUser(4, 'user-gamma! '.repeat(4)),
+    makeAssistant(5, 'assistant-delta '.repeat(4)),
+    makeReplaceCheckpoint(6, 'strata:tx2', [4, 5], 'summary-two '.repeat(2)),
+    makeUser(7, 'user-epsilon! '.repeat(4)),
+  ]);
+  return buildSnapshot(state, { stepTokens: mintStepTokens(5000), calibrateTokens: mintCalibrateTokens(5000) });
+}
+
 describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)', () => {
   it('保护最近 preserveRecentBlocks 个非检查点块 + 最新检查点块', () => {
     const snap = standardSnapshot({ tokens: 5000 });
@@ -644,5 +659,73 @@ describe('renderStatus anchorGrowthOverride（Task 4 §5.6：anchor 模式只读
     expect(line).toContain('growth: 700');
     expect(line).toContain('anchor cumulative');
     expect(line).not.toContain('unknown');
+  });
+});
+
+describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身份）', () => {
+  const rt = runtimeWith({});
+
+  it('缺省 relevant：列全部非检查点块 + 最新检查点，更早检查点折叠为计数', () => {
+    const snap = twoCheckpointSnapshot();
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    expect(text).toContain('block table (bN positions drift; check seq/kind before compressing):');
+
+    const cps = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint');
+    expect(cps.length).toBe(2);
+    const tail = snap.surfaceBlocks.filter((b) => b.kind !== 'checkpoint');
+    for (const block of tail) {
+      expect(text).toContain(` ${block.id} [${block.kind}] `);
+    }
+    const latest = cps[cps.length - 1];
+    expect(text).toContain(` ${latest.id} [checkpoint] `);
+    expect(text).not.toContain(` ${cps[0].id} [checkpoint] `);
+    expect(text).toContain('plus 1 earlier checkpoint(s) collapsed (blocks:all lists them)');
+  });
+
+  it('all：逐块全列、无折叠行；硬软两级标记分流（最新检查点/standing 硬，尾区软）', () => {
+    const snap = twoCheckpointSnapshot();
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en', blocks: 'all' });
+    for (const block of snap.surfaceBlocks) {
+      expect(text).toContain(` ${block.id} [${block.kind}] `);
+    }
+    expect(text).not.toContain('collapsed');
+
+    const cps = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint');
+    const latest = cps[cps.length - 1];
+    const earlier = cps[0];
+    const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
+    expect(line(latest.id)).toContain('protected, cannot force');
+    // 更早的检查点既非硬保护（只有最新检查点算）也非软保护（软集只收非检查点）→ 无标记
+    expect(line(earlier.id)).not.toContain('cannot force');
+    expect(line(earlier.id)).not.toContain('force-able');
+    const tail = snap.surfaceBlocks.filter((b) => b.kind !== 'checkpoint').pop();
+    expect(line(tail!.id)).toContain('tail, force-able');
+  });
+
+  it('none：不出块表小节（其余字段照常）', () => {
+    const snap = twoCheckpointSnapshot();
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en', blocks: 'none' });
+    expect(text).not.toContain('block table');
+    expect(text).toContain('surface blocks:');
+  });
+
+  it('zh 档标签齐备（块表标题 / 两级标记 / 折叠句）', () => {
+    const snap = twoCheckpointSnapshot();
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
+    expect(text).toContain('块表（bN 位置会漂移，压前先核对 seq/种类）');
+    expect(text).toContain('另有 1 个更早的检查点已折叠（blocks:all 全列）');
+    const latest = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').pop();
+    expect(text).toContain(`${latest?.id} [checkpoint]`);
+    // 尾区软保护在中文化文案里标注
+    const tail = snap.surfaceBlocks.filter((b) => b.kind !== 'checkpoint').pop();
+    expect(text.split('\n').find((l) => l.trimStart().startsWith(`${tail?.id} [`)) ?? '').toContain('尾区·可 force');
+  });
+
+  it('nudge 文案字节面不受影响（不出现 status 专属两级标记与块表标题）', () => {
+    const snap = standardSnapshot({ tokens: 5000 });
+    const nudge = renderNudgeList(snap, CONFIG, { locale: 'en' });
+    expect(nudge).not.toContain('block table');
+    expect(nudge).not.toContain('cannot force');
+    expect(nudge).not.toContain('force-able');
   });
 });

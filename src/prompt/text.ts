@@ -46,6 +46,14 @@ export interface StatusTexts {
   blocksLabel: string;
   compressibleLabel: string;
   protectedTailLabel: string;
+  /** 块表小节标题（B1：status 直接列出块表并标注保护级别）。 */
+  blockTableLabel: string;
+  /** 硬保护标记（standing / 最新检查点，不可 force）。 */
+  hardProtectedMark: string;
+  /** 软保护标记（尾区最近 K 块，可 force）。 */
+  softProtectedMark: string;
+  /** 更早检查点折叠行（{n} = 折叠个数）。 */
+  collapsedCheckpoints: string;
   transactionsLabel: string;
   noTransactions: string;
   /** 工具调用计数行（关键三项恒在场，0 也显示）。 */
@@ -139,6 +147,10 @@ const ZH: PromptTexts = {
     blocksLabel: 'surface 块总数',
     compressibleLabel: '可压总量',
     protectedTailLabel: '保护尾区',
+    blockTableLabel: '块表（bN 位置会漂移，压前先核对 seq/种类）',
+    hardProtectedMark: '受保护·不可 force',
+    softProtectedMark: '尾区·可 force',
+    collapsedCheckpoints: '另有 {n} 个更早的检查点已折叠（blocks:all 全列）',
     transactionsLabel: '最近压缩事务',
     noTransactions: `${UNKNOWN_TEXT}（暂无最近压缩事务）`,
     callsLabel: '工具调用',
@@ -187,6 +199,10 @@ const EN: PromptTexts = {
     blocksLabel: 'surface blocks',
     compressibleLabel: 'compressible tokens',
     protectedTailLabel: 'protected tail',
+    blockTableLabel: 'block table (bN positions drift; check seq/kind before compressing)',
+    hardProtectedMark: 'protected, cannot force',
+    softProtectedMark: 'tail, force-able',
+    collapsedCheckpoints: 'plus {n} earlier checkpoint(s) collapsed (blocks:all lists them)',
     transactionsLabel: 'recent compress transactions',
     noTransactions: `${UNKNOWN_TEXT} (no recent transactions)`,
     callsLabel: 'tool calls',

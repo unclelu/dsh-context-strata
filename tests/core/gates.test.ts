@@ -342,7 +342,7 @@ describe('G5 尾区保护', () => {
     expect(gateCodes(ok, 'G5')).toEqual([]);
   });
 
-  it('最新检查点块仍受保护：含 b3 的区间拒', () => {
+  it('最新检查点块仍受保护：含 b3 的区间拒（B3 起报 HARD_PROTECTED、不可 force）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'checkpoint', seqs: [2], tier: 1 },
@@ -353,9 +353,10 @@ describe('G5 尾区保护', () => {
       { kind: 'user', seqs: [7] },
     ]);
     const r = runGates(snap, [range('b2', 'b3', 's'.repeat(100))], cfg({ preserveRecentBlocks: 2 }));
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED');
     const f = failuresOf(r).find((x) => x.gate === 'G5');
-    expect(f?.result.detail).toContain('b3');
+    expect(f?.result.retryable).toBe(false);
+    expect(f?.result.detail).toContain('b3(seq 4..4, checkpoint');
   });
 
   it('尾块为检查点、preserve=1 时前一块 user 仍受保护（检查点不占 K 名额，复审 M-3 判别构型）', () => {
@@ -384,7 +385,7 @@ describe('G5 尾区保护', () => {
     expect(runGates(snap, [range('b3', 'b4', 's'.repeat(100))], c).ok).toBe(true);
     expect(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], c).ok).toBe(true);
     const r = runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c);
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED'); // b2 = 最新检查点（B3 起归硬保护）
     expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
   });
 
@@ -397,21 +398,21 @@ describe('G5 尾区保护', () => {
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0);
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED'); // standing 属硬保护（B3）
     expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b0');
     const c1 = cfg({ preserveRecentBlocks: 1 });
     expect(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1).ok).toBe(true);
     expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
   });
 
-  it('standing 在区间中部时整区间拒（G5 detail 点名 standing 块）', () => {
+  it('standing 在区间中部时整区间拒（G5 detail 点名 standing 块，硬保护码）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'standing', seqs: [2] },
       { kind: 'user', seqs: [3] },
     ]);
     const r = runGates(snap, [range('b0', 'b2', 's'.repeat(100))], cfg());
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED');
     expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b1');
   });
 
@@ -426,11 +427,100 @@ describe('G5 尾区保护', () => {
     // 保护集 = {全部 standing b1/b3, 最近非检查点非 standing 块 b2}；b0 放行
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c1).ok).toBe(true);
     expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
-    expect(gateCodes(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
-    expect(gateCodes(runGates(snap, [range('b3', 'b3', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1), 'G5')).toContain('HARD_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b3', 'b3', 's'.repeat(100))], c1), 'G5')).toContain('HARD_PROTECTED');
     // preserve=0 时仅全部 standing 受保护，user 块全放行
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b2', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
+  });
+});
+
+describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + waitFor + 合法子范围）', () => {
+  /** 五块全 user：C=5，K=3 时软区 = b2(rank3,wait1)、b3(rank2,wait2)、b4(rank1,wait3)。 */
+  const fiveUsers = (): Snapshot =>
+    makeSnap([1, 2, 3, 4, 5].map((seq) => ({ kind: 'user', seqs: [seq] })));
+
+  it('软保护默认拒 TAIL_PROTECTED（retryable、逐块身份、waitFor 区间、force 提示），force:true 放行', () => {
+    const c = cfg({ preserveRecentBlocks: 3 });
+    const r = runGates(fiveUsers(), [range('b2', 'b3')], c);
+    const f = failuresOf(r).find((x) => x.gate === 'G5');
+    expect(f?.result.code).toBe('TAIL_PROTECTED');
+    expect(f?.result.retryable).toBe(true);
+    expect(f?.result.detail).toContain('b2(seq 3..3, user, 100 tokens)');
+    expect(f?.result.detail).toContain('b3(seq 4..4, user, 100 tokens)');
+    expect(f?.result.detail).toContain('needs 1..2 more non-checkpoint block(s)');
+    expect(f?.result.detail).toContain('force:true');
+    const forced = runGates(fiveUsers(), [{ ...range('b2', 'b3'), force: true }], c);
+    expect(gateCodes(forced, 'G5')).toEqual([]);
+    expect(forced.ok).toBe(true);
+  });
+
+  it('force 越不过硬保护：standing 仍 HARD_PROTECTED（retryable=false，消息明说不可 force）', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'standing', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+    ]);
+    const r = runGates(snap, [{ ...range('b1', 'b1'), force: true }], cfg({ preserveRecentBlocks: 0 }));
+    const f = failuresOf(r).find((x) => x.gate === 'G5');
+    expect(f?.result.code).toBe('HARD_PROTECTED');
+    expect(f?.result.retryable).toBe(false);
+    expect(f?.result.detail).toContain('b1(seq 2..2, standing, 100 tokens)');
+    expect(f?.result.detail).toContain('cannot be forced');
+  });
+
+  it('waitFor 可执行：追加相应数量的非检查点块后同一块放行', () => {
+    const c = cfg({ preserveRecentBlocks: 3 });
+    expect(gateCodes(runGates(fiveUsers(), [range('b2', 'b2')], c), 'G5')).toContain('TAIL_PROTECTED');
+    const after = makeSnap([1, 2, 3, 4, 5, 6].map((seq) => ({ kind: 'user', seqs: [seq] })));
+    expect(runGates(after, [range('b2', 'b2')], c).ok).toBe(true);
+    // 再追加一个块后仍放行（保护窗只前移，不回卷）
+    const later = makeSnap([1, 2, 3, 4, 5, 6, 7].map((seq) => ({ kind: 'user', seqs: [seq] })));
+    expect(runGates(later, [range('b2', 'b2')], c).ok).toBe(true);
+  });
+
+  it('合法子范围：部分受阻时列出可压段；全受阻时不给假建议', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'standing', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+      { kind: 'user', seqs: [4] },
+    ]);
+    const c = cfg({ preserveRecentBlocks: 1 }); // 软区 = b3（最近 1 个非检查点非 standing）
+    const partial = runGates(snap, [range('b0', 'b3')], c);
+    const detail = failuresOf(partial).find((x) => x.gate === 'G5')?.result.detail ?? '';
+    expect(detail).toContain('legal sub-ranges: b0, b2');
+    const allBlocked = runGates(snap, [range('b3', 'b3')], c);
+    const allBlockedDetail = failuresOf(allBlocked).find((x) => x.gate === 'G5')?.result.detail ?? '';
+    expect(allBlockedDetail).toContain('no legal sub-range inside this range');
+    expect(allBlockedDetail).not.toContain('legal sub-ranges:');
+  });
+});
+
+describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
+  const fiveUsers = (): Snapshot =>
+    makeSnap([1, 2, 3, 4, 5].map((seq) => ({ kind: 'user', seqs: [seq] })));
+  const c = cfg({ preserveRecentBlocks: 0 });
+
+  it('expectSeq 落在解析块 seq 并集内放行（未给时同样放行，既有行为零变化）', () => {
+    expect(runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 3 }], c).ok).toBe(true);
+    expect(gateCodes(runGates(fiveUsers(), [range('b1', 'b2')], c), 'G8')).toEqual([]);
+  });
+
+  it('expectSeq 不在范围内 → RANGE_IDENTITY_MISMATCH（retryable），detail 回显实际块身份', () => {
+    const r = runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 9 }], c);
+    const f = failuresOf(r).find((x) => x.gate === 'G8');
+    expect(f?.result.code).toBe('RANGE_IDENTITY_MISMATCH');
+    expect(f?.result.retryable).toBe(true);
+    expect(f?.result.detail).toContain('expectSeq 9');
+    expect(f?.result.detail).toContain('b1..b2(seq 2..3, 200 tokens, 2 blocks)');
+    expect(f?.result.detail).toContain('b1(seq 2..2, user, 100 tokens)');
+    expect(f?.result.detail).toContain('b2(seq 3..3, user, 100 tokens)');
+  });
+
+  it('不可解析区间只报 STALE_REF，不叠报身份不一致', () => {
+    const r = runGates(fiveUsers(), [{ ...range('b9', 'b9'), expectSeq: 1 }], c);
+    expect(gateCodes(r, 'G8')).toEqual(['STALE_REF']);
   });
 });
 

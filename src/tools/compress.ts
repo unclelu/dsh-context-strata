@@ -37,10 +37,12 @@ import type { PluginConfig } from '../config.js';
 import {
   G6_FLOOR_RATE,
   MIN_SUMMARY_CHARS,
+  resolveRange,
   runGates,
   summaryFloorChars,
   type GateWarning,
 } from '../core/gates.js';
+import { rangeIdentity } from '../core/identity.js';
 import { TxBuildError, buildTransactions, formatHistoryRefs, type TransactionPayload } from '../core/txbuilder.js';
 import type {
   CompressRangeInput,
@@ -99,6 +101,14 @@ export interface CompressRangeReceipt {
   summaryChars: number;
   /** 该区间摘要下限（字符）= `summaryFloorChars(grossTokens)`，与门判定同源。 */
   summaryFloorChars: number;
+  /**
+   * 被压块的身份三元组（B4）：`b5(seq 18..20, assistant, 2682 tokens)` 或
+   * 多块的 `b5..b9(seq 18..40, 11711 tokens, 5 blocks)`。与 `newBlockId` 并存——
+   * 新块号是「下步重新看表」的句柄，身份是「压的是哪块」的可核对证据。
+   */
+  identity: string;
+  /** 被压块的原 surface 块号清单（surface 序，回执校验用）。 */
+  compressedBlockIds: SurfaceBlockId[];
 }
 
 /** 结构化失败回执单元（门失败原样透出 GateResult；附加 gate/rangeIndex）。 */
@@ -237,7 +247,13 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       + 'rejected range rejects the whole batch (no partial writes). Successful '
       + 'results include the history block ids each checkpoint replaced (historyRefs). '
       + 'Exclusive: one call per turn — after a call, re-check context_status for '
-      + 'fresh block numbers.'
+      + 'fresh block numbers. Every block referenced in a rejection is echoed with its '
+      + 'identity (bN + seq span + kind + tokens), together with any legal sub-ranges inside '
+      + 'the request, because bN is a positional handle that moves as the surface changes. '
+      + 'Pass expectSeq to verify that a remembered event seq really falls inside the range '
+      + '(a miss reports RANGE_IDENTITY_MISMATCH with the resolved identities); '
+      + 'pass force:true to compress recent (soft-protected) blocks — standing blocks and the '
+      + 'latest checkpoint can never be forced (HARD_PROTECTED).'
       + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`,
     parameters: {
       type: 'object',
@@ -251,6 +267,22 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
               toBlock: { type: 'string' },
               topic: { type: 'string' },
               summary: { type: 'string' },
+              expectSeq: {
+                type: 'integer',
+                description:
+                  'Optional identity check: an event seq you believe must fall inside this '
+                  + 'range. If the resolved blocks do not cover it, the call is rejected with '
+                  + 'RANGE_IDENTITY_MISMATCH listing the blocks actually resolved — use this '
+                  + 'when the block table moved since you noted bN.',
+              },
+              force: {
+                type: 'boolean',
+                description:
+                  'Pass true to compress a block that is still inside the protected tail '
+                  + 'window (the most recent blocks). Hard protection (standing blocks, the '
+                  + 'latest checkpoint) can never be forced. Forcing means the content leaves '
+                  + 'the surface and is afterwards only retrievable by history id (hN).',
+              },
             },
             required: ['fromBlock', 'toBlock', 'summary'],
             additionalProperties: false,
@@ -384,7 +416,11 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         const results: CompressRangeReceipt[] = payloads
           .map((p, i) => {
             const checkpointSeq = appendResult.seqs[i * 4 + 2];
-            const inputSummary = ranges[p.rangeIndex]?.summary;
+            const inputRange = ranges[p.rangeIndex];
+            const compressedBlocks = inputRange !== undefined
+              ? resolveRange(snapshot, inputRange).blocks
+              : [];
+            const inputSummary = inputRange?.summary;
             return {
               rangeIndex: p.rangeIndex,
               compactionId: p.compactionId,
@@ -396,6 +432,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
               historyRefs: [...p.historyBlockIds],
               summaryChars: typeof inputSummary === 'string' ? inputSummary.trim().length : 0,
               summaryFloorChars: summaryFloorChars(p.grossTokens),
+              identity: rangeIdentity(compressedBlocks),
+              compressedBlockIds: compressedBlocks.map((b) => b.id),
             };
           })
           .sort((a, b) => a.rangeIndex - b.rangeIndex);
@@ -403,7 +441,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         const lines = results.map((r) => {
           const base = `range ${r.rangeIndex} -> ${r.newBlockId ?? '(unknown block)'} compaction ${r.compactionId} gross ${r.grossTokens} net ${r.netTokens}`;
           const refs = formatHistoryRefs(r.historyRefs);
-          return refs.length > 0 ? `${base} originals ${refs}` : base;
+          const compressed = ` · compressed ${r.identity}`;
+          return (refs.length > 0 ? `${base} originals ${refs}` : base) + compressed;
         });
         return {
           ok: true,

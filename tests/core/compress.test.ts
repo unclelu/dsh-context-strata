@@ -600,3 +600,37 @@ describe('§16 同装双压（拒执行提示定案）', () => {
     expect(throwing.isSelectorPrunerPresent({ id: 'sess-1' } as any)).toBe(false);
   });
 });
+
+describe('B4 回执回显块身份（设计 §8.1，压前快照解析）', () => {
+  it('成功回执逐范围带 identity/compressedBlockIds，文本回显身份且保留落盘后新块号', async () => {
+    const adapter = new FakeAdapter();
+    adapter.snapshots = [cleanSnap(), postSnap()];
+    const { tool } = makeTool(adapter);
+    const value = await run(tool, { ranges: TWO_RANGES });
+    expect(value.ok).toBe(true);
+
+    // range0 = b0(user seq1) + b1(assistant seq2,3) → 身份三元组按 seq 并集与块数
+    expect(value.results?.[0].identity).toBe('b0..b1(seq 1..3, 200 tokens, 2 blocks)');
+    expect(value.results?.[0].compressedBlockIds).toEqual(['b0', 'b1']);
+    expect(value.results?.[1].identity).toBe('b2..b3(seq 4..5, 200 tokens, 2 blocks)');
+    expect(value.results?.[1].compressedBlockIds).toEqual(['b2', 'b3']);
+
+    // 新块号（落盘后）在前、身份（压前）在后：压错块时两者不一致即可见
+    expect(value.text).toContain('-> b0 compaction strata:c2');
+    expect(value.text).toContain('· compressed b0..b1(seq 1..3, 200 tokens, 2 blocks)');
+    expect(value.text).toContain('· compressed b2..b3(seq 4..5, 200 tokens, 2 blocks)');
+  });
+
+  it('schema 声明 expectSeq / force 且非必填；描述说明身份校验与两级保护', () => {
+    const { tool } = makeTool(new FakeAdapter());
+    const schema = tool.parameters as any;
+    const props = schema.properties.ranges.items.properties;
+    expect(props.expectSeq).toMatchObject({ type: 'integer' });
+    expect(props.force).toMatchObject({ type: 'boolean' });
+    expect(schema.properties.ranges.items.required).toEqual(['fromBlock', 'toBlock', 'summary']);
+    expect(tool.description).toContain('expectSeq');
+    expect(tool.description).toContain('force');
+    expect(tool.description).toContain('RANGE_IDENTITY_MISMATCH');
+    expect(tool.description).toContain('HARD_PROTECTED');
+  });
+});

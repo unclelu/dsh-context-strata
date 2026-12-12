@@ -246,4 +246,17 @@ export interface CompressRangeInput {
   toBlock: SurfaceBlockId;
   topic?: string;
   summary: string;
+  /**
+   * 身份校验（B2，2026-12-12）：模型可附一个它认为必须落在本范围内的事件
+   * seq。门 G8 校验该 seq 是否落在本范围解析块的 seq 并集内，否则回
+   * `RANGE_IDENTITY_MISMATCH` 并列出实际解析出的块身份——用来接住「记忆里的
+   * bN 已漂移到别的块」这类静默压错。缺省不校验。
+   */
+  expectSeq?: number;
+  /**
+   * 越级意图（B3）：`true` 表示已知目标块在尾区仍要求压缩，可越过**软**保护
+   * （最近 `preserveRecentBlocks` 个非检查点块）。硬保护（standing / 最新
+   * 检查点）不可越过。越过后果：内容离面，之后只能按 `hN` 取回。
+   */
+  force?: boolean;
 }

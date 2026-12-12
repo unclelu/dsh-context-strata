@@ -73,7 +73,8 @@
  *   user/developer/checkpoint 显式包含不由本门拒绝（处置归 G5/G9，§8.5 G2）。
  */
 import type { PluginConfig } from '../config.js';
-import { computeProtectedBlocks } from './render.js';
+import { blockIdentity, legalRangeSegments, rangeIdentity } from './identity.js';
+import { classifyProtection, type ProtectionTiers } from './render.js';
 import type {
   CompressRangeInput,
   GateResult,
@@ -135,7 +136,8 @@ export interface GateContext {
   range: CompressRangeInput;
   resolution: RangeResolution;
   resolutions: readonly RangeResolution[];
-  protectedIds: ReadonlySet<SurfaceBlockId>;
+  /** G5 两级保护派生（硬/软/waitFor，单源于 render 的 `classifyProtection`）。 */
+  tiers: ProtectionTiers;
 }
 
 /** 单门产出（warnings 为草稿，rangeIndex/gate 由 runGates 补齐）。 */
@@ -189,7 +191,11 @@ function resolveEndpoint(snapshot: Snapshot, id: string, label: 'fromBlock' | 't
   return { index };
 }
 
-function resolveRange(snapshot: Snapshot, range: CompressRangeInput): RangeResolution {
+/**
+ * 单区间解析（导出供入口层回执复用同一派生，避免第二份块解析逻辑）：
+ * 端点定位、inverted 标记、不可解析原因、可解析时的块切片。
+ */
+export function resolveRange(snapshot: Snapshot, range: CompressRangeInput): RangeResolution {
   const from = resolveEndpoint(snapshot, range.fromBlock, 'fromBlock');
   const to = resolveEndpoint(snapshot, range.toBlock, 'toBlock');
   const problems = [from.problem, to.problem].filter((p): p is string => p !== undefined);
@@ -372,13 +378,39 @@ const gateG4: Gate = {
 const gateG5: Gate = {
   id: 'G5',
   run(ctx) {
-    const hits = ctx.resolution.blocks.filter((b) => ctx.protectedIds.has(b.id));
-    if (hits.length === 0) return outcome();
-    return outcome([fail(
-      'TAIL_PROTECTED',
-      `range ${ctx.rangeIndex} touches protected tail block(s): ${hits.map((b) => b.id).join(', ')}`,
-      true,
-    )]);
+    const { blocks } = ctx.resolution;
+    if (blocks.length === 0) return outcome(); // 不可解析归 G8、inverted 归 G3
+    const { hard, soft, waitFor } = ctx.tiers;
+    const hardHits = blocks.filter((b) => hard.has(b.id));
+    const softHits = blocks.filter((b) => soft.has(b.id));
+    if (hardHits.length === 0 && (softHits.length === 0 || ctx.range.force === true)) return outcome();
+    // B3.1 四段式：违规块身份 → 合法切分建议 → 分级专属说明。切分建议是纯展示
+    // 派生（不参与判定）；全受阻时不给假建议。
+    const segments = legalRangeSegments(blocks, (b) => hard.has(b.id) || soft.has(b.id));
+    const legal =
+      segments.length === 0
+        ? '; no legal sub-range inside this range'
+        : `; legal sub-ranges: ${segments.join(', ')}`;
+    const failures: GateResult[] = [];
+    if (hardHits.length > 0) {
+      failures.push(fail(
+        'HARD_PROTECTED',
+        `range ${ctx.rangeIndex} touches hard-protected block(s): ${hardHits.map(blockIdentity).join(', ')}${legal}; standing blocks and the latest checkpoint cannot be forced`,
+        false,
+      ));
+    }
+    if (softHits.length > 0) {
+      const waits = [...new Set(softHits.map((b) => waitFor.get(b.id) ?? 0))].sort((a, b) => a - b);
+      const first = waits[0] ?? 0;
+      const last = waits[waits.length - 1] ?? first;
+      const waitText = first === last ? `${first}` : `${first}..${last}`;
+      failures.push(fail(
+        'TAIL_PROTECTED',
+        `range ${ctx.rangeIndex} touches soft-protected tail block(s): ${softHits.map(blockIdentity).join(', ')}${legal}; needs ${waitText} more non-checkpoint block(s) to leave the tail window, or pass force:true (content leaves the surface; retrieve by hN afterwards)`,
+        true,
+      ));
+    }
+    return outcome(failures);
   },
 };
 
@@ -457,11 +489,22 @@ const gateG7: Gate = {
 const gateG8: Gate = {
   id: 'G8',
   run(ctx) {
-    const { problems } = ctx.resolution;
-    if (problems.length === 0) return outcome();
+    const { problems, blocks, inverted } = ctx.resolution;
+    if (problems.length > 0) {
+      return outcome([fail(
+        'STALE_REF',
+        `stale surface block reference in range ${ctx.rangeIndex}: ${problems.join('; ')}; fresh surface blocks: ${formatFreshBlockTable(ctx.snapshot)}`,
+        true,
+      )]);
+    }
+    // B2 身份校验：模型附带的「必须落在此范围内」的 seq 与解析结果不符 → 拒，
+    // 并回显实际解析出的块身份（这是唯一能让模型发现自己记错块号的通道）。
+    const expectSeq = ctx.range.expectSeq;
+    if (expectSeq === undefined || inverted || blocks.length === 0) return outcome();
+    if (blocks.some((b) => b.seqs.includes(expectSeq))) return outcome();
     return outcome([fail(
-      'STALE_REF',
-      `stale surface block reference in range ${ctx.rangeIndex}: ${problems.join('; ')}; fresh surface blocks: ${formatFreshBlockTable(ctx.snapshot)}`,
+      'RANGE_IDENTITY_MISMATCH',
+      `range ${ctx.rangeIndex} identity mismatch: expectSeq ${expectSeq} is not inside ${rangeIdentity(blocks)}; resolved blocks: ${blocks.map(blockIdentity).join(', ')}`,
       true,
     )]);
   },
@@ -506,7 +549,7 @@ export function runGates(
   config: PluginConfig,
 ): RunGatesResult {
   const resolutions = ranges.map((r) => resolveRange(snapshot, r));
-  const protectedIds = computeProtectedBlocks(snapshot, config);
+  const tiers = classifyProtection(snapshot, config);
   const failures: GateFailure[] = [];
   const warnings: GateWarning[] = [];
   ranges.forEach((range, rangeIndex) => {
@@ -520,7 +563,7 @@ export function runGates(
       range,
       resolution,
       resolutions,
-      protectedIds,
+      tiers,
     };
     for (const gate of GATES) {
       const o = gate.run(ctx);

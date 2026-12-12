@@ -45,34 +45,73 @@ export interface RenderOptions {
    * 来源标识；缺省/非有限时与现行步进差口径逐字一致（heuristic 字节面不变）。
    */
   anchorGrowthOverride?: number;
+  /**
+   * status 块表模式（B1，2026-12-12）：`relevant`（缺省）列出全部非检查点块 +
+   * 最新检查点一行，更早的检查点折叠为一行计数；`all` 全列；`none` 不出块表。
+   * 行格式与 nudge 同源，保护标记区分硬/软两级。
+   */
+  blocks?: 'relevant' | 'all' | 'none';
 }
 
-/** G5 保护集：最近 K 个非检查点块 + 最新检查点块 + 全部 standing 块（surface 序）。 */
+/**
+ * G5 保护分级（2026-12-12 块引用身份化设计 B3）：把尾区保护拆成两级——
+ * 硬（standing / 最新检查点，`force` 不可越）与软（最近 K 个非检查点块，
+ * `force` 可越）。`computeProtectedBlocks` 保留为两者并集：render、nudge、
+ * `maxBenefitInterval` 与既有门判定的调用面因此零改动，派生源仍只有一份。
+ */
+export interface ProtectionTiers {
+  /** 硬保护：全部 standing 块 + 最新检查点块；`force` 无法越过。 */
+  hard: ReadonlySet<SurfaceBlockId>;
+  /** 软保护：最近 `preserveRecentBlocks` 个非检查点、非 standing 块。 */
+  soft: ReadonlySet<SurfaceBlockId>;
+  /**
+   * 软保护块还需新增多少个非检查点块才能脱离尾区（拒绝消息里的可执行等待量）。
+   * 块在非检查点序列中从末尾数的排名为 rank、序列长为 C、保留数为 K 时，
+   * 保护条件是 rank ≤ K；新增 N 个块后 rank+N > K 才解除，故
+   * `waitFor = max(0, K − rank + 1)`。硬保护块不在表内。
+   */
+  waitFor: ReadonlyMap<SurfaceBlockId, number>;
+}
+
+export function classifyProtection(snapshot: Snapshot, config: PluginConfig): ProtectionTiers {
+  const hard = new Set<SurfaceBlockId>();
+  const soft = new Set<SurfaceBlockId>();
+  const waitFor = new Map<SurfaceBlockId, number>();
+  // 硬保护：最新检查点（surface 序最后一个）+ 全部 standing。standing 由宿主
+  // 环境注入、按可见面去重后于下一 pre-step 重发，压掉即回吃，故恒保护且不占 K。
+  for (let i = snapshot.surfaceBlocks.length - 1; i >= 0; i--) {
+    if (snapshot.surfaceBlocks[i].kind === 'checkpoint') {
+      hard.add(snapshot.surfaceBlocks[i].id);
+      break;
+    }
+  }
+  for (const block of snapshot.surfaceBlocks) {
+    if (block.kind === 'standing') hard.add(block.id);
+  }
+  // 软保护：非检查点、非 standing 序列的最后 K 个（检查点与 standing 不占名额）。
+  const k = config.preserveRecentBlocks;
+  if (k > 0) {
+    const sequence = snapshot.surfaceBlocks.filter((b) => b.kind !== 'checkpoint' && b.kind !== 'standing');
+    const total = sequence.length;
+    sequence.forEach((block, index) => {
+      const rank = total - index; // 从末尾数、1-based
+      if (rank <= k) {
+        soft.add(block.id);
+        waitFor.set(block.id, Math.max(0, k - rank + 1));
+      }
+    });
+  }
+  return { hard, soft, waitFor };
+}
+
+/** G5 保护集（调用面兼容）：`classifyProtection` 的 hard ∪ soft。 */
 export function computeProtectedBlocks(
   snapshot: Snapshot,
   config: PluginConfig,
 ): Set<SurfaceBlockId> {
-  const protectedIds = new Set<SurfaceBlockId>();
-  if (config.preserveRecentBlocks > 0) {
-    let remaining = config.preserveRecentBlocks;
-    for (let i = snapshot.surfaceBlocks.length - 1; i >= 0 && remaining > 0; i--) {
-      const block = snapshot.surfaceBlocks[i];
-      if (block.kind === 'checkpoint' || block.kind === 'standing') continue;
-      protectedIds.add(block.id);
-      remaining -= 1;
-    }
-  }
-  for (let i = snapshot.surfaceBlocks.length - 1; i >= 0; i--) {
-    if (snapshot.surfaceBlocks[i].kind === 'checkpoint') {
-      protectedIds.add(snapshot.surfaceBlocks[i].id);
-      break;
-    }
-  }
-  // standing（宿主环境注入）恒保护：producer 按可见表面去重，被压必在
-  // 下一 pre-step 原样重发，压得越多回吃越多，故不入可压集、不占 K 名额。
-  for (const block of snapshot.surfaceBlocks) {
-    if (block.kind === 'standing') protectedIds.add(block.id);
-  }
+  const { hard, soft } = classifyProtection(snapshot, config);
+  const protectedIds = new Set<SurfaceBlockId>(hard);
+  for (const id of soft) protectedIds.add(id);
   return protectedIds;
 }
 
@@ -139,17 +178,42 @@ function pressureText(
   return parts.join(' · ');
 }
 
+function blockBase(
+  block: SurfaceBlock,
+  texts: { tierLabel: string; tokensUnit: string },
+): string {
+  const seqs = block.seqs;
+  const seqRange = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : '';
+  const tier = block.kind === 'checkpoint' && block.tier > 0 ? ` ${texts.tierLabel}=${block.tier}` : '';
+  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})`;
+}
+
 function blockLine(
   block: SurfaceBlock,
   protectedIds: ReadonlySet<SurfaceBlockId>,
   texts: { protectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
 ): string {
-  const seqs = block.seqs;
-  const seqRange = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : '';
-  const tier = block.kind === 'checkpoint' && block.tier > 0 ? ` ${texts.tierLabel}=${block.tier}` : '';
   const mark = protectedIds.has(block.id) ? ` · ${texts.protectedMark}` : '';
   const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
-  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})${mark}${uncompressibleMark}`;
+  return `${blockBase(block, texts)}${mark}${uncompressibleMark}`;
+}
+
+/**
+ * status 块表行（B1）：与 nudge 同源块格式，但保护标记区分两级——硬保护
+ * （standing / 最新检查点，不可 force）与软保护（尾区，可 force）。
+ */
+function statusBlockLine(
+  block: SurfaceBlock,
+  tiers: ProtectionTiers,
+  texts: { hardProtectedMark: string; softProtectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
+): string {
+  const mark = tiers.hard.has(block.id)
+    ? ` · ${texts.hardProtectedMark}`
+    : tiers.soft.has(block.id)
+      ? ` · ${texts.softProtectedMark}`
+      : '';
+  const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
+  return `${blockBase(block, texts)}${mark}${uncompressibleMark}`;
 }
 
 /**
@@ -298,6 +362,36 @@ export function renderStatus(
     `${s.blocksLabel}: ${snapshot.surfaceBlocks.length} · ${s.compressibleLabel}: ${compressibleTokens} `
     + `${texts.nudge.tokensUnit} · ${s.protectedTailLabel}: ${protectedBlocks.length} (${protectedTokens} ${texts.nudge.tokensUnit})`,
   );
+
+  // 块表（B1）：模型引用的 bN 是位置坐标、会随表增删漂移，故 status 直接把表
+  // 打出来并逐块标注保护级别——「我还得自己去核对 b22 是什么块」的往返因此消失。
+  const blockMode = opts.blocks ?? 'relevant';
+  if (blockMode !== 'none') {
+    const tiers = classifyProtection(snapshot, config);
+    const blockTexts = {
+      hardProtectedMark: s.hardProtectedMark,
+      softProtectedMark: s.softProtectedMark,
+      uncompressibleMark: texts.nudge.uncompressibleMark,
+      tierLabel: texts.nudge.tierLabel,
+      tokensUnit: texts.nudge.tokensUnit,
+    };
+    lines.push(`${s.blockTableLabel}:`);
+    const nonCheckpoints = snapshot.surfaceBlocks.filter((b) => b.kind !== 'checkpoint');
+    const checkpoints = snapshot.surfaceBlocks.filter((b) => b.kind === 'checkpoint');
+    if (blockMode === 'all') {
+      for (const block of snapshot.surfaceBlocks) {
+        lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
+      }
+    } else {
+      for (const block of nonCheckpoints) {
+        lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
+      }
+      const latest = checkpoints[checkpoints.length - 1];
+      if (latest !== undefined) lines.push(` ${statusBlockLine(latest, tiers, blockTexts)}`);
+      const collapsed = Math.max(0, checkpoints.length - 1);
+      if (collapsed > 0) lines.push(` ${s.collapsedCheckpoints.replace('{n}', String(collapsed))}`);
+    }
+  }
 
   // 工具调用计数（2026-12-12 可观测性改进）：恢复面三件恒在场——`context_retrieve 0`
   // 与 `context_compress N` 并排显示，「取回从未行使」不再只能翻日志才发现。

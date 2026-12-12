@@ -984,6 +984,40 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     expect(value.text).toContain('31000');
   });
 
+  it('status 的 blocks 参数透传到渲染面：none 不出块表、all/relevant/非法值秩序不变', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [
+        { id: 'b0' as never, kind: 'user', seqs: [1], tokens: 40, tier: 0 },
+        { id: 'b1' as never, kind: 'assistant', seqs: [2], tokens: 60, tier: 0 },
+      ],
+      historyBlocks: [
+        { id: 'h0' as never, kind: 'user', seqs: [1], tokens: 40, tier: 0, shadowed: false },
+        { id: 'h1' as never, kind: 'assistant', seqs: [2], tokens: 60, tier: 0, shadowed: false },
+      ],
+      bridge: new Map([['b0', ['h0']], ['b1', ['h1']]] as never),
+      meter: { stepTokens: mintStepTokens(1000) },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const tool = createContextStatusTool({ adapter: fakeAdapter, store: new SessionRuntimeStore(), config: DEFAULT_PLUGIN_CONFIG });
+    const run = async (args: unknown) =>
+      String((await tool.execute(args, { agent: { session: { id: 'status-blocks-1' } } } as never) as { text: string }).text);
+
+    const none = await run({ blocks: 'none' });
+    expect(none).not.toContain(' b0 [user] ');
+    const all = await run({ blocks: 'all' });
+    expect(all).toContain(' b0 [user] ');
+    expect(all).toContain(' b1 [assistant] ');
+    const missing = await run({});
+    expect(missing).toContain(' b1 [assistant] ');
+    const bogus = await run({ blocks: 'everything' });
+    expect(bogus).toBe(missing); // 非法值一律回 relevant，且不报错
+  });
+
   it('handlePreStep 入口真传 pressureRatio：紧急档经入口接线触发（误传 undefined 必红）', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-wiring' });
