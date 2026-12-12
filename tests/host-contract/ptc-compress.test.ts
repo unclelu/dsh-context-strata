@@ -68,7 +68,9 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
     let preSnapshotTaken = false;
     let preUnknownIds: string[] = [];
     let preFoldedAssistantIds: string[] = [];
+    let preStandingIds: string[] = [];
     let pickedRanges: Array<{ fromBlock: string; toBlock: string }> = [];
+    let pickedRangeBlockIds: string[] = [];
     let pickedRangeHasFolded: boolean[] = [];
 
     const runCodeCall = (callId: string, code: string) =>
@@ -104,27 +106,45 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
         preFoldedAssistantIds = blocks
           .filter((b) => b.kind === 'assistant' && b.seqs.length > 1)
           .map((b) => b.id);
+        preStandingIds = blocks.filter((b) => b.kind === 'standing').map((b) => b.id);
         probeLog(`[T10-PTC] pre-compress blocks: ${blocks.map((b) => `${b.id}:${b.kind}:${b.seqs.length}seq`).join(' ')}`);
-        probeLog(`[T10-PTC] pre-compress unknown=${preUnknownIds.join(',') || '(none)'} foldedAssistant=${preFoldedAssistantIds.join(',') || '(none)'}`);
+        probeLog(`[T10-PTC] pre-compress unknown=${preUnknownIds.join(',') || '(none)'} foldedAssistant=${preFoldedAssistantIds.join(',') || '(none)'} standing=${preStandingIds.join(',') || '(none)'}`);
         const hasFoldedAssistant = (b: { kind: string; seqs: readonly number[] }) =>
           b.kind === 'assistant' && b.seqs.length > 1;
+        // 双区间各自跨工具步（含折叠块）：不再用固定 8 窗相邻划分——头部
+        // standing 块恒受保护（不可入区间）后，相邻四分可能凑不出双含折叠块
+        // 的划分。改为按首两个折叠块锚定选题：各区间自折叠块起向后扩至多
+        // 3 块（全块 user/assistant、不越下一折叠块），两区间可不相邻。
+        const compressibleAt = (i: number): boolean => {
+          const b = blocks[i];
+          return b !== undefined && (b.kind === 'user' || b.kind === 'assistant');
+        };
+        const foldedIndexes = blocks.flatMap((b, i) => (hasFoldedAssistant(b) ? [i] : []));
         let start = -1;
-        for (let s = 0; s + 7 < blocks.length; s += 1) {
-          const window = blocks.slice(s, s + 8);
-          if (s + 7 > blocks.length - 3) break;
-          if (window.every((b) => b.kind === 'user' || b.kind === 'assistant') && window.some(hasFoldedAssistant)) {
-            start = s;
-            break;
-          }
+        let end1 = -1;
+        let start2 = -1;
+        let end2 = -1;
+        if (foldedIndexes.length >= 2) {
+          start = foldedIndexes[0];
+          end1 = start;
+          while (end1 + 1 < foldedIndexes[1] && end1 + 1 < start + 3 && compressibleAt(end1 + 1)) end1 += 1;
+          start2 = foldedIndexes[1];
+          end2 = start2;
+          while (end2 + 1 < blocks.length && end2 + 1 < start2 + 3 && compressibleAt(end2 + 1)) end2 += 1;
         }
-        if (start < 0) {
-          throw new Error(`ptc-compress: no compressible window in ${blocks.map((b) => `${b.id}:${b.kind}`).join(' ')}`);
+        if (start < 0 || end1 < 0 || end2 < 0) {
+          throw new Error(`ptc-compress: no folded-anchored ranges in ${blocks.map((b) => `${b.id}:${b.kind}`).join(' ')}`);
         }
         const ranges = [
-          { fromBlock: blocks[start].id, toBlock: blocks[start + 3].id, topic: 'Alpha logging + Beta/Gamma', summary: SUMMARY_0 },
-          { fromBlock: blocks[start + 4].id, toBlock: blocks[start + 7].id, summary: SUMMARY_1 },
+          { fromBlock: blocks[start].id, toBlock: blocks[end1].id, topic: 'Alpha logging + Beta/Gamma', summary: SUMMARY_0 },
+          { fromBlock: blocks[start2].id, toBlock: blocks[end2].id, summary: SUMMARY_1 },
         ];
         pickedRanges = ranges.map((r) => ({ fromBlock: r.fromBlock, toBlock: r.toBlock }));
+        pickedRangeBlockIds = ranges.flatMap((r) => {
+          const from = blocks.findIndex((b) => b.id === r.fromBlock);
+          const to = blocks.findIndex((b) => b.id === r.toBlock);
+          return blocks.slice(from, to + 1).map((b) => b.id);
+        });
         pickedRangeHasFolded = ranges.map((r) => {
           const from = blocks.findIndex((b) => b.id === r.fromBlock);
           const to = blocks.findIndex((b) => b.id === r.toBlock);
@@ -165,6 +185,15 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       expect(preUnknownIds).toEqual([]);
       expect(preFoldedAssistantIds.length).toBeGreaterThan(0);
       expect(pickedRanges).toHaveLength(2);
+      // standing 前置回归锁：真栈块表须含 standing 块（宿主 AGENTS.md baseline
+      // 注入路径），且 picker 选中的双区间不得含任何 standing 块——standing
+      // 误入可压区间时 gates G5 应拒收整个事务、真栈端到端走不通；本断言留在
+      // 前置条件区，失败时点名落在 standing 而非下游落盘断言。
+      expect(preStandingIds.length).toBeGreaterThan(0);
+      expect(pickedRangeBlockIds.some((id) => preStandingIds.includes(id))).toBe(false);
+      // picker 不变量：picker 以折叠块锚定区间，区间「含折叠块」构造上恒真；
+      // 保留本行作 picker 回归锁——picker 若改回固定窗划分且不再双含折叠块，
+      // 此断言应红。端到端兜底仍是下方 compaction/start 长度与 dispatch isError。
       expect(pickedRangeHasFolded).toEqual([true, true]);
       probeLog(`[T10-PTC] pre-compress preconditions ok: no unknown blocks, folded assistants ${preFoldedAssistantIds.join(',')}`);
 

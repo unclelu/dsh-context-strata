@@ -33,7 +33,7 @@
  * - `getRoute(session, agent?)` — 定义为 `getSnapshot(...).route`（单源，
  *   第二信源直查禁止）；双缺失 → null，调用方落盘前拒 NO_ROUTE。
  * - `registerProjectionUnit()` — 初始化时 await 注册 host-only unit
- *   （key `context-strata:blocks`，stateVersion 1，plain JSON）。
+ *   （key `context-strata:blocks`，stateVersion 3（以 projection-unit.ts 单源为准），plain JSON）。
  *
  * 宿主事件 → CoreEvent 翻译（`translateSessionEvent`，M5 契约）：
  * 分段权威字段是译文 `nodeKind`（见 core/projection.ts 文件头登记）。
@@ -44,6 +44,9 @@
  * → `nodeKind: 'unknown'` fail-closed（G9 兜底链的译文端）。
  * 检查点识别：消息 source.kind === 'compact-checkpoint'（与宿主
  * `isCompactCheckpointSource` 同口径的 kind 判定，适配层内解释一次）。
+ * standing 识别：user/message 且 source.kind ∈ {agent-instructions,
+ * runtime-context, skill-catalog}（宿主环境注入白名单，恒受保护；
+ * producer 可见性去重机理见 translateSessionEvent 分支注释）。
  *
  * M4 计量接线：翻译期对节点消息调用宿主 `tokenMeter.estimateMessage`
  * 定价写入 `CoreEvent.tokens`，与 `measure().nodes[].heuristicTokens`
@@ -205,6 +208,14 @@ export function translateSessionEvent(
     nodeKind = undefined;
   } else if (sourceKind === 'compact-checkpoint') {
     nodeKind = 'checkpoint';
+  } else if (event.type === 'user/message'
+    && (sourceKind === 'agent-instructions' || sourceKind === 'runtime-context' || sourceKind === 'skill-catalog')) {
+    // 宿主环境注入白名单（2026-12-12 定案）：AGENTS.md 基线 / 运行时快照 /
+    // 技能目录三 producer 均按「最新消息仍在可见表面」去重，被压入 shadow
+    // 即在下一 pre-step 原样重发，故归 standing 恒受保护。time-context
+    // 不入选（按时间变化触发、内容会过期）。仅限 user/message：system
+    // 头豁免依赖 kind='system'，误改类会破坏该不变量。
+    nodeKind = 'standing';
   } else if (event.type === 'system/message') {
     nodeKind = 'system';
   } else if (event.type === 'developer/message') {

@@ -52,7 +52,8 @@
  *   不得把共存回执当纯 busy 无限重试。G4 按区间逐个报（§8.1 逐区间跑管线），
  *   同锁多区间各报一次。
  * - G5 尾区集合复用 render 的 `computeProtectedBlocks` 单源（最近 K 个非
- *   检查点块 + 最新检查点块，§8.5 G5），不在门内复制第二份派生。
+ *   检查点块 + 最新检查点块 + 全部 standing 块，§8.5 G5），不在门内复制第二
+ *   份派生（standing 恒保护、不占 K，2026-12-12）。
  * - G6 源量代理与三分判定（§5.3.1）：常数与 `summaryFloorChars` 单源于
  *   `types.ts`（本文件仅 re-export 保既有 import 路径零破坏）。Snapshot 无
  *   原文字符数，只有块 tokens，源字符数以 `tokens×4` 估算（与核心计量

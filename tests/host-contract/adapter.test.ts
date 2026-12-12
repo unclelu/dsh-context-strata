@@ -305,6 +305,44 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
+  it('standing: 宿主环境注入三类（agent-instructions/runtime-context/skill-catalog）译 standing，其余 user 保持 user', () => {
+    // user/message 事件形状：data 本身即消息（content/source/role 顶层，
+    // 与 deriveHostMessage 的 user 分支 return data 同口径；真实 log seq9/11 实测）
+    const mk = (seq: number, kind?: string) => translateSessionEvent({
+      seq, type: 'user/message',
+      data: { role: 'user', content: [{ type: 'text', text: 'x' }], ...(kind !== undefined ? { source: { kind } } : {}) },
+    } as never);
+    expect(mk(70, 'agent-instructions').nodeKind).toBe('standing');
+    expect(mk(71, 'runtime-context').nodeKind).toBe('standing');
+    expect(mk(72, 'skill-catalog').nodeKind).toBe('standing');
+    expect(mk(73, 'time-context').nodeKind).toBe('user');
+    expect(mk(74, 'strata-nudge').nodeKind).toBe('user');
+    expect(mk(75, 'user').nodeKind).toBe('user');
+    expect(mk(76).nodeKind).toBe('user');
+    // system/message 带 runtime-context source 不改类：standing 仅限 user/message
+    //（系统头豁免依赖 kind='system'，改类会破豁免不变量）
+    const sys = translateSessionEvent({
+      seq: 77, type: 'system/message',
+      data: { message: { role: 'system', content: [{ type: 'text', text: 's' }], source: { kind: 'runtime-context' } } },
+    } as never);
+    expect(sys.nodeKind).toBe('system');
+  });
+
+  it('standing 识别边界：developer/assistant 带白名单 source 不改类，source 畸形（kind 非字符串/null/数组）落 user', () => {
+    const nested = (seq: number, type: string, role: string, source: unknown) => translateSessionEvent({
+      seq, type,
+      data: { message: { role, content: [{ type: 'text', text: 'x' }], source } },
+    } as never);
+    expect(nested(80, 'developer/message', 'developer', { kind: 'agent-instructions' }).nodeKind).toBe('developer');
+    expect(nested(81, 'assistant/message', 'assistant', { kind: 'runtime-context' }).nodeKind).toBe('assistant');
+    const bare = (seq: number, data: unknown) => translateSessionEvent({ seq, type: 'user/message', data } as never);
+    const userMsg = (source: unknown) => ({ role: 'user', content: [{ type: 'text', text: 'x' }], source });
+    expect(bare(82, userMsg({ kind: 42 })).nodeKind).toBe('user');
+    expect(bare(83, userMsg({ kind: null })).nodeKind).toBe('user');
+    expect(bare(84, userMsg(null)).nodeKind).toBe('user');
+    expect(bare(85, userMsg([{ kind: 'agent-instructions' }])).nodeKind).toBe('user');
+  });
+
   it('Minor-1: 非 eligible 未知类型永不译节点', () => {
     const noOp = translateSessionEvent({
       seq: 51, type: 'vendor/message',

@@ -7,8 +7,8 @@
  * 文案资源来自 `../prompt/text.ts`（纯数据），locale 由调用方解析后传入。
  *
  * 保护尾区派生（G5，两处共用 `computeProtectedBlocks`）：
- * 最近 `preserveRecentBlocks` 个**非检查点** surface 块 + 最新一个检查点块。
- * 检查点块不计入 K（§8.5 G5）。
+ * 最近 `preserveRecentBlocks` 个**非检查点** surface 块 + 最新一个检查点块
+ * + 全部 standing 块。检查点块与 standing 块均不计入 K（§8.5 G5）。
  */
 import type { PluginConfig } from '../config.js';
 import {
@@ -34,7 +34,7 @@ export interface RenderOptions {
   anchorGrowthOverride?: number;
 }
 
-/** G5 保护集：最近 K 个非检查点块 + 最新检查点块（surface 序）。 */
+/** G5 保护集：最近 K 个非检查点块 + 最新检查点块 + 全部 standing 块（surface 序）。 */
 export function computeProtectedBlocks(
   snapshot: Snapshot,
   config: PluginConfig,
@@ -44,7 +44,7 @@ export function computeProtectedBlocks(
     let remaining = config.preserveRecentBlocks;
     for (let i = snapshot.surfaceBlocks.length - 1; i >= 0 && remaining > 0; i--) {
       const block = snapshot.surfaceBlocks[i];
-      if (block.kind === 'checkpoint') continue;
+      if (block.kind === 'checkpoint' || block.kind === 'standing') continue;
       protectedIds.add(block.id);
       remaining -= 1;
     }
@@ -54,6 +54,11 @@ export function computeProtectedBlocks(
       protectedIds.add(snapshot.surfaceBlocks[i].id);
       break;
     }
+  }
+  // standing（宿主环境注入）恒保护：producer 按可见表面去重，被压必在
+  // 下一 pre-step 原样重发，压得越多回吃越多，故不入可压集、不占 K 名额。
+  for (const block of snapshot.surfaceBlocks) {
+    if (block.kind === 'standing') protectedIds.add(block.id);
   }
   return protectedIds;
 }

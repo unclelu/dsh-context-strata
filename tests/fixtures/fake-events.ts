@@ -28,6 +28,11 @@ export function makeUnknown(seq: number, text: string): CoreEvent {
   return { seq, type: 'vendor/message', nodeKind: 'unknown', text };
 }
 
+/** 宿主环境注入节点（user/message + 白名单 source.kind，适配层译文；恒自成一块）。 */
+export function makeStanding(seq: number, text: string): CoreEvent {
+  return { seq, type: 'user/message', nodeKind: 'standing', text };
+}
+
 export function makeTurnStart(seq: number, turn: number): CoreEvent {
   return { seq, type: 'turn/start', turn, text: '' };
 }

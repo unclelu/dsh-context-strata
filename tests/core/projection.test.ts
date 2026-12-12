@@ -371,10 +371,11 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    expect(PROJECTION_STATE_VERSION).toBe(2);
+    // v3（2026-12-12）：standing 分类属 fold 语义变更，存量检查点须全量重折
+    expect(PROJECTION_STATE_VERSION).toBe(3);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 2,
+      stateVersion: 3,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);

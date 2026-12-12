@@ -23,6 +23,7 @@ import {
   makeCompactionEnd,
   makeCompactionStart,
   makeReplaceCheckpoint,
+  makeStanding,
   makeSystem,
   makeToolResult,
   makeTurnEnd,
@@ -108,6 +109,47 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
     expect(protectedIds.has('b2')).toBe(true);
     expect(protectedIds.has('b0')).toBe(true);
     expect(protectedIds.has('b1')).toBe(false);
+  });
+
+  it('standing 块恒受保护且不占 preserveRecentBlocks 名额', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeStanding(1, 'standing-rules '.repeat(4)),
+      makeUser(2, 'user-alpha '.repeat(4)),
+      makeUser(3, 'user-beta! '.repeat(4)),
+    ]);
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+    expect(snap.surfaceBlocks.map((b) => b.kind)).toEqual(['standing', 'user', 'user']);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+    const protectedIds = computeProtectedBlocks(snap, cfg);
+    expect(protectedIds.has('b0')).toBe(true); // standing 恒保护
+    expect(protectedIds.has('b2')).toBe(true); // preserve=1 名额给最近 user（standing 不占）
+    expect(protectedIds.has('b1')).toBe(false);
+    const none = computeProtectedBlocks(snap, { ...CONFIG, preserveRecentBlocks: 0 });
+    expect(none.has('b0')).toBe(true);
+    expect(none.has('b2')).toBe(false);
+  });
+
+  it('尾部 standing 不占 K 名额且 history 侧块 kind 同步为 standing', () => {
+    const state = reduceEvents([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-alpha '.repeat(4)),
+      makeStanding(2, 'standing-rules '.repeat(4)),
+    ]);
+    const snap = buildSnapshot(state, {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+    expect(snap.surfaceBlocks.map((b) => b.kind)).toEqual(['user', 'standing']);
+    // history 视图与 surface 同源分段：standing 块在 historyBlocks 亦为 standing
+    expect(snap.historyBlocks.map((b) => b.kind)).toContain('standing');
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+    const protectedIds = computeProtectedBlocks(snap, cfg);
+    expect(protectedIds.has('b1')).toBe(true); // standing 恒保护
+    expect(protectedIds.has('b0')).toBe(true); // K 名额回落到 standing 之前的最近 user（standing 不占 K）
   });
 });
 

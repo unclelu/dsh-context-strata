@@ -5,8 +5,12 @@
 
 export type { PluginConfig } from '../config.js';
 
-/** 块的节点类别。无法归类的新节点类型标记为 `unknown`（G9 fail-closed，设计 §5.1）。 */
-export type BlockKind = 'user' | 'developer' | 'assistant' | 'checkpoint' | 'unknown';
+/**
+ * 块的节点类别。无法归类的新节点类型标记为 `unknown`（G9 fail-closed，设计 §5.1）。
+ * `standing` = 宿主环境注入块（`user/message` + 白名单 source.kind，见 adapter 分类）：
+ * 其 producer 按可见表面去重，被压走即在下一 pre-step 原样重发，故恒受保护。
+ */
+export type BlockKind = 'user' | 'developer' | 'assistant' | 'checkpoint' | 'standing' | 'unknown';
 
 /** Surface 块号（管 compress，单次快照内有效）。 */
 export type SurfaceBlockId = `b${number}`;

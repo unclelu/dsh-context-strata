@@ -387,6 +387,51 @@ describe('G5 尾区保护', () => {
     expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
     expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
   });
+
+  it('standing 块恒受保护（preserve=0 亦拒）且不占 K 名额', () => {
+    const snap = makeSnap([
+      { kind: 'standing', seqs: [1] },
+      { kind: 'user', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+    ]);
+    const c0 = cfg({ preserveRecentBlocks: 0 });
+    expect(runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
+    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0);
+    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b0');
+    const c1 = cfg({ preserveRecentBlocks: 1 });
+    expect(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1).ok).toBe(true);
+    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+  });
+
+  it('standing 在区间中部时整区间拒（G5 detail 点名 standing 块）', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'standing', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+    ]);
+    const r = runGates(snap, [range('b0', 'b2', 's'.repeat(100))], cfg());
+    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b1');
+  });
+
+  it('尾部 standing 不占 K 且多 standing 并存：preserve=1 名额落到其前最近 user，standing 全恒保护', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [1] },
+      { kind: 'standing', seqs: [2] },
+      { kind: 'user', seqs: [3] },
+      { kind: 'standing', seqs: [4] },
+    ]);
+    const c1 = cfg({ preserveRecentBlocks: 1 });
+    // 保护集 = {全部 standing b1/b3, 最近非检查点非 standing 块 b2}；b0 放行
+    expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c1).ok).toBe(true);
+    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b3', 'b3', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+    // preserve=0 时仅全部 standing 受保护，user 块全放行
+    const c0 = cfg({ preserveRecentBlocks: 0 });
+    expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b2', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
+  });
 });
 
 describe('G6 摘要成色', () => {

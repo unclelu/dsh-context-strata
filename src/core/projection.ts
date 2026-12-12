@@ -467,7 +467,7 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
  * 分段规则单源（§5.1；Task 9 由 snapshot.ts 下沉至本文件）：节点序列 →
  * 块序列。snapshot 双视图构建与 `buildSideMap` 共用此一实现，hN 编号
  * 与快照 historyBlocks 恒同号（杜绝双实现分叉）。
- * - checkpoint / user / developer / unknown 节点永远自成一块；
+ * - checkpoint / standing / user / developer / unknown 节点永远自成一块；
  * - assistant 节点起始一块，其后配对的 tool-result 归入该块；
  * - 无配对 assistant 前置的 tool-result 自成 `unknown` 块（后续 tool-result
  *   因 last 非 assistant 也各自成块；无主信号保留供 G9/R7 在快照层检出，I1）；
@@ -485,6 +485,7 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
     case 'developer':
     case 'assistant':
     case 'checkpoint':
+    case 'standing':
     case 'unknown':
       return kind;
     case 'tool-result':
