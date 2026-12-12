@@ -1,4 +1,5 @@
 docs/
+.superpowers/
 tmp/
 evidence/
 node_modules/
