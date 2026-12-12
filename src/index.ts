@@ -14,12 +14,16 @@
  * 5. decide 发出时以 calibrate 快照渲染（§5.3 校准口径），构造 strata-nudge
  *    消息经 adapter.injectNudge 投递；恒 `return next(payload)`。
  *
+ * 锚定计量接线（Task 4，设计 §5.1/§5.6）：冻结配置 enabled 且解析模式 anchor
+ * 时于 decide 前同步采样传入（三态语义见 scheduler），标题读 DecideResult
+ * 触发值出口，命中档位时 calibrate 快照复用本轮样本总量（至多一次 measure）。
+ *
  * `installStrata` 为可测装配入口（契约测试直调，不经 Service 生命周期，
  * 规避测试侧 cordis 双实例符号问题）；`ContextStrata` 为真实插件类。
  */
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from './config.js';
+import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } from './config.js';
 import { renderNudgeList } from './core/render.js';
 import { decide, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
@@ -143,12 +147,16 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    // 增长量（decide 前基线口径，与常规档判定同源）：仅供提醒标题陈述触发依据。
-    const growthTokens =
-      Number.isFinite(snapshot.meter.stepTokens) && Number.isFinite(runtime.stepBaselineTokens)
-        ? Math.max(0, snapshot.meter.stepTokens - runtime.stepBaselineTokens)
+    // 锚定采样门控（锚定计量 §5.1/§5.7）：会话冻结配置 enabled 且解析模式为
+    // anchor 时采样（样本或 null）传入 decide，其余情形传 undefined 整步
+    // 跳过锚定轨（heuristic 模式零采样、零额外 measure 成本）。
+    // 同步不变式：getSnapshot 与 sampleAnchor 均为同步求值，其间及至 decide/
+    // calibrate 快照构建不得插入 await（同尾一致性前提，§5.2/§5.5 守卫条）。
+    const anchorSample =
+      runtime.configSnapshot.enabled && resolveGrowthMeasurement(runtime.configSnapshot) === 'anchor'
+        ? adapter.sampleAnchor(session)
         : undefined;
-    const { decision, newRuntime } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session));
+    const { decision, newRuntime, growthTokens: triggerGrowth } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session), anchorSample);
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
     const finalRuntime: SessionRuntime = {
@@ -160,9 +168,18 @@ export async function installStrata(
 
     if (decision !== 'none') {
       const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
-      const calibrated = adapter.getSnapshot(session, agent, 'calibrate');
+      // 判定轮 calibrate 复用本轮样本总量（已铸品牌）：已有采样时至多一次
+      // measure；样本为 null / 未采样（heuristic）时不传复用值，走既有校准路径。
+      const calibrated = adapter.getSnapshot(session, agent, 'calibrate', anchorSample?.total);
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
-      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, { decision, locale, streak: newRuntime.defer.streak, growthTokens });
+      // 标题读 decide 触发值出口（§5.6 同源）：显示 max(0,·) 纪律沿现行预算式；
+      // undefined（计量缺失/校准早返回轮）经 render 既有回退落无数字标题。
+      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, {
+        decision,
+        locale,
+        streak: newRuntime.defer.streak,
+        growthTokens: triggerGrowth !== undefined ? Math.max(0, triggerGrowth) : undefined,
+      });
       try {
         const message = createUserMessage({
           source: STRATA_NUDGE_SOURCE,

@@ -42,6 +42,20 @@ describe('恢复面索引行格式说明（zh/en）', () => {
   });
 });
 
+describe('status 增长行来源标识双语字段（锚定计量 §5.6）', () => {
+  it('zh/en 成对存在且字面互异、与既有 status 字串风格一致（短标签无句号）', () => {
+    const zh = getPromptTexts('zh').status.anchorSourceLabel;
+    const en = getPromptTexts('en').status.anchorSourceLabel;
+    expect(zh).toBe('锚定累计');
+    expect(en).toBe('anchor cumulative');
+    expect(zh).not.toBe(en);
+    expect(zh.length).toBeGreaterThan(0);
+    expect(en.length).toBeGreaterThan(0);
+    expect(zh).not.toContain('。');
+    expect(en).not.toContain('.');
+  });
+});
+
 describe('prompt section 摘要写法行 G6 定性指向（无数字）', () => {
   it('zh 摘要写法行含「摘要长度下限见 context_compress 工具说明，提交前自检。」且该行无数字', () => {
     const zh = getPromptTexts('zh').section;

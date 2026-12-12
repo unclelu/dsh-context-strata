@@ -12,9 +12,14 @@
  * 回落 `exec.session`。快照走 adapter calibrate 意图（§5.3 校准口径）；
  * GateResult 失败回执文本携带失败码，不编造数值。渲染配置读 runtime 的
  * 会话冻结快照 `configSnapshot`（无 runtime 时回退闭包 config，Minor-7）。
+ *
+ * anchor 模式（§5.6）：执行时以新鲜快照的 session 采样一次只读现算增长行
+ * （累计 + computeAnchorDelta 同源规则），不回写 runtime；链未建立/现算
+ * 非有限回退现行步进差行（heuristic 字节面不变）。
  */
-import type { PluginConfig } from '../config.js';
+import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
 import { renderStatus } from '../core/render.js';
+import { computeAnchorDelta } from '../core/scheduler.js';
 import type { HostAdapter, SessionLike } from '../host/adapter.js';
 import { isGateFailure } from '../host/adapter.js';
 import { resolvePromptLocale } from '../prompt/text.js';
@@ -95,7 +100,39 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
         ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
       const effectiveConfig = runtime.configSnapshot ?? config;
       const locale = resolvePromptLocale(effectiveConfig.promptLocale);
-      return { text: renderStatus(snapshot, runtime, effectiveConfig, { locale }), visible: true };
+      // anchor 模式只读现算（§5.6）：以执行时刻新鲜 calibrate 快照的 session
+      // 采样一次（工具面单次调用），现算 = 累计 + 同源差分规则。全程不回写
+      // runtime（步内调用中心算不落账，下个 pre-step 由 decide 正式消费）；
+      // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
+      // 步进差现算式（步进差亦不可得时标 unknown，与现行缺失口径一致）。
+      let anchorGrowthOverride: number | undefined;
+      if (resolveGrowthMeasurement(effectiveConfig) === 'anchor') {
+        try {
+          const sample = typeof adapter.sampleAnchor === 'function' ? adapter.sampleAnchor(session) : null;
+          const anchorGrowth = runtime.anchorGrowthTokens;
+          if (
+            runtime.anchorPrevStepTokens !== undefined
+            && typeof anchorGrowth === 'number'
+            && Number.isFinite(anchorGrowth)
+          ) {
+            const computed = anchorGrowth + computeAnchorDelta(
+              sample,
+              {
+                prevStep: runtime.anchorPrevStepTokens,
+                prevTotal: runtime.anchorPrevTotalTokens,
+                prevKind: runtime.anchorPrevKind,
+                prevLogRevision: runtime.anchorPrevLogRevision,
+                lastRho: runtime.anchorLastRho,
+              },
+              Number(snapshot.meter.stepTokens),
+            );
+            if (Number.isFinite(computed)) anchorGrowthOverride = computed;
+          }
+        } catch {
+          anchorGrowthOverride = undefined;
+        }
+      }
+      return { text: renderStatus(snapshot, runtime, effectiveConfig, { locale, anchorGrowthOverride }), visible: true };
     },
   };
 }

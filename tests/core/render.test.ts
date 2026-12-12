@@ -507,3 +507,56 @@ describe('renderStatus 可压总量排除 unknown 块（与 nudge 不可压口�
     expect(blocksLine).not.toMatch(/compressible tokens: 225(?!\d)/);
   });
 });
+
+describe('renderStatus anchorGrowthOverride（Task 4 §5.6：anchor 模式只读现算值出口）', () => {
+  // stepTokens=6000、基线 5000、阈值 1000（本文件 CONFIG）：现行增长行 = 1000/1000/0。
+  const snap = standardSnapshot({ tokens: 6000, contextWindow: 200000 });
+  const rt = runtimeWith({ stepBaselineTokens: 5000 });
+
+  it('override 在场：增长行用 override 原值（含负值）+ 来源标识，remaining 公式不变', () => {
+    const en = renderStatus(snap, rt, CONFIG, { locale: 'en', anchorGrowthOverride: -3000 });
+    const enLine = en.split('\n').find((l) => l.includes('growth:')) ?? '';
+    // remaining = max(0, 1000 - (-3000)) = 4000：负增长原值代入，不钳为 0
+    expect(enLine).toBe('growth: -3000 · next-nudge threshold: 1000 · growth remaining until next nudge: 4000 · anchor cumulative');
+    const zh = renderStatus(snap, rt, CONFIG, { locale: 'zh', anchorGrowthOverride: 2500 });
+    const zhLine = zh.split('\n').find((l) => l.includes('当前增长')) ?? '';
+    expect(zhLine).toBe('当前增长: 2500 · 下次提醒阈值: 1000 · 距下次提醒还差: 0 · 锚定累计');
+  });
+
+  it('override 缺省：与现行逐字一致（heuristic 字节面），且仅增长行不同', () => {
+    const plain = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    const plainLine = plain.split('\n').find((l) => l.includes('growth:')) ?? '';
+    expect(plainLine).toBe('growth: 1000 · next-nudge threshold: 1000 · growth remaining until next nudge: 0');
+    expect(plain).not.toContain('anchor cumulative');
+    expect(plain).not.toContain('锚定累计');
+
+    const overridden = renderStatus(snap, rt, CONFIG, { locale: 'en', anchorGrowthOverride: 1000 });
+    const plainLines = plain.split('\n');
+    const overLines = overridden.split('\n');
+    expect(overLines).toHaveLength(plainLines.length);
+    overLines.forEach((line, i) => {
+      if (plainLines[i]?.includes('growth:')) {
+        // 同值 override：仅行尾多来源标识段，其余逐字不变
+        expect(line).toBe(`${plainLines[i]} · anchor cumulative`);
+      } else {
+        expect(line).toBe(plainLines[i]);
+      }
+    });
+  });
+
+  it('override 非有限：回退现行步进差口径（finiteNumber 纪律，与未知字段同规）', () => {
+    const plain = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(renderStatus(snap, rt, CONFIG, { locale: 'en', anchorGrowthOverride: bad })).toBe(plain);
+    }
+  });
+
+  it('override 在场时不依赖步进基线可用性：基线 NaN 仍呈现现算值与来源标识', () => {
+    const rtNaN = runtimeWith({ stepBaselineTokens: Number.NaN });
+    const text = renderStatus(snap, rtNaN, CONFIG, { locale: 'en', anchorGrowthOverride: 700 });
+    const line = text.split('\n').find((l) => l.includes('growth:')) ?? '';
+    expect(line).toContain('growth: 700');
+    expect(line).toContain('anchor cumulative');
+    expect(line).not.toContain('unknown');
+  });
+});

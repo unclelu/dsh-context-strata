@@ -24,8 +24,14 @@ export interface RenderOptions {
   decision?: 'regular' | 'emergency';
   locale?: PromptLocale;
   streak?: number;
-  /** 自上次基线以来增长量（步进口径 tokens）；常规档标题的触发依据，缺失时回退无数字标题。 */
+  /** 本轮触发增长量（decide 出口值；锚定模式为锚定累计量）；常规档标题的触发依据，缺失时回退无数字标题。 */
   growthTokens?: number;
+  /**
+   * status 增长行的只读现算覆盖值（锚定计量 §5.6）：status 工具以执行时刻
+   * 新鲜样本现算后传入，render 仅展示。在场（有限）时增长行用该值并携带
+   * 来源标识；缺省/非有限时与现行步进差口径逐字一致（heuristic 字节面不变）。
+   */
+  anchorGrowthOverride?: number;
 }
 
 /** G5 保护集：最近 K 个非检查点块 + 最新检查点块（surface 序）。 */
@@ -233,7 +239,16 @@ export function renderStatus(
   const streak: number = runtime.defer.streak;
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
   const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
-  if (total !== undefined && baseline !== undefined) {
+  const anchorGrowth = finiteNumber(opts.anchorGrowthOverride);
+  if (anchorGrowth !== undefined) {
+    // anchor 模式只读现算（§5.6）：growth 原值代入（含负值），remaining 公式不变，
+    // 行尾携带来源标识；取整纪律与现行步进差行同式。
+    const remaining = Math.max(0, threshold - anchorGrowth);
+    lines.push(
+      `${s.growthLabel}: ${Math.round(anchorGrowth)} · ${s.thresholdLabel}: ${thresholdText} `
+      + `· ${s.remainingLabel}: ${Math.round(remaining)} · ${s.anchorSourceLabel}`,
+    );
+  } else if (total !== undefined && baseline !== undefined) {
     const growth = total - baseline;
     const remaining = Math.max(0, threshold - growth);
     lines.push(

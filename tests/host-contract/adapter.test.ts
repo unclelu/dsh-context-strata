@@ -30,7 +30,7 @@ import {
   STRATA_COMPACTION_ID_PREFIX,
 } from '../../src/core/projection.js';
 import { createSessionRuntime, decide } from '../../src/core/scheduler.js';
-import { mintCalibrateTokens, mintStepTokens, type Snapshot } from '../../src/core/types.js';
+import { mintCalibrateTokens, mintStepTokens, type AnchorSample, type Snapshot } from '../../src/core/types.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   HostAdapter,
@@ -1265,6 +1265,318 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
         'total=', sample!.total, 'logRevision=', sample!.logRevision);
     } finally {
       await dispose();
+    }
+  });
+});
+
+// ── Task 4（锚定接线）：index 门控采样/标题出口/calibrate 复用 + status 只读现算 +
+// 来源标识 + GateFailure 游标。计数面双轨：真实 tokenMeter.measure 计数（经
+// meter 实例方法包装，adapter 每次调用现取 (ctx as any).tokenMeter，包装
+// 可见）与 adapter.sampleAnchor 计数代理（spyOn 实例方法，index 闭包现取
+// 同一 adapter 对象）。门控被去掉时计数断言必红（可证伪）。
+describe('anchor wiring: index gating, title exit, calibrate reuse, status read-only', () => {
+  const identityNext = async (p: unknown) => p;
+
+  async function wiringStack(config: PluginConfig) {
+    const host: HostBundle = await loadHost();
+    const { ctx, meter, dispose } = await createMeterStack(host);
+    let measureCalls = 0;
+    const origMeasure = meter.measure.bind(meter);
+    meter.measure = (...args: unknown[]) => {
+      measureCalls += 1;
+      return (origMeasure as (...a: unknown[]) => unknown)(...args);
+    };
+    const installation = await installStrata(ctx, config);
+    const nudges: string[] = [];
+    (installation.adapter as any).injectNudge = (_session: unknown, msg: unknown) => {
+      nudges.push(JSON.stringify(msg));
+    };
+    return {
+      host,
+      ctx,
+      meter,
+      installation,
+      nudges,
+      measureCalls: () => measureCalls,
+      dispose: async () => {
+        await installation.dispose();
+        await dispose();
+      },
+    };
+  }
+
+  async function seedSession(host: HostBundle, label: string) {
+    const { session } = await createProbeSession(label);
+    appendSystem(session);
+    appendRequestHeader(session);
+    append1(session, ['turn/start', { turn: 0 }]);
+    appendExchange(session, host, { turn: 0, step: 1, userText: 'wiring user one', assistantText: 'wiring reply one' });
+    return session;
+  }
+
+  it('heuristic mode: zero measure calls during pre-step ticks', async () => {
+    const w = await wiringStack({
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, emergencyPct: 0.99, promptLocale: 'en',
+    });
+    try {
+      const session = await seedSession(w.host, 't4-heuristic-zero');
+      const sampleSpy = vi.spyOn(w.installation.adapter, 'sampleAnchor');
+      await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
+      appendExchange(session, w.host, { turn: 0, step: 2, userText: 'heuristic user two', assistantText: 'heuristic reply two' });
+      await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
+      // 门控读解析模式：heuristic（含缺省 growthMeasurement）永不采样、永不 measure
+      expect(sampleSpy).toHaveBeenCalledTimes(0);
+      expect(w.measureCalls()).toBe(0);
+      expect(w.nudges).toHaveLength(0);
+    } finally {
+      await w.dispose();
+    }
+  });
+
+  it('anchor mode: decide receives one sample per tick, title growth equals trigger value', async () => {
+    const w = await wiringStack({
+      ...DEFAULT_PLUGIN_CONFIG,
+      growthTokens: 500,
+      growthMeasurement: 'anchor',
+      emergencyPct: 0.99,
+      promptLocale: 'en',
+    });
+    try {
+      const session = await seedSession(w.host, 't4-anchor-title');
+      const sessionId = String(session.id);
+      // usage 双样本：A 分支差分 750 与步进差（交换文本量级几十）悬殊——
+      // 标题若仍读 decide 前步进预算式必显几十量级，读触发值出口必显 750。
+      const samples: AnchorSample[] = [
+        { total: mintCalibrateTokens(100000), kind: 'usage', logRevision: 10 },
+        { total: mintCalibrateTokens(100750), kind: 'usage', logRevision: 11 },
+      ];
+      let idx = 0;
+      const sampleSpy = vi.spyOn(w.installation.adapter, 'sampleAnchor')
+        .mockImplementation(() => samples[idx++] as AnchorSample);
+
+      await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(1);
+      expect(w.nudges).toHaveLength(0); // 建链轮不发
+
+      appendExchange(session, w.host, { turn: 0, step: 2, userText: 'anchor title user two', assistantText: 'anchor title reply two' });
+      await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(2);
+      expect(w.nudges).toHaveLength(1);
+      expect(w.nudges[0]).toContain('about 750 tokens');
+      const rt = w.installation.store.get(sessionId);
+      expect(rt?.anchorGrowthTokens).toBe(0); // emit 同位清零
+      expect(Number(rt?.anchorPrevTotalTokens)).toBe(100750); // prev 保留当前样本续算
+      probeLog('[T4] anchor title trigger value 750 via DecideResult.growthTokens');
+    } finally {
+      await w.dispose();
+    }
+  });
+
+  it('anchor mode: render calibrate snapshot reuses tick sample (measure count stays 1)', async () => {
+    const w = await wiringStack({
+      ...DEFAULT_PLUGIN_CONFIG,
+      growthTokens: 1,
+      growthMeasurement: 'anchor',
+      emergencyPct: 0.99,
+      promptLocale: 'en',
+    });
+    try {
+      const session = await seedSession(w.host, 't4-anchor-reuse');
+      // 真栈计数代理：sampleAnchor 走真实实现（内部调 meter.measure 一次），
+      // 本 spy 只计数不改返回——「decide 收到非 undefined 样本」路径可达性
+      // 由此与 measure 恰一次/轮同证（控制器 ruling 3 接线层真栈面）。
+      const sampleSpy = vi.spyOn(w.installation.adapter, 'sampleAnchor');
+
+      await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(1);
+      expect(w.measureCalls()).toBe(1); // 建链轮：仅采样一次 measure
+
+      appendExchange(session, w.host, { turn: 0, step: 2, userText: 'reuse user two', assistantText: 'reuse reply two' });
+      await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(2);
+      expect(w.nudges).toHaveLength(1); // 命中档位 → 走 calibrate 快照渲染
+      // 复用入参生效：本轮 measure 增量恰 1（采样）；无复用则 calibrate 再调一次 → 增量 2
+      expect(w.measureCalls()).toBe(2);
+
+      appendExchange(session, w.host, { turn: 0, step: 3, userText: 'reuse user three', assistantText: 'reuse reply three' });
+      await w.installation.handlePreStep({ agent: { session }, step: 3 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(3);
+      expect(w.measureCalls()).toBe(3); // 每轮恰一次，无逐轮叠加
+      probeLog('[T4] real-stack anchor wiring: measure exactly once per tick over 3 ticks');
+    } finally {
+      await w.dispose();
+    }
+  });
+
+  it('status in-step read-only compute reflects in-step compress drop, runtime untouched', async () => {
+    const anchorCfg: PluginConfig = {
+      ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'anchor', promptLocale: 'en', growthTokens: 50000,
+    };
+    const runtime = {
+      ...createSessionRuntime(anchorCfg, mintStepTokens(15000), 20),
+      anchorGrowthTokens: 5000,
+      anchorPrevStepTokens: mintStepTokens(20000),
+      anchorPrevTotalTokens: mintCalibrateTokens(60000),
+      anchorPrevKind: 'usage' as const,
+      anchorPrevLogRevision: 10,
+      anchorLastRho: 1.5,
+    };
+    const store = new SessionRuntimeStore();
+    store.set('status-anchor-1', runtime);
+    const setSpy = vi.spyOn(store, 'set');
+    // 步内 compress 已落盘：新鲜快照步进量回落（20000→16000）、锚总量回落（60000→52000）。
+    // 只读现算 = 5000 + A 差分 (52000-60000) = -3000；步进差现算式将得 16000-15000=1000。
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: {
+        stepTokens: mintStepTokens(16000),
+        calibrateTokens: mintCalibrateTokens(52000),
+        contextWindow: 200_000,
+      },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 21, compressCompleted: 1, nativeCompressCompleted: 0 },
+      compressTransactions: [],
+    };
+    const sample: AnchorSample = { total: mintCalibrateTokens(52000), kind: 'usage', logRevision: 11 };
+    const sampleAnchor = vi.fn(() => sample);
+    const fakeAdapter = { getSnapshot: () => snapshot, sampleAnchor } as never;
+    const tool = createContextStatusTool({ adapter: fakeAdapter, store, config: anchorCfg });
+    const before = { ...runtime };
+
+    const value: any = await tool.execute({}, { agent: { session: { id: 'status-anchor-1' } } } as never);
+    expect(value.visible).toBe(true);
+    expect(value.text).toContain('growth: -3000');
+    expect(value.text).toContain('growth remaining until next nudge: 53000');
+    expect(value.text).toContain('anchor cumulative');
+    expect(sampleAnchor).toHaveBeenCalledTimes(1);
+    // 全程不回写：无 store.set、持有对象同一引用且字段逐字未动（现算不落账）
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(store.get('status-anchor-1')).toBe(runtime);
+    expect({ ...runtime }).toEqual(before);
+    expect(runtime.anchorGrowthTokens).toBe(5000);
+    expect(Number(runtime.anchorPrevTotalTokens)).toBe(60000);
+  });
+
+  it('status growth line shows anchor source label in anchor mode; heuristic byte-identical', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: {
+        stepTokens: mintStepTokens(16000),
+        calibrateTokens: mintCalibrateTokens(21000),
+        contextWindow: 200_000,
+      },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 21, compressCompleted: 0, nativeCompressCompleted: 0 },
+      compressTransactions: [],
+    };
+    // heuristic：现行步进差现算（16000-15000=1000，距阈值 50000 还差 49000），
+    // 增长行逐字不变、无来源标识、零采样。
+    const heurCfg: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en', growthTokens: 50000 };
+    const heurStore = new SessionRuntimeStore();
+    heurStore.set('status-heur-1', createSessionRuntime(heurCfg, mintStepTokens(15000), 20));
+    const heurSample = vi.fn(() => null);
+    const heurTool = createContextStatusTool({
+      adapter: { getSnapshot: () => snapshot, sampleAnchor: heurSample } as never,
+      store: heurStore,
+      config: heurCfg,
+    });
+    const heurValue: any = await heurTool.execute({}, { agent: { session: { id: 'status-heur-1' } } } as never);
+    const heurLine = (heurValue.text as string).split('\n').find((l: string) => l.includes('growth:')) ?? '';
+    expect(heurLine).toBe('growth: 1000 · next-nudge threshold: 50000 · growth remaining until next nudge: 49000');
+    expect(heurValue.text).not.toContain('anchor cumulative');
+    expect(heurValue.text).not.toContain('锚定累计');
+    expect(heurSample).not.toHaveBeenCalled();
+
+    // anchor（链未建立）：回退现行步进差现算式，同样无来源标识（override 不存在时
+    // render 与现行逐字一致）；采样恰一次但不落账。
+    const anchorCfg: PluginConfig = {
+      ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'anchor', promptLocale: 'en', growthTokens: 50000,
+    };
+    const anchorStore = new SessionRuntimeStore();
+    anchorStore.set('status-anchor-nochain', createSessionRuntime(anchorCfg, mintStepTokens(15000), 20));
+    const anchorSample = vi.fn(
+      (): AnchorSample => ({ total: mintCalibrateTokens(21000), kind: 'estimated', logRevision: 3 }),
+    );
+    const anchorTool = createContextStatusTool({
+      adapter: { getSnapshot: () => snapshot, sampleAnchor: anchorSample } as never,
+      store: anchorStore,
+      config: anchorCfg,
+    });
+    const anchorValue: any = await anchorTool.execute({}, { agent: { session: { id: 'status-anchor-nochain' } } } as never);
+    const anchorLine = (anchorValue.text as string).split('\n').find((l: string) => l.includes('growth:')) ?? '';
+    expect(anchorLine).toBe(heurLine);
+    expect(anchorSample).toHaveBeenCalledTimes(1);
+  });
+
+  it('GateFailure tick: cursor untouched, next tick spans gap correctly', async () => {
+    const w = await wiringStack({
+      ...DEFAULT_PLUGIN_CONFIG,
+      growthTokens: 10_000_000,
+      growthMeasurement: 'anchor',
+      emergencyPct: 0.99,
+      promptLocale: 'en',
+    });
+    try {
+      const session = await seedSession(w.host, 't4-gatefailure');
+      const sessionId = String(session.id);
+      const samples: AnchorSample[] = [
+        { total: mintCalibrateTokens(100000), kind: 'usage', logRevision: 10 },
+        { total: mintCalibrateTokens(100600), kind: 'usage', logRevision: 11 },
+      ];
+      let idx = 0;
+      const sampleSpy = vi.spyOn(w.installation.adapter, 'sampleAnchor')
+        .mockImplementation(() => samples[idx++] as AnchorSample);
+
+      await w.installation.handlePreStep({ agent: { session }, step: 1 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(1);
+      const afterTick1 = w.installation.store.get(sessionId);
+      expect(afterTick1?.incrementsCursor).toEqual(
+        { modelStepsCompleted: 1, compressCompleted: 0, nativeCompressCompleted: 0 },
+      );
+      expect(afterTick1?.anchorGrowthTokens).toBe(0);
+
+      // 第二轮：步快照 GateFailure（settings intent='step' 首调即失败）→ 不采样、不调
+      // decide、不推进游标（同一 runtime 引用原样持有）。
+      appendExchange(session, w.host, { turn: 0, step: 2, userText: 'gap user two', assistantText: 'gap reply two' });
+      const origGet = w.installation.adapter.getSnapshot.bind(w.installation.adapter);
+      let failStep = true;
+      vi.spyOn(w.installation.adapter, 'getSnapshot').mockImplementation(
+        ((...args: unknown[]) => {
+          const intent = args[2];
+          if (failStep && intent === 'step') {
+            return { ok: false, code: 'PROBE_GATE', detail: 'probe gate failure', retryable: true };
+          }
+          return (origGet as (...a: unknown[]) => unknown)(...args);
+        }) as never,
+      );
+      await w.installation.handlePreStep({ agent: { session }, step: 2 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(1); // 失败轮零采样（门控在快照成功之后）
+      expect(w.installation.store.get(sessionId)).toBe(afterTick1);
+      expect(w.installation.store.get(sessionId)?.incrementsCursor).toEqual(afterTick1?.incrementsCursor);
+
+      // 第三轮：再追加一轮交换，恢复后增量与锚差分自然跨越失败轮缺口（绝对差语义）。
+      appendExchange(session, w.host, { turn: 0, step: 3, userText: 'gap user three', assistantText: 'gap reply three' });
+      failStep = false;
+      await w.installation.handlePreStep({ agent: { session }, step: 3 } as never, identityNext);
+      expect(sampleSpy).toHaveBeenCalledTimes(2);
+      const afterTick3 = w.installation.store.get(sessionId);
+      expect(afterTick3?.incrementsCursor).toEqual(
+        { modelStepsCompleted: 3, compressCompleted: 0, nativeCompressCompleted: 0 },
+      );
+      // A 差分跨缺口：100600-100000=600（失败轮样本未被消费、无双计无丢失）
+      expect(afterTick3?.anchorGrowthTokens).toBe(600);
+      expect(Number(afterTick3?.anchorPrevTotalTokens)).toBe(100600);
+      probeLog('[T4] GateFailure tick: cursor untouched, next tick spans gap (anchor delta 600)');
+    } finally {
+      await w.dispose();
     }
   });
 });
