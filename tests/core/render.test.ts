@@ -163,7 +163,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
     const config: PluginConfig = { ...CONFIG, preserveRecentBlocks: 0 };
     const text = renderNudgeList(snap, config, { decision: 'regular', locale: 'zh' });
     const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
-    expect(line('b0')).not.toContain('受保护'); // 被取代：nudge 侧不标（status 侧另行标「已取代·可压」）
+    expect(line('b0')).toContain('已取代·可压'); // 被取代块：nudge 与 status 同源，标第四级
     expect(line('b2')).toContain('受保护');
     // union 口径：被取代块进 computeProtectedBlocks 之外 → 计入可压池
     expect(computeProtectedBlocks(snap, config).has('b0' as never)).toBe(false);
@@ -213,17 +213,17 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
     expect(text).not.toContain('of window');
   });
 
-  it('列出每个 surface 块：块号、每块 token 量、保护标记', () => {
-    // b1 = user(seq4) 12 tokens，未保护；b2 12 tokens 受保护；b0 检查点 6 tokens 受保护
+  it('列出每个 surface 块：块号、每块 token 量、两级保护标记（与 status 同源）', () => {
+    // b1 = user(seq4) 12 tokens，未保护；b2 12 tokens 尾区软保护；b0 检查点 6 tokens 硬保护
     expect(text).toContain('b1');
     expect(text).toContain('b2');
     expect(text).toMatch(/protected/i);
     const lines = text.split('\n');
-    const b1Line = lines.find((l) => l.includes('b1')) ?? '';
-    expect(b1Line).toContain('12');
-    expect(b1Line.toLowerCase()).not.toContain('protected');
-    const b2Line = lines.find((l) => l.includes('b2') && l.toLowerCase().includes('protected')) ?? '';
-    expect(b2Line).toContain('protected');
+    const line = (id: string) => lines.find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
+    expect(line('b1')).toContain('12');
+    expect(line('b1')).not.toContain('protected');
+    expect(line('b2')).toContain('tail, force-able');
+    expect(line('b0')).toContain('protected, cannot force');
   });
 
   it('含 context_compress 提示与下一步生效口径（提交提示行已移除，批量口径只归常驻 section）', () => {
@@ -258,7 +258,7 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
     const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
     const lines = text.split('\n');
 
-    // 首行触顶语（en 设计原文要点："上下文即将触顶——请先压缩再继续工作"）
+    // 首行触顶语（事实句，不再命令式：「继续工作前需要先压缩」）
     expect(lines[0].toLowerCase()).toMatch(/touch|about to|exhaust|即将触顶|触顶/);
     expect(text).toContain('context_compress');
 
@@ -537,7 +537,7 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
   });
 });
 
-describe('renderNudgeList 常规档触发依据（增长量标题）与子集口径', () => {
+describe('renderNudgeList 常规档触发依据（增长量标题）与部分区间口径', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
 
@@ -549,10 +549,10 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与子集口
     expect(text).not.toContain('{threshold}');
   });
 
-  it('未传 growthTokens 时用无数字标题、含候选/子集口径且无占位残留', () => {
+  it('未传 growthTokens 时用无数字标题、含候选/部分区间口径且无占位残留', () => {
     const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
     expect(text).toContain('候选');
-    expect(text).toContain('子集');
+    expect(text).toContain('部分区间');
     expect(text).not.toContain('{growth}');
     expect(text).not.toContain('{threshold}');
   });
@@ -565,7 +565,7 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与子集口
 });
 
 describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定同源 summaryFloorChars）', () => {
-  it('含 footer 行且行内数字 = summaryFloorChars(可压总量)（同源函数算期望、逐字断言）；位置在块清单后、生效提示前，且不再追加提交提示句', () => {
+  it('含清单汇总行与 footer 行（数字与 summaryFloorChars 同源、逐字断言）；位置：清单标题后、生效提示前，且不再追加提交提示句', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
     const protectedIds = computeProtectedBlocks(snap, cfg);
@@ -573,21 +573,26 @@ describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定�
       .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
       .reduce((sum, b) => sum + b.tokens, 0);
     expect(compressible).toBeGreaterThan(0);
-    const expectedZh = `摘要长度参考：全压约需 ${summaryFloorChars(compressible)} 字符（子集按比例；下限公式见 context_compress 工具说明）。`;
+    const compressibleBlocks = snap.surfaceBlocks.filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown').length;
+    const expectedZh = `若压整份清单，摘要参考约 ${summaryFloorChars(compressible)} 字符（下限公式见 context_compress 工具说明）；只压部分区间时按块量比例缩小。`;
     const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
     expect(zh).toContain(expectedZh);
+    expect(zh).toContain(`可压总量 ${compressible} tokens（${compressibleBlocks} 块）`);
     const zhLines = zh.split('\n');
-    const footerIdx = zhLines.findIndex((l) => l.includes('摘要长度参考'));
+    const totalIdx = zhLines.findIndex((l) => l.includes('可压总量'));
+    const footerIdx = zhLines.findIndex((l) => l.includes('若压整份清单'));
     const effectiveIdx = zhLines.findIndex((l) => l.includes('本提醒自下一步起生效'));
-    expect(footerIdx).toBeGreaterThanOrEqual(0);
+    expect(totalIdx).toBeGreaterThanOrEqual(0);
+    expect(footerIdx).toBeGreaterThan(totalIdx);
     expect(effectiveIdx).toBeGreaterThan(footerIdx);
     expect(zh).not.toContain('未消费完的保留');
     expect(zh).not.toContain('拿不准的区间保留');
     expect(zh).not.toContain('已消费完的区间可以先提交');
 
-    const expectedEn = `Summary length reference: compressing everything needs about ${summaryFloorChars(compressible)} characters (scale proportionally for subsets; see the context_compress tool description for the floor formula).`;
+    const expectedEn = `Compressing the whole list at once references about ${summaryFloorChars(compressible)} characters of summary (floor formula in the context_compress tool description); scale down proportionally for partial ranges.`;
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
     expect(en).toContain(expectedEn);
+    expect(en).toContain('Compressible total');
   });
 
   it('可压总量为 0（全块受保护）时 footer 行缺席', () => {
@@ -600,9 +605,11 @@ describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定�
       .reduce((sum, b) => sum + b.tokens, 0);
     expect(compressible).toBe(0);
     const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
-    expect(zh).not.toContain('摘要长度参考');
+    expect(zh).not.toContain('若压整份清单');
+    expect(zh).not.toContain('可压总量');
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
-    expect(en).not.toContain('Summary length reference');
+    expect(en).not.toContain('Compressing the whole list');
+    expect(en).not.toContain('Compressible total');
   });
 });
 
@@ -788,12 +795,12 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(text.split('\n').find((l) => l.trimStart().startsWith(`${tail?.id} [`)) ?? '').toContain('尾区·可 force');
   });
 
-  it('nudge 文案字节面不受影响（不出现 status 专属两级标记与块表标题）', () => {
+  it('nudge 块行改用两级保护标记（与 status 同源），但仍不出现块表标题', () => {
     const snap = standardSnapshot({ tokens: 5000 });
-    const nudge = renderNudgeList(snap, CONFIG, { locale: 'en' });
+    const nudge = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { locale: 'en' });
     expect(nudge).not.toContain('block table');
-    expect(nudge).not.toContain('cannot force');
-    expect(nudge).not.toContain('force-able');
+    expect(nudge).toContain('protected, cannot force');
+    expect(nudge).toContain('tail, force-able');
   });
 });
 

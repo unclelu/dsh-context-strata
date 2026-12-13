@@ -21,11 +21,12 @@ export interface NudgeTexts {
   windowLabel: string;
   percentLabel: string;
   blocksHeader: string;
-  protectedMark: string;
   uncompressibleMark: string;
   tierLabel: string;
   maxBenefitLabel: string;
   summaryFloorHint: string;
+  /** 清单汇总行（{tokens} = 可压总量、{blocks} = 可压块数），与 footer 同口径。 */
+  compressibleTotalLabel: string;
   effectiveHint: string;
   tokensUnit: string;
 }
@@ -118,17 +119,17 @@ const ZH: PromptTexts = {
   nudge: {
     regularTitle: '上下文增长提醒：增长约 {growth} tokens，已达到提醒阈值 {threshold}。下列区间为压缩候选——已引用完、已汇报或已落盘的可先行提交（原文可按 hN 逐字取回，不用担心行号丢失），未提交的后续提醒会再列出。',
     regularTitlePlain: '上下文增长提醒：下列区间为压缩候选——已引用完、已汇报或已落盘的可先行提交（原文可按 hN 逐字取回，不用担心行号丢失），未提交的后续提醒会再列出。',
-    emergencyTitle: '上下文即将触顶——请先压缩再继续工作。',
+    emergencyTitle: '上下文即将触顶：继续工作前需要先压缩。',
     escalatedLine: '已连续忽略提醒 {streak} 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。',
     pressureLabel: '当前压力',
     windowLabel: '窗口',
     percentLabel: '占比',
     blocksHeader: '可压块清单：',
-    protectedMark: '受保护',
     uncompressibleMark: '不可压',
     tierLabel: 'tier',
     maxBenefitLabel: '收益最大区间（优先处理）：',
-    summaryFloorHint: '摘要长度参考：全压约需 {chars} 字符（子集按比例；下限公式见 context_compress 工具说明）。',
+    summaryFloorHint: '若压整份清单，摘要参考约 {chars} 字符（下限公式见 context_compress 工具说明）；只压部分区间时按块量比例缩小。',
+    compressibleTotalLabel: '可压总量 {tokens} tokens（{blocks} 块）',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
   },
@@ -169,17 +170,17 @@ const EN: PromptTexts = {
   nudge: {
     regularTitle: 'Context growth reminder: growth is about {growth} tokens, reaching the reminder threshold {threshold}. The ranges below are compression candidates — the ones already cited, reported, or persisted may be submitted first (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
     regularTitlePlain: 'Context growth reminder: the ranges below are compression candidates — the ones already cited, reported, or persisted may be submitted first (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
-    emergencyTitle: 'Context nearly exhausted — compress before continuing your work.',
+    emergencyTitle: 'Context nearly exhausted: compression is needed before continuing.',
     escalatedLine: 'Ignored {streak} nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin\'s structured summaries or retrieval surface.',
     pressureLabel: 'Current pressure',
     windowLabel: 'window',
     percentLabel: 'of window',
     blocksHeader: 'Blocks:',
-    protectedMark: 'protected',
     uncompressibleMark: 'uncompressible',
     tierLabel: 'tier',
     maxBenefitLabel: 'Largest-benefit range (handle first):',
-    summaryFloorHint: 'Summary length reference: compressing everything needs about {chars} characters (scale proportionally for subsets; see the context_compress tool description for the floor formula).',
+    summaryFloorHint: 'Compressing the whole list at once references about {chars} characters of summary (floor formula in the context_compress tool description); scale down proportionally for partial ranges.',
+    compressibleTotalLabel: 'Compressible total {tokens} tokens ({blocks} blocks)',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',
   },

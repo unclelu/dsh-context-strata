@@ -250,10 +250,9 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       + 'fresh block numbers. Every block referenced in a rejection is echoed with its '
       + 'identity (bN + node seqs + kind + tokens), together with any legal sub-ranges inside '
       + 'the request, because bN is a positional handle that moves as the surface changes. '
-      + 'Pass expectSeq to verify that a remembered node seq really falls inside the range '
-      + '(a miss reports RANGE_IDENTITY_MISMATCH with the resolved identities); '
-      + 'pass force:true to compress recent (soft-protected) blocks — standing blocks and the '
-      + 'latest checkpoint can never be forced (HARD_PROTECTED).'
+      + 'Optional `expectSeq` (a node seq that must fall inside the range; a miss reports '
+      + 'RANGE_IDENTITY_MISMATCH) and `force:true` (soft-protected tail blocks only; hard '
+      + 'protection is HARD_PROTECTED) — see the range item properties for details.'
       + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`,
     parameters: {
       type: 'object',

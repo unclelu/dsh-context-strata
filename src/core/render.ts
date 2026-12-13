@@ -215,16 +215,6 @@ function blockBase(
   return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqLabel(block.seqs)})`;
 }
 
-function blockLine(
-  block: SurfaceBlock,
-  protectedIds: ReadonlySet<SurfaceBlockId>,
-  texts: { protectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
-): string {
-  const mark = protectedIds.has(block.id) ? ` · ${texts.protectedMark}` : '';
-  const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
-  return `${blockBase(block, texts)}${mark}${uncompressibleMark}`;
-}
-
 /**
  * status 块表行（B1）：与 nudge 同源块格式，四级标记——硬保护（`protect-all`
  * standing / latest-only 最新块 / 最新检查点，不可 force）、被取代（同组旧
@@ -247,10 +237,10 @@ function statusBlockLine(
 }
 
 /**
- * nudge 文案（§6.2）：常规档 = 增长触发依据标题 + 压力行（不带窗口占比）+ 块清单
- *（块号 + 每块 tokens + 保护标记）+ 子集提交要点；清单只是候选，模型只提交
- * 已消费完的子集。紧急档在清单之前前置收益最大区间，首行触顶语，压力行保留占比。
- * 文案只用快照块 tokens，不二次计量（§5.3）。
+ * nudge 文案（§6.2）：常规档 = 增长触发依据标题 + 压力行（不带窗口占比）+ 可压
+ * 总量汇总行 + 块清单（块号 + 每块 tokens + 与 status 同源的两级保护标记）+ 摘要
+ * 长度参考；清单只是候选。紧急档在清单之前前置收益最大区间，首行触顶语，压力行
+ * 保留占比。文案只用快照块 tokens，不二次计量（§5.3）。
  */
 export function renderNudgeList(
   snapshot: Snapshot,
@@ -259,7 +249,22 @@ export function renderNudgeList(
 ): string {
   const texts = getPromptTexts(opts.locale ?? 'en');
   const n = texts.nudge;
+  const s = texts.status;
   const protectedIds = computeProtectedBlocks(snapshot, config);
+  const tiers = classifyProtection(snapshot, config);
+  const blockTexts = {
+    hardProtectedMark: s.hardProtectedMark,
+    supersededMark: s.supersededMark,
+    softProtectedMark: s.softProtectedMark,
+    uncompressibleMark: n.uncompressibleMark,
+    tierLabel: n.tierLabel,
+    tokensUnit: n.tokensUnit,
+  };
+  // 可压总量口径与 status 行同式（非受保护且非 unknown 块）；汇总行与 footer 共用。
+  const compressible = snapshot.surfaceBlocks.filter(
+    (b) => !protectedIds.has(b.id) && b.kind !== 'unknown',
+  );
+  const compressibleTokens = compressible.reduce((sum, b) => sum + b.tokens, 0);
   const lines: string[] = [];
 
   if (opts.decision === 'emergency') {
@@ -304,14 +309,17 @@ export function renderNudgeList(
     includeWindow: opts.decision === 'emergency',
   }));
   lines.push(n.blocksHeader);
-  for (const block of snapshot.surfaceBlocks) {
-    lines.push(` ${blockLine(block, protectedIds, n)}`);
+  if (compressibleTokens > 0) {
+    lines.push(
+      n.compressibleTotalLabel
+        .replace('{tokens}', String(compressibleTokens))
+        .replace('{blocks}', String(compressible.length)),
+    );
   }
-  // G6 契约前移：可压总量口径与 status 行同式（非受保护且非 unknown 块 tokens 和）；
-  // 总量 >0 时在生效提示前加 footer 行，{chars} 与门判定同源 summaryFloorChars。
-  const compressibleTokens = snapshot.surfaceBlocks
-    .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
-    .reduce((sum, b) => sum + b.tokens, 0);
+  for (const block of snapshot.surfaceBlocks) {
+    lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
+  }
+  // G6 契约前移：总量 >0 时在生效提示前加 footer 行，{chars} 与门判定同源 summaryFloorChars。
   if (compressibleTokens > 0) {
     lines.push(n.summaryFloorHint.replace('{chars}', String(summaryFloorChars(compressibleTokens))));
   }
