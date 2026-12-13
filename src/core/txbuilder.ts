@@ -38,6 +38,7 @@ import type {
   CompressRangeInput,
   HistoryBlockId,
   Snapshot,
+  StrataTransactionKind,
   SurfaceBlock,
   SurfaceBlockId,
 } from './types.js';
@@ -106,7 +107,12 @@ export interface TransactionPayload {
 
 /** 构建选项：id 工厂由编排层注入（唯一铸造出口在 adapter，见文件头）。 */
 export interface TxBuildOptions {
-  mintCompactionId: () => string;
+  /**
+   * id 工厂：compress 路径无参调用（种类段缺省即既有形状）；lifecycle 路径
+   * 按项 action 传 kind（adapter 据此插 `strata:<kind>:` 种类段，供投影
+   * `classifyStrataKind` 判别——台账 kind 与退休派生的同源真值）。
+   */
+  mintCompactionId: (kind?: StrataTransactionKind) => string;
 }
 
 /**
@@ -141,6 +147,29 @@ export function assembleSummaryText(range: CompressRangeInput): string {
 function historyNumber(id: HistoryBlockId): number {
   const m = /^h(\d+)$/.exec(id);
   return m ? Number(m[1]) : Number.NaN;
+}
+
+/**
+ * 索引行拼装单源（P2 §5.1）:refsText 非空时在文本尾附 `\n\n[originals: … · context_retrieve]`，
+ * 空集原样返回（fail-open 于索引口径不变）。compress 与 lifecycle 双路共用此一拼法。
+ */
+function appendRetrievalIndex(text: string, refsText: string): string {
+  return refsText.length > 0 ? `${text}\n\n[originals: ${refsText} · context_retrieve]` : text;
+}
+
+/**
+ * 取回定位索引行后缀形态（锚尾）：`\n\n[originals: … · context_retrieve]`。
+ * `[^\]]*` 不跨 `]`，故文本含两段索引行时正则只命中尾段——剥离恒只剥一段。
+ */
+const RETRIEVAL_INDEX_SUFFIX = /\n\n\[originals: [^\]]* · context_retrieve\]$/;
+
+/**
+ * 剥除尾部恰一段取回索引行（P2 §5.1 单源：compress 落盘拼装的逆操作，restore
+ * 取回原文时据此去行）。无 `\n\n` 前缀命中、索引形态不在尾部、或无后缀时原样返回；
+ * 正文以 `[originals: …]` 形态结尾但无 `\n\n` 前缀者不剥（拼装恒带双换行前缀）。
+ */
+export function stripRetrievalIndexSuffix(text: string): string {
+  return text.replace(RETRIEVAL_INDEX_SUFFIX, '');
 }
 
 /**
@@ -246,6 +275,30 @@ function requireRoute(snapshot: Snapshot): { provider: string; model: string } {
   return { provider, model };
 }
 
+/** open turn 解析（compress/lifecycle 双路同源）：非有限数归 null（两轮间）。 */
+function snapshotTurn(snapshot: Snapshot): number | null {
+  return typeof snapshot.openTurn === 'number' && Number.isFinite(snapshot.openTurn)
+    ? snapshot.openTurn
+    : null;
+}
+
+/** id 铸造与空值拒绝（双路同口径）：非 string/空串 → INVALID_COMPACTION_ID。 */
+function mintCompactionIdOrThrow(
+  options: TxBuildOptions,
+  label: string,
+  kind?: StrataTransactionKind,
+): string {
+  const compactionId = options.mintCompactionId(kind);
+  if (typeof compactionId !== 'string' || compactionId.length === 0) {
+    throw new TxBuildError(
+      'INVALID_COMPACTION_ID',
+      `${label}: compaction id factory returned an empty/invalid id`,
+      false,
+    );
+  }
+  return compactionId;
+}
+
 /**
  * 构建全部区间四连载荷（**落盘序倒序**：后区间先落盘，前区间 replace 不移位
  * 后区间 span，§8.1 第 3 项插件纪律）。
@@ -259,22 +312,13 @@ export function buildTransactions(
   options: TxBuildOptions,
 ): TransactionPayload[] {
   const route = requireRoute(snapshot);
-  const turn = typeof snapshot.openTurn === 'number' && Number.isFinite(snapshot.openTurn)
-    ? snapshot.openTurn
-    : null;
+  const turn = snapshotTurn(snapshot);
 
   const resolved = ranges.map((range, rangeIndex) => resolveRange(snapshot, range, rangeIndex));
   const descending = [...resolved].sort((a, b) => b.fromIndex - a.fromIndex);
 
   return descending.map(({ rangeIndex, range, blocks }) => {
-    const compactionId = options.mintCompactionId();
-    if (typeof compactionId !== 'string' || compactionId.length === 0) {
-      throw new TxBuildError(
-        'INVALID_COMPACTION_ID',
-        `range ${rangeIndex}: compaction id factory returned an empty/invalid id`,
-        false,
-      );
-    }
+    const compactionId = mintCompactionIdOrThrow(options, `range ${rangeIndex}`);
 
     const shadowedSeqs: number[] = [];
     let grossTokens = 0;
@@ -288,9 +332,7 @@ export function buildTransactions(
     const summaryText = assembleSummaryText(range);
     const historyBlockIds = historyIdsForSpan(snapshot, blocks);
     const refsText = formatHistoryRefs(historyBlockIds);
-    const checkpointText = refsText.length > 0
-      ? `${summaryText}\n\n[originals: ${refsText} · context_retrieve]`
-      : summaryText;
+    const checkpointText = appendRetrievalIndex(summaryText, refsText);
     const summaryTokens = estimateNodeTokens(checkpointText);
 
     return {
@@ -320,6 +362,106 @@ export function buildTransactions(
         },
         checkpoint: {
           content: [{ type: 'text' as const, text: checkpointText }],
+          sourceEventSeqs: [...shadowedSeqs],
+          surfaceOp: { op: 'replace', startSeq, endSeq },
+        },
+        end: { compactionId, turn },
+      },
+    };
+  });
+}
+
+/**
+ * 单块生命周期事项（P2 §5.2）：规划层（Task 4）产出、构建层消费的最小形状。
+ * `summaryText` 为 summary 事件纯文本，`checkpointText` 为检查点实文（已含
+ * 调用方拼好的索引行后缀，构建器不重拼）；`historyBlockIds` 为该块命中的
+ * history 精确集合（回执原文定位同源真值）。`action` 仅作编排标注，构建器
+ * 三种动作共用同一四连拼法（种类差异只体现在 id 段与文本内容）。
+ */
+export interface LifecycleTxItem {
+  itemIndex: number;
+  action: 'retire' | 'rewrite' | 'restore';
+  blockId: SurfaceBlockId;
+  summaryText: string;
+  checkpointText: string;
+  historyBlockIds: readonly HistoryBlockId[];
+}
+
+/**
+ * 构建单块生命周期四连载荷（落盘序倒序：surface 位置靠后者先落盘，与
+ * `buildTransactions` 同纪律）。每项 = 目标单块的 shadowed-only 四连：
+ * `sourceEventSeqs`/`shadowedSeqs` 同为块 seqs 副本（与索引、回执同源）、
+ * `surfaceOp.replace` span 为块首末 seq、计量 gross = 块 tokens、
+ * `summaryTokens = estimateNodeTokens(checkpointText)`、net 不钳位。
+ *
+ * 前置：块引用须在快照中且 seqs 非空（否则 INVALID_RANGE，铸号前检出）；
+ * route 双缺失 NO_ROUTE；空 id INVALID_COMPACTION_ID（与 compress 路径同口径）。
+ * 返回载荷数组均为拷贝，与快照块 seqs、入参 historyBlockIds 无别名。
+ */
+export function buildLifecycleTransactions(
+  snapshot: Snapshot,
+  items: readonly LifecycleTxItem[],
+  options: TxBuildOptions,
+): TransactionPayload[] {
+  const route = requireRoute(snapshot);
+  const turn = snapshotTurn(snapshot);
+
+  const resolved = items.map((item) => {
+    const index = snapshot.surfaceBlocks.findIndex((b) => b.id === item.blockId);
+    if (index < 0) {
+      throw new TxBuildError(
+        'INVALID_RANGE',
+        `item ${item.itemIndex}: block reference not found in snapshot (${String(item.blockId)})`,
+        true,
+      );
+    }
+    const block = snapshot.surfaceBlocks[index];
+    if (block.seqs.length === 0) {
+      throw new TxBuildError(
+        'INVALID_RANGE',
+        `item ${item.itemIndex}: empty surface block (${String(item.blockId)})`,
+        true,
+      );
+    }
+    return { item, index, block };
+  });
+  const descending = [...resolved].sort((a, b) => b.index - a.index);
+
+  return descending.map(({ item, block }) => {
+    const compactionId = mintCompactionIdOrThrow(options, `item ${item.itemIndex}`, item.action);
+    const shadowedSeqs = [...block.seqs];
+    const grossTokens = Number.isFinite(block.tokens) ? block.tokens : 0;
+    const startSeq = shadowedSeqs[0];
+    const endSeq = shadowedSeqs[shadowedSeqs.length - 1];
+    const summaryTokens = estimateNodeTokens(item.checkpointText);
+
+    return {
+      rangeIndex: item.itemIndex,
+      compactionId,
+      turn,
+      fromBlock: item.blockId,
+      toBlock: item.blockId,
+      shadowedSeqs: [...shadowedSeqs],
+      shadowedTokenCount: grossTokens,
+      grossTokens,
+      summaryTokens,
+      netTokens: grossTokens - summaryTokens,
+      historyBlockIds: [...item.historyBlockIds],
+      provider: route.provider,
+      model: route.model,
+      events: {
+        start: { compactionId, turn },
+        summary: {
+          compactionId,
+          summary: [{ type: 'text' as const, text: item.summaryText }],
+          shadowedRange: { start: startSeq, end: endSeq },
+          shadowedSeqs: [...shadowedSeqs],
+          shadowedTokenCount: grossTokens,
+          provider: route.provider,
+          model: route.model,
+        },
+        checkpoint: {
+          content: [{ type: 'text' as const, text: item.checkpointText }],
           sourceEventSeqs: [...shadowedSeqs],
           surfaceOp: { op: 'replace', startSeq, endSeq },
         },

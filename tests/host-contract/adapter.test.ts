@@ -485,12 +485,12 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
         defer: { streak: 2, pending: { step: 9, turn: 0 } },
       };
 
-      const native = decide(snap, rt, config, 11, { nativeCompressCompleted: 1 });
+      const native = decide(snap, rt, config, 11, { increments: { nativeCompressCompleted: 1 } });
       expect(native.newRuntime.stepBaselineTokens).toBe(snap.meter.stepTokens);
       expect(native.newRuntime.defer.streak).toBe(2);
       expect(native.newRuntime.defer.pending).toEqual({ step: 9, turn: 0 });
 
-      const plugin = decide(snap, rt, config, 11, { compressCompleted: 1 });
+      const plugin = decide(snap, rt, config, 11, { increments: { compressCompleted: 1 } });
       expect(plugin.newRuntime.defer.streak).toBe(0);
       expect(plugin.newRuntime.defer.pending).toBeUndefined();
       expect(plugin.newRuntime.stepBaselineTokens).toBe(snap.meter.stepTokens);
@@ -544,7 +544,7 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
     // cooldown=5（默认）：turn1 内只在 pre-step2 发出一次；冷却以跨轮累计
     // 步数（counts.modelStepsCompleted）计、跨轮持续生效（不随轮内步号重置）。
     const config: PluginConfig = {
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en',
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
     };
     const genForCall = (callNo: number) => {
       if (callNo === 1) return toolCallStream('t6-c1', 'probe_tool', {});
@@ -606,7 +606,7 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
   it('跨轮回归：第二轮 payload.step 从 1 起、累计步 ≥5 且增长达阈值时仍 emit（累计钟）', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en',
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
     };
     const stack = await createAgentStack(host, { label: 't6-cross-turn' });
     try {
@@ -960,18 +960,18 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
       // 抑制窗三轮（真实 pr 贯穿；emergencyPct 0 使未抑制时紧急档必达线）
       const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, emergencyPct: 0 };
       const rt = createSessionRuntime(config, after.meter.stepTokens, 0);
-      const r1 = decide(after, rt, config, 1, { compressCompleted: 1 }, pr2);
+      const r1 = decide(after, rt, config, 1, { increments: { compressCompleted: 1 }, pressureRatio: pr2 });
       expect(r1.decision).toBe('none');
       expect(r1.newRuntime.emergencySuppressArmed).toBe(true);
 
       appendExchange(session, host, { turn: 7, step: 9, userText: 'post compress user', assistantText: 'post compress reply' });
       const after2 = asSnap(adapter.getSnapshot(session));
       expect(after2.counts.modelStepsCompleted).toBe(after.counts.modelStepsCompleted + 1);
-      const r2 = decide(after2, r1.newRuntime, config, 2, { modelStepsCompleted: 1 }, adapter.pressureRatio(session));
+      const r2 = decide(after2, r1.newRuntime, config, 2, { increments: { modelStepsCompleted: 1 }, pressureRatio: adapter.pressureRatio(session) });
       expect(r2.decision).toBe('none');
       expect(r2.newRuntime.emergencySuppressArmed).toBe(false);
 
-      const r3 = decide(after2, r2.newRuntime, config, 3, undefined, adapter.pressureRatio(session));
+      const r3 = decide(after2, r2.newRuntime, config, 3, { pressureRatio: adapter.pressureRatio(session) });
       expect(r3.decision).toBe('emergency');
       probeLog('[T2] stale-sample suppression window on real meter stack: pr=', pr1, 'three rounds ok');
     } finally {
@@ -1042,6 +1042,39 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     expect(missing).toContain(' b1 [assistant] ');
     const bogus = await run({ blocks: 'everything' });
     expect(bogus).toBe(missing); // 非法值一律回 relevant，且不报错
+  });
+
+  it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段（P1 §6.5）', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: { stepTokens: mintStepTokens(1000) },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const store = new SessionRuntimeStore();
+    store.appendNudgeLog('status-nudgelog-1', {
+      step: 42, turn: 3, decision: 'none', reason: 'growth-below-threshold',
+      growth: 1234, threshold: 50000, streak: 0, pending: false,
+      lastNudgeStep: 40, baseline: 1000, planStatus: 'ok',
+    });
+    const tool = createContextStatusTool({ adapter: fakeAdapter, store, config: DEFAULT_PLUGIN_CONFIG });
+    const run = async (args: unknown) =>
+      String((await tool.execute(args, { agent: { session: { id: 'status-nudgelog-1' } } } as never) as { text: string }).text);
+
+    const withLog = await run({ nudgeLog: true });
+    expect(withLog).toContain('reason=growth-below-threshold');
+    expect(withLog).toContain('lastNudgeStep=40');
+    expect(withLog).toContain('planStatus=ok');
+    const without = await run({});
+    expect(without).not.toContain('reason=growth-below-threshold');
+    const falsey = await run({ nudgeLog: false });
+    expect(falsey).toBe(without);
   });
 
   it('handlePreStep 入口真传 pressureRatio：紧急档经入口接线触发（误传 undefined 必红）', async () => {
@@ -1477,6 +1510,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       growthMeasurement: 'anchor',
       emergencyPct: 0.99,
       promptLocale: 'en',
+      minCandidateTokens: 1, minNudgeTokens: 1,
     });
     try {
       const session = await seedSession(w.host, 't4-anchor-title');
@@ -1516,6 +1550,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       growthMeasurement: 'anchor',
       emergencyPct: 0.99,
       promptLocale: 'en',
+      minCandidateTokens: 1, minNudgeTokens: 1,
     });
     try {
       const session = await seedSession(w.host, 't4-anchor-reuse');
@@ -1552,6 +1587,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       growthMeasurement: 'anchor',
       emergencyPct: 0.99,
       promptLocale: 'en',
+      minCandidateTokens: 1, minNudgeTokens: 1,
     });
     try {
       const session = await seedSession(w.host, 't4-anchor-null-sample');

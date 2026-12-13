@@ -73,3 +73,63 @@ describe('prompt section 摘要写法行 G6 定性指向（无数字）', () => 
     );
   });
 });
+
+describe('nudge/status 文案双语结构（P1 §7.2：keys zh≡en、非空、互异、占位符一致）', () => {
+  /** 两语合法同形：单位词、外来标签与 status 枚举词在 zh/en 同字形，属既有设计内同值。 */
+  const SAME_IN_BOTH = new Set(['tokensUnit', 'tierLabel', 'lockFree', 'lockActive', 'lockOrphan']);
+
+  function placeholders(s: string): string[] {
+    return [...new Set([...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort();
+  }
+
+  for (const part of ['nudge', 'status'] as const) {
+    it(`${part}: zh/en keys 集合一致、全部非空、占位符集合逐字一致`, () => {
+      const zh = getPromptTexts('zh')[part] as unknown as Record<string, string>;
+      const en = getPromptTexts('en')[part] as unknown as Record<string, string>;
+      expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
+      for (const key of Object.keys(zh)) {
+        expect(zh[key].trim().length, `${part}.${key} zh 非空`).toBeGreaterThan(0);
+        expect(en[key].trim().length, `${part}.${key} en 非空`).toBeGreaterThan(0);
+        expect(placeholders(en[key]), `${part}.${key} 占位符`).toEqual(placeholders(zh[key]));
+        if (!SAME_IN_BOTH.has(key)) {
+          expect(en[key], `${part}.${key} zh≠en`).not.toBe(zh[key]);
+        }
+      }
+    });
+  }
+});
+
+describe('section 纪律四句（P1 §7.1，B3）', () => {
+  it('zh 四句在场', () => {
+    const { section } = getPromptTexts('zh');
+    expect(section).toContain('提醒是建议不是命令');
+    expect(section).toContain('只压已消费的旧块');
+    expect(section).toContain('整段折叠优于碎片');
+    expect(section).toContain('每回合最多一批');
+  });
+
+  it('en 四句在场（与 zh 一一对应）', () => {
+    const { section } = getPromptTexts('en');
+    expect(section).toContain('Reminders are advice, not commands');
+    expect(section).toContain('Compress only consumed old blocks');
+    expect(section).toContain('Whole-range folding beats fragments');
+    expect(section).toContain('At most one batch per round');
+  });
+});
+
+describe('退休联动文案字段（P2 §7.2：excludedRetired/retiredMark/retiredSummary/collapsedRetired）', () => {
+  it('retiredMark 双语定字（spec §7.2）', () => {
+    expect(getPromptTexts('zh').status.retiredMark).toBe('已退休·仅取回');
+    expect(getPromptTexts('en').status.retiredMark).toBe('retired · retrieve-only');
+  });
+
+  it('excludedRetired/retiredSummary 双语占位符为 {blocks}/{tokens}，collapsedRetired 为 {n}', () => {
+    const ph = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    for (const locale of ['zh', 'en'] as const) {
+      const t = getPromptTexts(locale);
+      expect(ph(t.nudge.excludedRetired)).toEqual(['blocks', 'tokens']);
+      expect(ph(t.status.retiredSummary)).toEqual(['blocks', 'tokens']);
+      expect(ph(t.status.collapsedRetired)).toEqual(['n']);
+    }
+  });
+});

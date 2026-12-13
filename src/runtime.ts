@@ -24,10 +24,47 @@
  * 混入会污染 decide 的纯入参面。
  */
 import type { PluginConfig } from './config.js';
-import { createSessionRuntime, type SessionRuntime } from './core/scheduler.js';
+import {
+  createSessionRuntime,
+  NUDGE_LOG_MAX,
+  type NudgeLogEntry,
+  type SessionRuntime,
+} from './core/scheduler.js';
 import type { StepTokens } from './core/types.js';
 
 export type { SessionRuntime } from './core/scheduler.js';
+
+/**
+ * nudge 判定日志侧表（P1 设计 §6.5，B7）：会话内环形日志，不进
+ * `SessionRuntime`（decide 的逐字段重建会丢未列字段），也不进锚定持久
+ * 记录——重启后清空，属可接受的调试面。cap `NUDGE_LOG_MAX`，超限删最旧。
+ */
+export class NudgeLogStore {
+  readonly #logs = new Map<string, NudgeLogEntry[]>();
+
+  append(sessionId: string, entry: NudgeLogEntry): void {
+    const frozen = Object.freeze(entry);
+    const arr = this.#logs.get(sessionId) ?? [];
+    arr.push(frozen);
+    if (arr.length > NUDGE_LOG_MAX) arr.splice(0, arr.length - NUDGE_LOG_MAX);
+    this.#logs.set(sessionId, arr);
+  }
+
+  /** 最近 n 条（append 序）；无记录返回空数组。 */
+  recent(sessionId: string, n: number): NudgeLogEntry[] {
+    const arr = this.#logs.get(sessionId);
+    if (arr === undefined || arr.length === 0 || n <= 0) return [];
+    return arr.slice(-n);
+  }
+
+  clear(sessionId: string): void {
+    this.#logs.delete(sessionId);
+  }
+
+  clearAll(): void {
+    this.#logs.clear();
+  }
+}
 
 /** per-session 原文易失索引持有项（Task 9，§10）。 */
 export interface SessionOriginIndex {
@@ -41,6 +78,13 @@ export interface SessionOriginIndex {
 export class SessionRuntimeStore {
   readonly #sessions = new Map<string, SessionRuntime>();
   readonly #originIndexes = new Map<string, SessionOriginIndex>();
+  /** nudge 判定日志侧表（P1 §6.5）：与运行态同生命周期（dispose 同清）。 */
+  readonly nudgeLog = new NudgeLogStore();
+
+  /** 追加一条判定日志（index 在 decide 后合成 entry 经此落表）。 */
+  appendNudgeLog(sessionId: string, entry: NudgeLogEntry): void {
+    this.nudgeLog.append(sessionId, entry);
+  }
 
   /**
    * 取已有运行态；不存在时以首次观测的配置与步进计量新建（基线 = 首次
@@ -102,11 +146,13 @@ export class SessionRuntimeStore {
   dispose(sessionId: string): void {
     this.#sessions.delete(sessionId);
     this.#originIndexes.delete(sessionId);
+    this.nudgeLog.clear(sessionId);
   }
 
   /** 整表清理（插件 dispose 时调用）。 */
   clear(): void {
     this.#sessions.clear();
     this.#originIndexes.clear();
+    this.nudgeLog.clearAll();
   }
 }

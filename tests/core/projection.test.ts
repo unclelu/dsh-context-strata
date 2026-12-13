@@ -4,6 +4,7 @@ import {
   ProjectionAnchorError,
   applyCoreEvent,
   buildSeqTextMap,
+  classifyStrataKind,
   estimateNodeTokens,
   reduceEvents,
   segmentNodes,
@@ -204,6 +205,7 @@ describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall b
       nativeCompressCompleted: 0,
       compressTransactions: [],
       toolCalls: {},
+      retiredCheckpointSeqs: [],
     });
   });
 });
@@ -376,12 +378,12 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    // v5（2026-12-12）：standing key 属 fold 语义变更；恢复按持久化节点形状重建，
-    // 不升版则恢复过的会话 key 恒空、策略静默退化为全保（standing 分级设计 §4.3.5）
-    expect(PROJECTION_STATE_VERSION).toBe(5);
+    // v7（2026-12-14，P2 §6.1）：增补退休检查点集合 retiredCheckpointSeqs + 台账 kind；恢复按持久化形状重建，
+    // 不升版则退休指针在重启后静默复活为普通检查点（v6 沿革见 projection-unit.ts）
+    expect(PROJECTION_STATE_VERSION).toBe(7);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 5,
+      stateVersion: 7,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
@@ -530,5 +532,137 @@ describe('tool call accounting (§8.2 可见性)', () => {
     expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 3]);
     expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 3]);
     expect(state.modelStepsCompleted).toBe(1);
+  });
+});
+
+/**
+ * P2 生命周期投影（spec §5.3/§6.1）：退休检查点集合 retiredCheckpointSeqs 按事件流派生——
+ * retire 检查点入集、被 replace 移除即出集；台账行补 kind 分类。恢复按持久化形状重建，
+ * 故该集合必须进状态（v7），重启后仍可派生 retired 快照字段。
+ */
+describe('P2 retired checkpoint set & ledger kind (§6.1)', () => {
+  const summaryEvent = (seq: number, compactionId: string, shadowedSeqs: number[]) => ({
+    seq,
+    type: 'compaction/summary' as const,
+    compactionId,
+    shadowedSeqs,
+    shadowedTokenCount: 10,
+    text: '',
+  });
+
+  it('classifyStrataKind: four kinds, old/unknown/native shapes fall back to compress', () => {
+    expect(classifyStrataKind('strata:retire:abc-1')).toBe('retire');
+    expect(classifyStrataKind('strata:rewrite:abc-1')).toBe('rewrite');
+    expect(classifyStrataKind('strata:restore:abc-1')).toBe('restore');
+    expect(classifyStrataKind('strata:abc123-xyz')).toBe('compress');
+    expect(classifyStrataKind('strata:compress:abc')).toBe('compress');
+    expect(classifyStrataKind('strata:foo:bar')).toBe('compress');
+    expect(classifyStrataKind('native-1')).toBe('compress');
+    expect(classifyStrataKind('')).toBe('compress');
+  });
+
+  it('a retire checkpoint joins the retired set; rewrite/restore/native checkpoints do not', () => {
+    const retired = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeReplaceCheckpoint(5, 'strata:retire:t1-rand', [2], 'retired checkpoint pointer'),
+    ]);
+    expect(retired.retiredCheckpointSeqs).toEqual([5]);
+    expect(retired.surfaceNodes.map((n) => n.seq)).toEqual([1, 5]);
+
+    for (const id of ['strata:rewrite:t1-rand', 'strata:restore:t1-rand', 'strata:t1-rand', 'native-1']) {
+      const state = reduceEvents([
+        makeSystem(0, 'sys!!!'),
+        makeUser(1, 'u1'),
+        makeAssistant(2, 'a1'),
+        makeReplaceCheckpoint(5, id, [2], 'some checkpoint'),
+      ]);
+      expect(state.retiredCheckpointSeqs).toEqual([]);
+    }
+  });
+
+  it('a later replace that removes the retired pointer trims it from the set (incl. head-swallow)', () => {
+    const base = [
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+    ];
+    const retireTx = [
+      makeCompactionStart(3, 'strata:retire:t1-rand', 0),
+      summaryEvent(4, 'strata:retire:t1-rand', [2]),
+      makeReplaceCheckpoint(5, 'strata:retire:t1-rand', [2], 'retired checkpoint pointer'),
+      makeCompactionEnd(6, 'strata:retire:t1-rand', 0),
+    ];
+    const byCompress = reduceEvents([
+      ...base,
+      ...retireTx,
+      makeCompactionStart(7, 'strata:t2-rand', 0),
+      summaryEvent(8, 'strata:t2-rand', [5]),
+      makeReplaceCheckpoint(9, 'strata:t2-rand', [5], 'recompressed summary'),
+      makeCompactionEnd(10, 'strata:t2-rand', 0),
+    ]);
+    expect(byCompress.retiredCheckpointSeqs).toEqual([]);
+
+    const byNativeHeadSwallow = reduceEvents([
+      ...base,
+      ...retireTx,
+      makeReplaceCheckpoint(11, 'native-9', [0, 1, 5], 'native summary'),
+    ]);
+    expect(byNativeHeadSwallow.retiredCheckpointSeqs).toEqual([]);
+  });
+
+  it('incremental apply and full refold agree on retired set and ledger kind; clones do not pollute', () => {
+    const events = [
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      makeCompactionStart(3, 'strata:retire:t1-rand', 0),
+      summaryEvent(4, 'strata:retire:t1-rand', [2]),
+      makeReplaceCheckpoint(5, 'strata:retire:t1-rand', [2], 'retired checkpoint pointer'),
+      makeCompactionEnd(6, 'strata:retire:t1-rand', 0),
+      makeUser(7, 'u-last'),
+    ];
+    const folded = reduceEvents(events);
+    const viaApply = events.reduce((state, e) => applyCoreEvent(state, e), reduceEvents([]));
+    expect(serializeProjectionState(viaApply)).toBe(serializeProjectionState(folded));
+    expect(folded.retiredCheckpointSeqs).toEqual([5]);
+    expect(folded.compressTransactions).toHaveLength(1);
+    expect(folded.compressTransactions[0]).toMatchObject({
+      compactionId: 'strata:retire:t1-rand',
+      origin: 'plugin',
+      kind: 'retire',
+    });
+
+    const mid = reduceEvents(events.slice(0, 6));
+    const later = applyCoreEvent(mid, makeUser(7, 'u-last'));
+    expect(mid.retiredCheckpointSeqs).toEqual([5]);
+    expect(later.retiredCheckpointSeqs).toEqual([5]);
+    expect(mid).not.toBe(later);
+  });
+
+  it('ledger kind: old compress rows get kind compress, native rows too (origin distinguishes)', () => {
+    const tx = (id: string, baseSeq: number) => [
+      makeCompactionStart(baseSeq, id, 0),
+      summaryEvent(baseSeq + 1, id, [2]),
+      makeReplaceCheckpoint(baseSeq + 2, id, [2], 'summary text'),
+      makeCompactionEnd(baseSeq + 3, id, 0),
+    ];
+    const pluginOld = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      ...tx('strata:oldseed-rand', 3),
+    ]);
+    expect(pluginOld.compressTransactions[0]).toMatchObject({ origin: 'plugin', kind: 'compress' });
+    expect('kind' in pluginOld.compressTransactions[0]).toBe(true);
+
+    const native = reduceEvents([
+      makeSystem(0, 'sys!!!'),
+      makeUser(1, 'u1'),
+      makeAssistant(2, 'a1'),
+      ...tx('native-42', 3),
+    ]);
+    expect(native.compressTransactions[0]).toMatchObject({ origin: 'native', kind: 'compress' });
   });
 });

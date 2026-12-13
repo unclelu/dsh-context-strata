@@ -20,13 +20,47 @@ export interface NudgeTexts {
   pressureLabel: string;
   windowLabel: string;
   percentLabel: string;
-  blocksHeader: string;
-  uncompressibleMark: string;
-  tierLabel: string;
-  maxBenefitLabel: string;
+  /** 候选头行（P1 §7.2）：整段语义与「勿与相邻候选合并」同行。 */
+  candidateHeader: string;
+  /** 候选行模板：{i}/{range}/{blocks}/{tokens}/{composition}/{notes}。 */
+  candidateLine: string;
+  /** 非主类占比收尾（{pct}）。 */
+  compositionOther: string;
+  containsUserWarn: string;
+  /** 含旧摘要注记（{n} = 检查点块数）。 */
+  containsCheckpointNote: string;
+  /** 含旧提醒注记（{n} = 提醒块数，与用户消息警告分开）。 */
+  containsNudgeNote: string;
+  excludedHeader: string;
+  excludedHard: string;
+  excludedSoft: string;
+  excludedUnknown: string;
+  /** 退休指针排除分句（P2 §7.2，{blocks}/{tokens}）：retired 桶 >0 时出现在排除行。 */
+  excludedRetired: string;
+  excludedSmall: string;
+  excludedTerminal: string;
+  /** 歧义段（{blocks}/{tokens}）：首/末块 seq 重复的段整段丢弃。 */
+  excludedAmbiguous: string;
+  /** 自校验失败兜底（{blocks}/{tokens}），正常恒零。 */
+  excludedOther: string;
+  /** 超上限未列出注记（{n} 未列数、{cap} 上限）。 */
+  candidateCapNote: string;
+  /** 建议口吻首行（advisory）。 */
+  intentAdvisory: string;
+  /** 指令口吻首行（directive）。 */
+  intentDirective: string;
+  /** 无候选三源①：真无候选。 */
+  noCandidatesNone: string;
+  /** 无候选三源②：全低于单区间下限（{tokens} = 可压总量真值）。 */
+  noCandidatesBelowFloor: string;
+  /** 无候选三源③：候选评估失败。 */
+  noCandidatesPlanFailed: string;
+  /** 摘要下限行（{items} 逐候选、{total} 合计），逐区间校验口径。 */
   summaryFloorHint: string;
-  /** 清单汇总行（{tokens} = 可压总量、{blocks} = 可压块数），与 footer 同口径。 */
-  compressibleTotalLabel: string;
+  /** 逐候选摘要下限项（{i}/{chars}）。 */
+  summaryFloorItem: string;
+  /** 纪律尾句（仅 advisory 档，§7.2 恒有行）。 */
+  adviceLine: string;
   effectiveHint: string;
   tokensUnit: string;
 }
@@ -56,8 +90,18 @@ export interface StatusTexts {
    * 可压、无任何保护，但语义上是「已被同组新块取代」而非普通块。
    */
   supersededMark: string;
+  /** 退休检查点标记（P2 §7.2，块表行优先序最高，高于 tier 标记）。 */
+  retiredMark: string;
+  /** 不可压标记（unknown 块行尾；P1 起归 status 块表单源）。 */
+  uncompressibleMark: string;
+  /** 检查点 tier 标签（`tier=N`；P1 起归 status 块表单源）。 */
+  tierLabel: string;
   /** 更早检查点折叠行（{n} = 折叠个数）。 */
   collapsedCheckpoints: string;
+  /** 退休指针单列分句（{n} = 退休指针数；relevant 档表尾单列时出现，P2 §7.2）。 */
+  collapsedRetired: string;
+  /** 状态摘要区退休行（{blocks}/{tokens}：块数与指针 tokens 合计，>0 时出现）。 */
+  retiredSummary: string;
   transactionsLabel: string;
   noTransactions: string;
   /** 工具调用计数行（关键三项恒在场，0 也显示）。 */
@@ -69,6 +113,8 @@ export interface StatusTexts {
   lockFree: string;
   lockActive: string;
   lockOrphan: string;
+  /** nudge 判定日志段标题（P1 §6.5，B7；`nudgeLog:true` 时渲染最近数条）。 */
+  nudgeLogLabel: string;
 }
 
 /** 字段缺失标记（§8.2）：两语言同字面 `unknown`，不编造数值。 */
@@ -94,6 +140,12 @@ const ZH_SECTION = [
   '### 恢复面',
   '被压原文不会消失：用 `context_retrieve` 按历史块号 `hN` 取回，也可以用 `context_search` 全局搜索定位。未知就先查，不要猜。',
   '检查点末尾的 [originals: hX..hY · context_retrieve] 行是插件附带的原文定位：hX..hY 是被该检查点压掉的原文块范围，需要细节时按 hN 取回。',
+  '',
+  '### 纪律',
+  '提醒是建议不是命令：正在推进的任务可以忽略（忽略不会拉长间隔、也不会更频繁；连续忽略只会多一句升级说明）。',
+  '只压已消费的旧块：提醒清单已排除尾区与受保护块；不要为「完成压缩」去压仍在使用的内容。',
+  '整段折叠优于碎片：优先覆盖整段讨论；不要为凑数拆小片，也不要把互不相干的块硬拼成一个区间。',
+  '每回合最多一批：折叠会让该点之后的前缀缓存失效，压一次就够，不要每轮都压。',
 ].join('\n');
 
 const EN_SECTION = [
@@ -109,6 +161,12 @@ const EN_SECTION = [
   '### Recovery surface',
   'Compressed originals are not gone: use `context_retrieve` with history block ids `hN` to fetch them back, or `context_search` to search globally. When unsure, look it up — do not guess.',
   'The [originals: hX..hY · context_retrieve] line appended to a checkpoint is a plugin locator: hX..hY is the range of original blocks that checkpoint replaced; retrieve by hN when you need the details.',
+  '',
+  '### Discipline',
+  'Reminders are advice, not commands: ignore them while work is in progress (ignoring neither stretches the interval nor makes reminders more frequent; repeated ignoring only adds one escalation line).',
+  'Compress only consumed old blocks: the reminder list already excludes the tail and protected blocks; do not compress content still in use just to "get compression done".',
+  'Whole-range folding beats fragments: prefer covering a whole discussion stretch; do not split into crumbs to hit a number, and do not force unrelated blocks into one range.',
+  'At most one batch per round: folding invalidates the prefix cache after that point — once is enough, do not compress every round.',
 ].join('\n');
 
 const ZH: PromptTexts = {
@@ -122,12 +180,30 @@ const ZH: PromptTexts = {
     pressureLabel: '当前压力',
     windowLabel: '窗口',
     percentLabel: '占比',
-    blocksHeader: '可压块清单：',
-    uncompressibleMark: '不可压',
-    tierLabel: 'tier',
-    maxBenefitLabel: '收益最大区间（优先处理）：',
-    summaryFloorHint: '若压整份清单，摘要参考约 {chars} 字符（下限公式见 context_compress 工具说明）；只压部分区间时按块量比例缩小。',
-    compressibleTotalLabel: '可压总量 {tokens} tokens（{blocks} 块）',
+    candidateHeader: '候选区间（旧→新，均已过门形状校验；整段＝本行范围，勿与相邻候选合并）：',
+    candidateLine: '{i}. {range} · {blocks} 块 · {tokens} tokens · {composition}{notes}',
+    compositionOther: '其余 {pct}%',
+    containsUserWarn: '含用户消息 ⚠️',
+    containsCheckpointNote: '含旧摘要 {n} 块',
+    containsNudgeNote: '含旧提醒 {n} 块',
+    excludedHeader: '未列入：',
+    excludedHard: '硬保护 {blocks} 块 {tokens} tokens',
+    excludedSoft: '尾区 {blocks} 块 {tokens} tokens（再等 {wait} 个块）',
+    excludedUnknown: '不可压 {blocks} 块',
+    excludedRetired: '已退休指针 {blocks} 块 {tokens} tokens',
+    excludedSmall: '碎块 {blocks} 块 {tokens} tokens（低于 {min}/区间）',
+    excludedTerminal: '终点保守 {blocks} 块',
+    excludedAmbiguous: '歧义段 {blocks} 块 {tokens} tokens',
+    excludedOther: '校验未过 {blocks} 块 {tokens} tokens',
+    candidateCapNote: '另有 {n} 个候选未列出（按 surface 序取前 {cap} 个）',
+    intentAdvisory: '建议处理下列候选：已排除尾区与受保护块，可整段提交；不处理不会拉长间隔，下一条提醒仍按增长量正常来。',
+    intentDirective: '请优先处理：增长已达提醒线，建议先提交下列候选区间。',
+    noCandidatesNone: '当前无可压候选，压力由宿主原生压缩兜底。',
+    noCandidatesBelowFloor: '候选均低于单区间下限（可压总量约 {tokens} tokens），当前无可压候选，压力由宿主原生压缩兜底。',
+    noCandidatesPlanFailed: '候选评估失败，当前无可压候选，压力由宿主原生压缩兜底。',
+    summaryFloorHint: '摘要下限：{items}，合计 ≥ {total} 字符（工具逐区间校验）',
+    summaryFloorItem: '候选 {i} ≥ {chars} 字符',
+    adviceLine: '若压，优先覆盖整段讨论，每回合至多一批。',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
   },
@@ -149,7 +225,12 @@ const ZH: PromptTexts = {
     hardProtectedMark: '受保护·不可 force',
     softProtectedMark: '尾区·可 force',
   supersededMark: '已取代·可压',
+    retiredMark: '已退休·仅取回',
+    uncompressibleMark: '不可压',
+    tierLabel: 'tier',
     collapsedCheckpoints: '另有 {n} 个更早的检查点已折叠（blocks:all 全列）',
+    collapsedRetired: '另有 {n} 个退休检查点指针已单列于表尾',
+    retiredSummary: '已退休检查点 {blocks} 块（指针共 {tokens} tokens，原文仍可按 hN 用 context_retrieve 取回）',
     transactionsLabel: '最近压缩事务',
     noTransactions: `${UNKNOWN_TEXT}（暂无最近压缩事务）`,
     callsLabel: '工具调用',
@@ -159,6 +240,7 @@ const ZH: PromptTexts = {
     lockFree: 'free',
     lockActive: 'LOCKED',
     lockOrphan: 'ORPHAN_START',
+    nudgeLogLabel: '最近 nudge 判定日志',
   },
 };
 
@@ -173,12 +255,30 @@ const EN: PromptTexts = {
     pressureLabel: 'Current pressure',
     windowLabel: 'window',
     percentLabel: 'of window',
-    blocksHeader: 'Blocks:',
-    uncompressibleMark: 'uncompressible',
-    tierLabel: 'tier',
-    maxBenefitLabel: 'Largest-benefit range (handle first):',
-    summaryFloorHint: 'Compressing the whole list at once references about {chars} characters of summary (floor formula in the context_compress tool description); scale down proportionally for partial ranges.',
-    compressibleTotalLabel: 'Compressible total {tokens} tokens ({blocks} blocks)',
+    candidateHeader: 'Candidate ranges (oldest first, already shape-checked; each line is the whole range — do not merge neighbours):',
+    candidateLine: '{i}. {range} · {blocks} blocks · {tokens} tokens · {composition}{notes}',
+    compositionOther: 'rest {pct}%',
+    containsUserWarn: 'contains user messages ⚠️',
+    containsCheckpointNote: 'includes {n} old-checkpoint block(s)',
+    containsNudgeNote: 'includes {n} earlier reminder block(s)',
+    excludedHeader: 'Not listed: ',
+    excludedHard: 'hard-protected {blocks} block(s) {tokens} tokens',
+    excludedSoft: 'tail {blocks} block(s) {tokens} tokens (wait {wait} more)',
+    excludedUnknown: 'incompressible {blocks} block(s)',
+    excludedRetired: 'retired pointers {blocks} block(s) {tokens} tokens',
+    excludedSmall: 'fragments {blocks} block(s) {tokens} tokens (below {min}/range)',
+    excludedTerminal: 'endpoint-conservative {blocks} block(s)',
+    excludedAmbiguous: 'ambiguous {blocks} block(s) {tokens} tokens',
+    excludedOther: 'failed shape check {blocks} block(s) {tokens} tokens',
+    candidateCapNote: 'plus {n} more candidates not listed (first {cap} in surface order)',
+    intentAdvisory: 'Handle the candidates below: tail and protected blocks are already excluded, ranges can be submitted whole; not handling does not stretch the interval — the next reminder still follows growth.',
+    intentDirective: 'Please handle this first: growth has reached the reminder line — submit the candidate ranges below.',
+    noCandidatesNone: 'No compressible candidates right now; host-native compaction will cover the pressure.',
+    noCandidatesBelowFloor: 'All candidates are below the per-range floor (compressible total about {tokens} tokens); host-native compaction will cover the pressure.',
+    noCandidatesPlanFailed: 'Candidate planning failed; host-native compaction will cover the pressure.',
+    summaryFloorHint: 'Summary floors: {items}, total ≥ {total} chars (checked per range)',
+    summaryFloorItem: 'candidate {i} ≥ {chars} chars',
+    adviceLine: 'If compressing, prefer whole discussion stretches, at most one batch per round.',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',
   },
@@ -200,7 +300,12 @@ const EN: PromptTexts = {
     hardProtectedMark: 'protected, cannot force',
     softProtectedMark: 'tail, force-able',
   supersededMark: 'superseded, compressible',
+    retiredMark: 'retired · retrieve-only',
+    uncompressibleMark: 'uncompressible',
+    tierLabel: 'tier',
     collapsedCheckpoints: 'plus {n} earlier checkpoint(s) collapsed (blocks:all lists them)',
+    collapsedRetired: 'plus {n} retired checkpoint pointer(s) listed at the end',
+    retiredSummary: 'retired checkpoints {blocks} block(s) ({tokens} tokens of pointers; originals still retrievable by hN via context_retrieve)',
     transactionsLabel: 'recent compress transactions',
     noTransactions: `${UNKNOWN_TEXT} (no recent transactions)`,
     callsLabel: 'tool calls',
@@ -210,6 +315,7 @@ const EN: PromptTexts = {
     lockFree: 'free',
     lockActive: 'LOCKED',
     lockOrphan: 'ORPHAN_START',
+    nudgeLogLabel: 'recent nudge decisions',
   },
 };
 

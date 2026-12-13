@@ -279,6 +279,7 @@ describe('unconditional registration (subagent included after structural fix)', 
     try {
       const inst = await installStrata(stack.ctx, {
         ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en', growthTokens: 50, nudgeCooldownSteps: 2,
+        minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
       });
       const parent = stack.agent;
       const subHandle = await stack.ctx.agents.create({
@@ -308,7 +309,8 @@ describe('unconditional registration (subagent included after structural fix)', 
       const nudges = events.filter((e) => e.type === 'user/message' && e.data?.source?.kind === 'strata-nudge');
       expect(nudges.length).toBeGreaterThanOrEqual(1);
       const text = nudges.map((e) => JSON.stringify(e.data?.content ?? '')).join('\n');
-      expect(text).toContain('context_compress');
+      // P1 §7.2 新提醒形态不含工具名（纪律归常驻 section）：以标题标记验投递
+      expect(text).toContain('Context growth reminder');
       probeLog('[T9-fix] subagent nudge delivered into real sub session surface, count=', nudges.length);
       await subHandle.dispose?.();
       await inst.dispose();

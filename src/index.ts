@@ -24,6 +24,9 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } from './config.js';
+import { assessSurface } from './core/assessment.js';
+import { planCandidates, type CandidatePlan } from './core/candidates.js';
+import { classifyIntent } from './core/nudge.js';
 import { renderNudgeList } from './core/render.js';
 import { decide, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
@@ -38,6 +41,8 @@ import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
 import { createContextCompressTool } from './tools/compress.js';
+import { createContextRetireTool } from './tools/retire.js';
+import { createContextRewriteTool } from './tools/rewrite.js';
 import { createContextRetrieveTool, createContextSearchTool } from './tools/retrieve.js';
 import { createContextStatusTool } from './tools/status.js';
 
@@ -97,6 +102,19 @@ export async function installStrata(
       createContextCompressTool({ adapter, store, config }),
     );
     if (typeof offCompress === 'function') cleanups.push(offCompress);
+    // P2 Task 5：context_retire 生命周期三动作编排（retire/restore 面）——同无条件
+    // 出口注册；exclusive 不声明 isConcurrencySafe（落盘后块表迁移，与 compress 同纪律）。
+    // adapter 结构面满足 RetireAdapter（getOriginTexts 前置解析面为既有只读扩面）。
+    const offRetire = toolsService.register(
+      createContextRetireTool({ adapter, store, config }),
+    );
+    if (typeof offRetire === 'function') cleanups.push(offRetire);
+    // P2 Task 7：context_rewrite 生命周期文本动作编排（rewrite 面）——同无条件
+    // 出口注册；exclusive 不声明 isConcurrencySafe（恒先解析后快照 + 落盘后块表迁移）。
+    const offRewrite = toolsService.register(
+      createContextRewriteTool({ adapter, store, config }),
+    );
+    if (typeof offRewrite === 'function') cleanups.push(offRewrite);
     // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同无条件出口注册，
     // 定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
     const offRetrieve = toolsService.register(
@@ -194,8 +212,67 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    const { decision, newRuntime, growthTokens: triggerGrowth } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session), anchorSample);
+    // P1 §8 接线：decide 前同步评估候选（只读快照块表，不触 measure）。
+    // 失败降级 fail-open：plan=undefined、planStatus='failed'，decide 照旧
+    // （无候选抑制不生效），渲染走评估失败三源句，绝不阻断模型步。
+    let plan: CandidatePlan | undefined;
+    if (runtime.configSnapshot.enabled) {
+      try {
+        plan = planCandidates(assessSurface(snapshot, runtime.configSnapshot), runtime.configSnapshot);
+      } catch {
+        plan = undefined;
+      }
+    }
+    const planStatus: 'ok' | 'empty' | 'failed' | undefined = !runtime.configSnapshot.enabled
+      ? undefined
+      : plan === undefined
+        ? 'failed'
+        : plan.totalCount === 0
+          ? 'empty'
+          : 'ok';
+    const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, emergencySuppressed, anchorBuilding } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, {
+      increments,
+      pressureRatio: adapter.pressureRatio(session),
+      anchorSample,
+      ...(plan !== undefined ? { candidates: { tokens: plan.totalTokens, count: plan.totalCount } } : {}),
+      ...(planStatus !== undefined ? { planStatus } : {}),
+      ...(plan?.blocked !== undefined ? { blocked: plan.blocked } : {}),
+    });
     if (decision !== 'none' && !hadPendingBefore) armed = true;
+
+    // B4 分级（P1 §6.4）：intent 只改措辞不改判定。pending 未响应取
+    // 入口口径（hadPendingBefore，decide 前捕获）——newRuntime.pending 每轮
+    // emit 都新建，不能作未响应证据（台账裁决）。
+    const signals = {
+      candidateTokens: plan?.totalTokens ?? 0,
+      candidateCount: plan?.totalCount ?? 0,
+      pendingUnresponded: hadPendingBefore,
+    };
+    const intent = decision === 'none'
+      ? undefined
+      : classifyIntent(decision, newRuntime, runtime.configSnapshot, signals).intent;
+
+    // B7 判定日志（P1 §6.5/§8）：decide 后合成 entry 落会话侧表（不进 runtime、
+    // 不落锚定记录）；lastNudgeStep/baseline 取 newRuntime 供抑制轮对照（P1-B 取证面）。
+    store.appendNudgeLog(sessionId, {
+      step: snapshot.counts.modelStepsCompleted,
+      turn: snapshot.openTurn,
+      decision,
+      reason,
+      ...(triggerGrowth !== undefined ? { growth: triggerGrowth } : {}),
+      ...(threshold !== undefined ? { threshold } : {}),
+      ...(intent !== undefined ? { intent } : {}),
+      ...(emergencySuppressed === true ? { emergencySuppressed: true } : {}),
+      ...(anchorBuilding === true ? { anchorBuilding: true } : {}),
+      ...(plan !== undefined ? { candidateTokens: plan.totalTokens, candidateCount: plan.totalCount } : {}),
+      ...(planStatus !== undefined ? { planStatus } : {}),
+      streak: newRuntime.defer.streak,
+      pending: newRuntime.defer.pending !== undefined,
+      lastNudgeStep: newRuntime.lastNudgeStep,
+      baseline: Number.isFinite(newRuntime.stepBaselineTokens)
+        ? Number(newRuntime.stepBaselineTokens)
+        : null,
+    });
 
     const finalRuntime: SessionRuntime = {
       ...newRuntime,
@@ -237,6 +314,10 @@ export async function installStrata(
         locale,
         streak: newRuntime.defer.streak,
         growthTokens: triggerGrowth !== undefined ? Math.max(0, triggerGrowth) : undefined,
+        plan,
+        ...(intent !== undefined ? { intent } : {}),
+        ...(planStatus !== undefined ? { planStatus } : {}),
+        ...(threshold !== undefined ? { threshold } : {}),
       });
       try {
         const message = createUserMessage({

@@ -26,11 +26,13 @@ import {
   formatFreshBlockTable,
   runGates,
   summaryFloorChars,
-  toolPairingBalancedAfter,
-  toolPairingBalancedBefore,
   type GateId,
   type RunGatesResult,
 } from '../../src/core/gates.js';
+import {
+  toolPairingBalancedAfter,
+  toolPairingBalancedBefore,
+} from '../../src/core/assessment.js';
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
 import type {

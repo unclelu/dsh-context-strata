@@ -30,7 +30,7 @@ describe('PluginConfig defaults (§12)', () => {
     expect(config.promptLocale).toBe('auto');
   });
 
-  it('has exactly the 9 fields of §12 (no extra, no missing)', () => {
+  it('has exactly the 11 fields of §12+P1 §9 (no extra, no missing)', () => {
     expect(Object.keys(DEFAULT_PLUGIN_CONFIG).sort()).toEqual([
       'deferThreshold',
       'emergencyPct',
@@ -38,6 +38,8 @@ describe('PluginConfig defaults (§12)', () => {
       'growthMeasurement',
       'growthTokens',
       'maxDeferBackoff',
+      'minCandidateTokens',
+      'minNudgeTokens',
       'nudgeCooldownSteps',
       'preserveRecentBlocks',
       'promptLocale',

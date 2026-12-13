@@ -3,8 +3,8 @@
  *
  * 入口层职责（§4.1 P10：只分发与翻译错误码，判断全在 core）：一份快照
  * （adapter `getSnapshot('step')`）→ `runGates` 门管线 → 纯 `buildTransactions`
- * 倒序构建 → 本文件作**入口层转换点**把检查点载荷组装成宿主
- * `createUserMessage`（§4.2 M-8：宿主类型只许出现于入口/适配边界）→ adapter
+ * 倒序构建 → 经共用**入口层转换点**（`append-inputs.ts`，§4.2 M-8：宿主类型
+ * 只许出现于入口/适配边界）把检查点载荷组装成宿主 `createUserMessage` → adapter
  * `appendBatch` 一次整批落盘（宿主整批校验，失败零事件自然回滚）。任一区间
  * 被拒整批零落盘；落盘后重取一份快照，把检查点 seq 映射回新块号供回执。
  *
@@ -31,8 +31,6 @@
  * `mintStrataCompactionId` 注入纯构建器（deps 未给工厂时默认绑定至它）；
  * txbuilder 本身零熵零铸造。
  */
-import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
-import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { PluginConfig } from '../config.js';
 import {
   G6_FLOOR_RATE,
@@ -43,7 +41,7 @@ import {
   type GateWarning,
 } from '../core/gates.js';
 import { rangeIdentity } from '../core/identity.js';
-import { TxBuildError, buildTransactions, formatHistoryRefs, type TransactionPayload } from '../core/txbuilder.js';
+import { TxBuildError, buildTransactions, formatHistoryRefs } from '../core/txbuilder.js';
 import type {
   CompressRangeInput,
   HistoryBlockId,
@@ -60,6 +58,7 @@ import {
   type SnapshotResult,
 } from '../host/adapter.js';
 import type { SessionRuntimeStore } from '../runtime.js';
+import { findNewBlockId, toAppendInputs } from './append-inputs.js';
 
 export const CONTEXT_COMPRESS_TOOL_NAME = 'context_compress';
 
@@ -191,46 +190,6 @@ function parseRanges(args: unknown): CompressRangeInput[] | null {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return null;
   }
   return ranges as CompressRangeInput[];
-}
-
-/**
- * 入口层转换点（§4.2 M-8）：纯载荷 → 宿主 append 元组序列。
- * 每区间四连：start/summary 原样载荷；检查点经 `createUserMessage` 组装
- * （source = `compactCheckpointSource(CompactionId(id))`，content 为独立拷贝防
- * 深冻结污染）；intent 载 surfaceOp replace + sourceEventSeqs（shadowed-only，
- * txbuilder 定案）。summary 的 content 同样拷贝，与检查点 content 不同引用。
- */
-function toAppendInputs(payloads: readonly TransactionPayload[]): AppendInput[] {
-  const inputs: AppendInput[] = [];
-  for (const p of payloads) {
-    const { start, summary, checkpoint, end } = p.events;
-    inputs.push(['compaction/start', { compactionId: start.compactionId, turn: start.turn }]);
-    inputs.push(['compaction/summary', {
-      compactionId: summary.compactionId,
-      summary: summary.summary.map((b) => ({ type: b.type, text: b.text })),
-      shadowedRange: { start: summary.shadowedRange.start, end: summary.shadowedRange.end },
-      shadowedSeqs: [...summary.shadowedSeqs],
-      shadowedTokenCount: summary.shadowedTokenCount,
-      provider: summary.provider,
-      model: summary.model,
-    }]);
-    const message = createUserMessage({
-      content: checkpoint.content.map((b) => ({ type: b.type, text: b.text })),
-      source: compactCheckpointSource(CompactionId(p.compactionId)),
-    });
-    inputs.push(['user/message', message, {
-      surfaceOp: { op: checkpoint.surfaceOp.op, startSeq: checkpoint.surfaceOp.startSeq, endSeq: checkpoint.surfaceOp.endSeq },
-      sourceEventSeqs: [...checkpoint.sourceEventSeqs],
-    }]);
-    inputs.push(['compaction/end', { compactionId: end.compactionId, turn: end.turn }]);
-  }
-  return inputs;
-}
-
-/** 落盘后新块号：按检查点 seq 在新快照中定位其所在 surface 块；找不到 → null。 */
-function findNewBlockId(post: Snapshot, checkpointSeq: number): SurfaceBlockId | null {
-  const block = post.surfaceBlocks.find((b) => b.seqs.includes(checkpointSeq));
-  return block !== undefined ? block.id : null;
 }
 
 /** `context_compress` 工具定义（宿主 ToolDefinition 契约：output 必填声明）。 */

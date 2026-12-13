@@ -33,6 +33,27 @@ export interface SurfaceBlock {
    * key、策略静默退化为全保（评审 B1）。
    */
   standingKey?: string;
+  /**
+   * 宿主消息 `source.kind` 的只读透传（P1 设计 §4.1）：adapter 从消息 source
+   * 原样搬运、核心层不推断。`isNudge`（提醒块识别）与候选组成标注的依据；
+   * 缺失（旧日志/第三方消息）按普通块处理。升版见 PROJECTION_STATE_VERSION v6。
+   */
+  sourceKind?: string;
+  /**
+   * 退休指针标记（P2 §6.2）：块节点 seq ∈ 投影退休集合时为 true（真值才出现，
+   * 普通检查点恒省略）。由 `buildSnapshot` 从 `retiredCheckpointSeqs` 派生，无持久字段。
+   */
+  retired?: boolean;
+  /**
+   * 检查点块的来源节点 seq 并集副本（P2 §6.2，`checkpointSources` 透传）；
+   * 非检查点块与空来源恒省略。restore 取原文与 rewrite 回退定位的依据。
+   */
+  sourceSeqs?: readonly number[];
+  /**
+   * 传递溯源到的原文层 history 块号集（P2 §6.3）：沿来源链展开检查点层、
+   * 直达非检查点 history 块，按 history 序去重；命中展开上限或为空时整字段省略。
+   */
+  originHistoryIds?: readonly HistoryBlockId[];
 }
 
 /** append-origin 事件流上的一个块；被 shadow 的块不消失（设计 §5.1）。 */
@@ -78,11 +99,22 @@ export interface SnapshotCounts {
   toolCalls: Readonly<Record<string, number>>;
 }
 
+/**
+ * 本插件事务种类（P2 §5.3）：由 compactionId 的 `strata:<kind>:` 段判别
+ * （`classifyStrataKind` 单源）；旧 id 无种类段按 `compress` 解读。
+ */
+export type StrataTransactionKind = 'compress' | 'retire' | 'rewrite' | 'restore';
+
 /** 一次成功压缩事务的台账记录（§8.2 status「最近 N 次压缩事务」数据源）。 */
 export interface CompressTransactionRecord {
   compactionId: string;
   /** plugin = 本插件事务（strata 前缀）；native = 原生引擎事务。 */
   origin: 'plugin' | 'native';
+  /**
+   * 事务种类（P2 §9.2，v7 起）：投影结算时按 compactionId 写入；原生行同样
+   * 记 `compress`（靠 `origin` 区分来源）。缺省（旧行）按 compress 解读。
+   */
+  kind?: StrataTransactionKind;
   /** 被 shadow 的 surface 节点 seq（surface 序）。 */
   shadowedSeqs: number[];
   /** summary 事件的 shadowedTokenCount（宿主回执口径）；缺失时省略。 */
@@ -210,6 +242,11 @@ export interface CoreEvent {
    * 不重新拼装（派生单源在 `src/core/standing-policy.ts`）。
    */
   standingKey?: string;
+  /**
+   * 宿主消息 `source.kind` 透传（P1 设计 §4.1）：adapter 由 `message.source.kind`
+   * 原样填入（与 standingKey 同路径），核心层只保存不解读；非节点事件省略。
+   */
+  sourceKind?: string;
   /** 节点文本（非文本事件可为空串）。 */
   text: string;
   /** 来源事件 seq 全覆盖集合（§5.2）。 */

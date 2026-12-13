@@ -1,7 +1,7 @@
 /**
  * 调度决策与 defer 状态机（设计 §6；Task 5）。
  *
- * 纯函数层：`decide(snapshot, runtime, config, step, increments?)` 只读快照与
+ * 纯函数层：`decide(snapshot, runtime, config, step, inputs?)` 只读快照与
  * 易失态、返回新易失态，零宿主 import，不修改入参。判定点只在 pre-step
  * （§6.3「不在工具执行中发」由入口层装配保证，本模块只做纯决策）。
  *
@@ -44,7 +44,7 @@
  * 抛错属契约外，本模块不防御——数值边界的净化只覆盖计量/窗口/计数三处
  * 已登记面（非有限即降级或按 0）。
  */
-import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
+import { resolveGrowthMeasurement, resolveTokenFloor, type PluginConfig } from '../config.js';
 import {
   mintStepTokens,
   type AnchorKind,
@@ -146,6 +146,10 @@ export interface StepIncrements {
 /** 调度决策：不发 / 常规档 / 紧急档（§6.2 两档；emergency 为纯文本档，硬底线是原生自动压缩，§11）。 */
 export type NudgeDecision = 'none' | 'regular' | 'emergency';
 
+/** 提醒口吻分级（P1 §6.4）：建议 vs 指令。类型单源在此（decide 出口层），
+ * `core/nudge.ts` 的分类规则消费之。 */
+export type NudgeIntent = 'advisory' | 'directive';
+
 export interface DecideResult {
   decision: NudgeDecision;
   newRuntime: SessionRuntime;
@@ -155,6 +159,76 @@ export interface DecideResult {
    * 计量缺失 / 校准早返回轮为 undefined。标题展示与判定共用此值。
    */
   growthTokens?: number;
+  /** 本步判定出口（§6.5 优先级表，恒有值）。 */
+  reason: NudgeReason;
+  /**
+   * 本轮生效增长阈值（§6.1）：仅到达判定段的路径有值——紧急档、meter 无效、
+   * 步进基线未校准、锚定校准轮四条早返回都在阈值求值之前，无值不是缺陷。
+   */
+  threshold?: number;
+  /** 紧急档本轮被压缩后抑制窗拦下（原 armed-suppressed 改为标记位，§6.5）。 */
+  emergencySuppressed?: boolean;
+  /** 锚定累计本轮处于校准/建链/重锚轮（原 anchor-building 改为标记位，§6.5）。 */
+  anchorBuilding?: boolean;
+}
+
+/**
+ * nudge 判定原因（P1 设计 §6.5）：每步恒有值，求值优先级固定——
+ * `disabled` → `meter-invalid` → `baseline-uncalibrated` → `anchor-calibrating`
+ * → `locked`/`orphan` → `cooldown` → `growth-below-threshold`
+ * → `insufficient-candidates` → `emitted`/`emitted-emergency`（先命中先返回）。
+ * 紧急档抑制与锚定建链不是 reason（正交标记位，见 DecideResult）。
+ */
+export type NudgeReason =
+  | 'emitted' | 'emitted-emergency'
+  | 'disabled' | 'meter-invalid' | 'baseline-uncalibrated' | 'anchor-calibrating'
+  | 'cooldown' | 'growth-below-threshold'
+  | 'insufficient-candidates' | 'locked' | 'orphan';
+
+/** 判定日志条目（§6.5）：会话侧表持有，不进 SessionRuntime、不落锚定持久记录。 */
+export interface NudgeLogEntry {
+  step: number;
+  turn: number | null;
+  decision: NudgeDecision;
+  reason: NudgeReason;
+  intent?: 'advisory' | 'directive';
+  growth?: number;
+  threshold?: number;
+  candidateTokens?: number;
+  candidateCount?: number;
+  streak: number;
+  pending: boolean;
+  lastNudgeStep: number;
+  baseline: number | null;
+  planStatus?: 'ok' | 'empty' | 'failed';
+  emergencySuppressed?: boolean;
+  anchorBuilding?: boolean;
+}
+
+/** 判定日志环上限（§6.5：会话内环形，超限删最旧）。 */
+export const NUDGE_LOG_MAX = 120;
+
+/** context_status 渲染的最近日志条数（§6.5）。 */
+export const NUDGE_LOG_SHOWN = 5;
+
+/**
+ * `decide` 入参收口（P1 设计 §6.1，结构项非行为项）：原 increments /
+ * pressureRatio / anchorSample 三位置参数与新增候选量收进一对象。
+ * `anchorSample` 三态语义不变：`undefined`=未接线整步跳过，`null`=本轮采样缺失。
+ * `candidates` 缺省 = 未评估（不抑制，阶段 3 才消费）；`planStatus` 与判定正交（日志用）。
+ */
+export interface DecideInputs {
+  increments?: StepIncrements;
+  pressureRatio?: number;
+  anchorSample?: AnchorSample | null;
+  candidates?: { tokens: number; count: number };
+  planStatus?: 'ok' | 'empty' | 'failed';
+  /**
+   * 候选规划的快照级阻断（§6.2）：`locked`/`orphan` 时常规与紧急两档都不发
+   * （reason 直接为该值，优先级在 anchor-calibrating 之后、cooldown 之前）。
+   * 缺省 = 无阻断。§6.1 的 DecideInputs 示意缺此传入口，由阶段 3 补（台账裁决）。
+   */
+  blocked?: 'locked' | 'orphan';
 }
 
 /**
@@ -292,12 +366,11 @@ export function decide(
   runtime: SessionRuntime,
   config: PluginConfig,
   step: number,
-  increments?: StepIncrements,
-  pressureRatio?: number,
-  anchorSample?: AnchorSample | null,
+  inputs?: DecideInputs,
 ): DecideResult {
+  const { increments, pressureRatio, anchorSample, blocked } = inputs ?? {};
   if (!config.enabled) {
-    return { decision: 'none', newRuntime: runtime };
+    return { decision: 'none', newRuntime: runtime, reason: 'disabled' };
   }
 
   const total = snapshot.meter.stepTokens;
@@ -370,6 +443,9 @@ export function decide(
   // —— 步骤 2.5：锚定累计（§5.5 六步执行序，位于步骤 2 消费之后、步骤 3 早返回门之前）——
   const compressConsumed = compresses > 0 || nativesConsumed > 0;
   let anchorCalibrationRound = false;
+  // P1 §6.5 anchorBuilding 标记位：建链轮（步 4）与压后首样本重锚轮（步 5'）
+  // 本轮不推进差分；校准轮由 anchorCalibrationRound 表达，三者同为「建链中」。
+  let anchorBuildingRound = false;
   // 样本轮转移收尾（统一用于校准/建链/重锚/常规四类样本轮）：相对入口 prevKind
   // 计数 kind 翻转，净化 rho 有效时落账，prev 四字段重同步到当前轮。
   const applySamplePrev = (s: AnchorSample): void => {
@@ -414,6 +490,7 @@ export function decide(
       // 锚定赛道自此续行（代价 ≤ 一个模型步的真实增长，换掉的是系统性负差）。
       anchorResyncPending = false;
       anchorGrowthTokens = 0;
+      anchorBuildingRound = true;
       if (anchorSample !== null) applySamplePrev(anchorSample);
       else applyNullPrev();
     } else if (Number.isNaN(anchorGrowthTokens) || !Number.isFinite(baseline)) {
@@ -437,6 +514,7 @@ export function decide(
     } else if (!chainEstablished) {
       // 步 4：建链轮。清零并以当前轮落链，不推进差分。
       anchorGrowthTokens = 0;
+      anchorBuildingRound = true;
       if (anchorSample !== null) applySamplePrev(anchorSample);
       else applyNullPrev();
     } else {
@@ -459,9 +537,16 @@ export function decide(
     }
   }
 
-  const build = (decision: NudgeDecision, growthTokens?: number): DecideResult => ({
+  // P1 §6.5 标记位在判定段置位（build 闭包读取轮内最新值）；早返回路径恒缺省。
+  let emergencySuppressedFlag = false;
+  let thresholdValue: number | undefined;
+  const build = (decision: NudgeDecision, reason: NudgeReason, growthTokens?: number): DecideResult => ({
     decision,
+    reason,
     ...(growthTokens !== undefined ? { growthTokens } : {}),
+    ...(thresholdValue !== undefined ? { threshold: thresholdValue } : {}),
+    ...(emergencySuppressedFlag ? { emergencySuppressed: true } : {}),
+    ...(anchorCalibrationRound || anchorBuildingRound ? { anchorBuilding: true } : {}),
     newRuntime: {
       stepBaselineTokens: baseline,
       emergencySuppressArmed: suppressArmed,
@@ -493,17 +578,17 @@ export function decide(
   });
 
   if (!meterValid) {
-    return build('none');
+    return build('none', 'meter-invalid');
   }
   if (!Number.isFinite(baseline)) {
     baseline = total;
-    return build('none');
+    return build('none', 'baseline-uncalibrated');
   }
   if (anchorCalibrationRound) {
     // 锚定校准轮与步进校准轮同一早返回点（本轮不触发，紧急亦然；
     // growthTokens 不写）。基线已有限（哨兵触发校准）时不触碰步进基线。
     if (!Number.isFinite(baseline)) baseline = total;
-    return build('none');
+    return build('none', 'anchor-calibrating');
   }
 
   // §5.5 判定出口唯一值：锚定模式 + 链已建立（入口快照）+ 接线轮 + 累计有限
@@ -524,10 +609,16 @@ export function decide(
     if (anchorSample !== undefined) anchorGrowthTokens = 0;
     lastNudgeStep = step;
     pending = { step, turn: snapshot.openTurn };
-    return build(decision, triggerGrowth);
+    return build(decision, decision === 'emergency' ? 'emitted-emergency' : 'emitted', triggerGrowth);
   };
 
   const pr = sanitizePressureRatio(pressureRatio);
+  // §6.2 锁阻断：两档都不发（reason=blocked 值），但本轮合法推进已在 build
+  // 的新 runtime 中保留（增量消费/锚定累计/基线重锚不回滚，抑制只挡 emit）。
+  if (blocked !== undefined) {
+    thresholdValue = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
+    return build('none', blocked, triggerGrowth);
+  }
   if (!suppressedThisRound && pr !== undefined && pr >= config.emergencyPct) {
     // I-3 登记（连带效应，接受与否属 Task 6 接线前确认义务）：持续高压且模型
     // 不响应 compress 时，pending 每步被 emit 的新值覆盖、次步模型步完成即可
@@ -542,10 +633,26 @@ export function decide(
     return emit('emergency');
   }
 
+  // P1 §6.5：高压达线但被抑制窗拦下时置标记位（判定仍走常规段，reason 不变）。
+  if (suppressedThisRound && pr !== undefined && pr >= config.emergencyPct) {
+    emergencySuppressedFlag = true;
+  }
+
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
+  thresholdValue = threshold;
   const cooldownPassed = step - lastNudgeStep >= config.nudgeCooldownSteps;
   if (triggerGrowth >= threshold && cooldownPassed) {
+    // §6.2 B2 收益下限：候选总量低于 minNudgeTokens 时抑制常规档且不推进
+    // emit 状态（lastNudgeStep/基线不动，下轮可再评估）。紧急档不受此约束；
+    // candidates 缺省（未评估）不抑制。reason 优先级在 growth-below 之后。
+    if (
+      inputs?.candidates !== undefined
+      && inputs.candidates.tokens < resolveTokenFloor(config, 'minNudgeTokens')
+    ) {
+      return build('none', 'insufficient-candidates', triggerGrowth);
+    }
     return emit('regular');
   }
-  return build('none', triggerGrowth);
+  // §6.5 优先级：cooldown 先于 growth-below-threshold（两者皆不达时报 cooldown）。
+  return build('none', cooldownPassed ? 'growth-below-threshold' : 'cooldown', triggerGrowth);
 }

@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
-import { classifyProtection, computeProtectedBlocks } from '../../src/core/render.js';
+import { classifyProtection, computeProtectedBlocks } from '../../src/core/assessment.js';
 import { mintStepTokens, type BlockKind, type Snapshot, type SurfaceBlockId } from '../../src/core/types.js';
 
 interface BlockSpec {

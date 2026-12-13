@@ -80,6 +80,7 @@ import {
   type Snapshot,
   type SnapshotRoute,
   type StepTokens,
+  type StrataTransactionKind,
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
 import './sources.js';
@@ -120,10 +121,15 @@ export const SELECTOR_PRUNER_TOOL_NAME = 'context_compression_retrieve';
 /** §16 拒执行错误码（Task 8 定案，登记报告供设计 §8.5/§16 回填）。 */
 export const SELECTOR_PRUNER_PRESENT_CODE = 'SELECTOR_PRUNER_PRESENT';
 
-/** 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。 */
-export function mintStrataCompactionId(): string {
+/**
+ * 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。
+ * P2 §5.3：带 `kind`（非 compress）时在前缀后插种类段 `strata:<kind>:`，供投影按
+ * `classifyStrataKind` 判别 retire/rewrite/restore；无参/`compress` 保持既有形状逐字不变。
+ */
+export function mintStrataCompactionId(kind?: StrataTransactionKind): string {
   const rand = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
-  return `${STRATA_COMPACTION_ID_PREFIX}${Date.now().toString(36)}-${rand}`;
+  const segment = kind !== undefined && kind !== 'compress' ? `${kind}:` : '';
+  return `${STRATA_COMPACTION_ID_PREFIX}${segment}${Date.now().toString(36)}-${rand}`;
 }
 
 /** 宿主会话事件的最小结构面（翻译入口；真实事件与受控样本同走此面）。 */
@@ -291,6 +297,9 @@ export function translateSessionEvent(
     ...(data.error !== undefined ? { error: true } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
     ...(standingKey !== undefined ? { standingKey } : {}),
+    // sourceKind 透传（P1 §4.1）：与 standingKey 同路径自 message.source 原样搬运，
+    // 只透传不推断；缺失（旧日志/无 source 消息）省略，由投影按普通块处理。
+    ...(sourceKind !== undefined ? { sourceKind } : {}),
     ...(tokens !== undefined ? { tokens } : {}),
   };
 }
@@ -304,6 +313,8 @@ export function projectionStateSchema() {
     // v5（standing 分级设计 §4.3.4，评审 B2）：恢复期 `stateSchema.parse` 会跑在
     // 持久化节点上，`.strict()` 下漏这个字段=「装上当天好用、重启后整片坏」。
     standingKey: z.string().optional(),
+    // v6（P1 §4.1）：sourceKind 同纪律——恢复期 parse 漏此字段会整片拒绝恢复。
+    sourceKind: z.string().optional(),
   }).strict();
   const lockRef = z.object({ compactionId: z.string(), seq: z.number() }).strict();
   return z.object({
@@ -333,9 +344,13 @@ export function projectionStateSchema() {
     compressCompleted: z.number(),
     nativeCompressCompleted: z.number(),
     toolCalls: z.record(z.string(), z.number()),
+    // v7（P2 §6.1）：退休检查点集合，恢复期 parse 漏此字段会整片拒绝恢复（同 sourceKind 纪律）。
+    retiredCheckpointSeqs: z.array(z.number()),
     compressTransactions: z.array(z.object({
       compactionId: z.string(),
       origin: z.enum(['plugin', 'native']),
+      // v7（P2 §9.2）：台账种类，老行缺失合法。
+      kind: z.enum(['compress', 'retire', 'rewrite', 'restore']).optional(),
       shadowedSeqs: z.array(z.number()),
       shadowedTokenCount: z.number().optional(),
       endSeq: z.number(),

@@ -13,11 +13,24 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
+import { assessSurface } from '../../src/core/assessment.js';
+import { planCandidates } from '../../src/core/candidates.js';
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
-import { computeProtectedBlocks, maxBenefitInterval, renderNudgeList, renderStatus } from '../../src/core/render.js';
+import { computeProtectedBlocks } from '../../src/core/assessment.js';
+import { renderNudgeList, renderStatus } from '../../src/core/render.js';
 import { createSessionRuntime, type SessionRuntime } from '../../src/core/scheduler.js';
-import { mintCalibrateTokens, mintStepTokens, summaryFloorChars } from '../../src/core/types.js';
+import {
+  mintCalibrateTokens,
+  mintStepTokens,
+  summaryFloorChars,
+  type BlockKind,
+  type Snapshot,
+  type SurfaceBlockId,
+} from '../../src/core/types.js';
+
+/** P1：nudge 渲染用例统一经真实规划器取 plan（与 index 接线同源）。 */
+const planOf = (snap: Snapshot, cfg: PluginConfig) => planCandidates(assessSurface(snap, cfg), cfg);
 import {
   makeAssistant,
   makeCheckpoint,
@@ -150,7 +163,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
     expect(none.has('b2')).toBe(false);
   });
 
-  it('矩阵 14：nudge 清单只标同键最新块（被取代块无标记），可压总量把它计入', () => {
+  it('矩阵 14：被取代块在 status 块表标「已取代·可压」、同键最新块标硬保护（块级标记归 status，P1）', () => {
     const snap = buildSnapshot(
       reduceEvents([
         makeSystem(0, 'sys!'),
@@ -161,7 +174,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
       { stepTokens: mintStepTokens(5000), calibrateTokens: mintCalibrateTokens(5000) },
     );
     const config: PluginConfig = { ...CONFIG, preserveRecentBlocks: 0 };
-    const text = renderNudgeList(snap, config, { decision: 'regular', locale: 'zh' });
+    const text = renderStatus(snap, runtimeWith({}), config, { locale: 'zh', blocks: 'all' });
     const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
     expect(line('b0')).toContain('已取代·可压'); // 被取代块：nudge 与 status 同源，标第四级
     expect(line('b2')).toContain('受保护');
@@ -213,35 +226,39 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
     expect(text).not.toContain('of window');
   });
 
-  it('列出每个 surface 块：块号、每块 token 量、两级保护标记（与 status 同源）', () => {
-    // b1 = user(seq4) 12 tokens，未保护；b2 12 tokens 尾区软保护；b0 检查点 6 tokens 硬保护
-    expect(text).toContain('b1');
-    expect(text).toContain('b2');
-    expect(text).toMatch(/protected/i);
-    const lines = text.split('\n');
-    const line = (id: string) => lines.find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
-    expect(line('b1')).toContain('12');
-    expect(line('b1')).not.toContain('protected');
-    expect(line('b2')).toContain('tail, force-able');
-    expect(line('b0')).toContain('protected, cannot force');
+  it('候选形态：未保护块成候选行、硬/软保护块只进排除汇总（块库存归 status，P1 §7.2）', () => {
+    // b1 = user(seq4) 12 tokens，未保护 → 候选；b2 尾区软保护、b0 检查点硬保护 → 排除行
+    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
+    expect(planned).toContain('Candidate ranges');
+    const candLine = planned.split('\n').find((l) => l.includes('1. b1')) ?? '';
+    expect(candLine).toContain('12');
+    expect(candLine).not.toContain('protected');
+    const excludedLine = planned.split('\n').find((l) => l.includes('Not listed:')) ?? '';
+    expect(excludedLine).toContain('hard-protected');
+    expect(excludedLine).toContain('tail');
+    expect(excludedLine).toContain('wait 1 more');
   });
 
-  it('含 context_compress 提示与下一步生效口径（提交提示行已移除，批量口径只归常驻 section）', () => {
-    expect(text).toContain('context_compress');
-    expect(text).not.toContain('Submit the consumed ranges');
-    expect(text.toLowerCase()).toMatch(/next step|下一步/);
+  it('含下一步生效口径与摘要下限行（提交提示句不在提醒内，批量口径只归常驻 section）', () => {
+    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
+    expect(planned).not.toContain('Submit the consumed ranges');
+    expect(planned.toLowerCase()).toMatch(/next step|下一步/);
+    expect(planned).toContain('Summary floors:');
   });
 
-  it('zh 档含对应要点（context_compress 标记与保护标记不随语言丢失）', () => {
-    const zh = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'zh' });
-    expect(zh).toContain('context_compress');
-    expect(zh).toContain('保护');
+  it('zh 档含对应要点（候选头与排除汇总不随语言丢失）', () => {
+    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const zh = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg1) });
+    expect(zh).toContain('候选区间');
+    expect(zh).toContain('硬保护');
     expect(zh).toContain('b1');
   });
 });
 
 describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
-  it('触顶警示前置 + 收益最大区间在清单之前前置 + 仍含全量清单', () => {
+  it('触顶警示首行 + 候选清单（含最大段全段区间）+ 生效提示收尾', () => {
     // b0 小、b1 巨大(user 长文本)、b2 中；preserve=0 不保护尾区以便 b1 成最大收益
     const state = reduceEvents([
       makeSystem(0, 'sys!'),
@@ -254,24 +271,19 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
       calibrateTokens: mintCalibrateTokens(96000),
       contextWindow: 100000,
     });
-    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
-    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0, minCandidateTokens: 1 };
+    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en', plan: planOf(snap, cfg) });
     const lines = text.split('\n');
 
     // 首行触顶语（事实句，不再命令式：「继续工作前需要先压缩」）
     expect(lines[0].toLowerCase()).toMatch(/touch|about to|exhaust|即将触顶|触顶/);
-    expect(text).toContain('context_compress');
-
-    // 收益最大区间（b1，110 tokens）前置：出现在正文清单标题行之前
-    const headerIdx = lines.findIndex((l) => /blocks|清单|list/i.test(l) && !l.includes('110'));
-    const firstB1 = lines.findIndex((l) => l.includes('b1'));
-    expect(firstB1).toBeGreaterThanOrEqual(0);
-    expect(firstB1).toBeLessThan(headerIdx === -1 ? lines.length : headerIdx + 1);
-    expect(lines[firstB1]).toContain('110');
-
-    // 全量清单仍含 b0/b2
-    expect(text).toContain('b0');
-    expect(text).toContain('b2');
+    // 三块连续可压成一段候选（134 tokens），候选行在生效提示之前
+    expect(text).toContain('Candidate ranges');
+    const candIdx = lines.findIndex((l) => l.includes('b0..b2'));
+    expect(candIdx).toBeGreaterThanOrEqual(0);
+    expect(lines[candIdx]).toContain('134');
+    const effIdx = lines.findIndex((l) => l.includes('takes effect from the next step'));
+    expect(effIdx).toBeGreaterThan(candIdx);
   });
 });
 
@@ -281,8 +293,10 @@ describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块�
     const state = reduceEvents([
       makeSystem(0, 'sys!'),
       makeAssistant(1, 'assistant-large '.repeat(40)), // 左块为两侧中大块（160 tokens 量级）
-      makeUnknown(2, 'unknown-x '.repeat(10)),
-      makeAssistant(3, 'assistant-small '.repeat(10)),
+      makeToolResult(2, 'tool-result '.repeat(4)), // 双节点块：避开终点保守化的单 seq 剔除
+      makeUnknown(3, 'unknown-x '.repeat(10)),
+      makeAssistant(4, 'assistant-small '.repeat(10)),
+      makeToolResult(5, 'tool-result '.repeat(4)),
     ]);
     const snap = buildSnapshot(state, {
       stepTokens: mintStepTokens(96000),
@@ -297,22 +311,22 @@ describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块�
     return snap;
   }
 
-  it('maxBenefitInterval 返回区间不含 unknown 块（两侧取大者：左侧大块）', () => {
+  it('bestEffort 不含 unknown 块（两侧取大者：左侧大块，P7——取代已删的 maxBenefitInterval）', () => {
     const snap = unknownMiddleSnapshot();
-    const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
-    const best = maxBenefitInterval(snap, computeProtectedBlocks(snap, cfg));
-    expect(best).toBeDefined();
-    expect(best?.blockIds).not.toContain('b1');
-    expect(best?.blockIds).toEqual(['b0']);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0, minCandidateTokens: 1 };
+    const p = planOf(snap, cfg);
+    expect(p.bestEffort).toBeDefined();
+    expect(p.bestEffort?.blockIds).not.toContain('b1');
+    expect(p.bestEffort?.blockIds).toEqual(['b0']);
   });
 
   it.each([
     ['zh', '不可压'],
     ['en', 'uncompressible'],
-  ] as const)('renderNudgeList %s: unknown 块行含不可压标注、相邻普通块行不含', (locale, mark) => {
+  ] as const)('renderStatus %s: unknown 块行含不可压标注、相邻普通块行不含（块行标注归 status，P1 §10.1）', (locale, mark) => {
     const snap = unknownMiddleSnapshot();
     const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale });
+    const text = renderStatus(snap, runtimeWith({}), cfg, { locale });
     const lines = text.split('\n');
     const unknownLine = lines.find((l) => l.includes('[unknown]')) ?? '';
     // unknown 块本体保留在清单中（模型仍知缺口），仅行尾加标注
@@ -484,6 +498,60 @@ describe('展示同口径（结构修复 §3.4：增长行走 stepTokens − ste
   });
 });
 
+describe('renderNudgeList 恒有行契约（P1 §7.2：顺序与集合逐行锁定）', () => {
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+  const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+
+  it('zh 正常形态：标题→intent→压力→候选头→候选行→排除→下限→生效→纪律尾句', () => {
+    const text = renderNudgeList(snap, cfg1, {
+      decision: 'regular', locale: 'zh', growthTokens: 51000,
+      plan: planOf(snap, cfg1), intent: 'advisory',
+    });
+    const lines = text.split('\n');
+    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
+    const order = [
+      idx('增长约 51000'),
+      idx('建议处理下列候选'),
+      idx('当前压力'),
+      idx('候选区间'),
+      idx('1. b1'),
+      idx('未列入'),
+      idx('摘要下限'),
+      idx('本提醒自下一步起生效'),
+      idx('若压，优先覆盖整段讨论'),
+    ];
+    for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
+    for (let i = 1; i < order.length; i++) expect(order[i]).toBeGreaterThan(order[i - 1]);
+    expect(lines[lines.length - 1]).toContain('若压，优先覆盖整段讨论'); // 纪律尾句恒尾行
+  });
+
+  it('directive：首行换指令口吻且无纪律尾句', () => {
+    const text = renderNudgeList(snap, cfg1, {
+      decision: 'regular', locale: 'en', growthTokens: 51000,
+      plan: planOf(snap, cfg1), intent: 'directive',
+    });
+    expect(text).toContain('Please handle this first');
+    expect(text).not.toContain('Advice: safe to ignore');
+  });
+
+  it('无候选三源：评估失败 / 全低于下限 / 真无候选 各自成句', () => {
+    const failed = renderNudgeList(snap, cfg1, { decision: 'emergency', locale: 'zh' });
+    expect(failed).toContain('候选评估失败');
+    const below = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, {
+      decision: 'emergency', locale: 'zh',
+      plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 1 }),
+    });
+    expect(below).toContain('低于单区间下限');
+    expect(below).toContain('可压总量约 12 tokens');
+    const none = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 99 }, {
+      decision: 'emergency', locale: 'zh',
+      plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 99 }),
+    });
+    expect(none).toContain('当前无可压候选');
+    expect(none).not.toContain('候选评估失败');
+  });
+});
+
 describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 regular 档）', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   // CONFIG.deferThreshold 为默认值 3
@@ -493,14 +561,15 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
   const ZH_ESCALATED_3 =
     '已连续忽略提醒 3 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。';
 
-  it('(a) regular + streak=3（达阈值）→ 标题行后、压力行前插入升级行且 {streak} 已替换', () => {
+  it('(a) regular + streak=3（达阈值）→ 升级行在 intent 首行之后、压力行之后且 {streak} 已替换（P1 恒有行序）', () => {
     const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
     const lines = text.split('\n');
     expect(text).toContain(EN_ESCALATED_3);
     expect(text).not.toContain('{streak}');
-    // 插入位置：第 2 行（lines[1]），压力行在其后
-    expect(lines[1]).toContain('Ignored 3 nudges in a row');
+    // 恒有行序：标题(0) → intent 首行(1) → 压力行(2) → 升级行(其后)
+    expect(lines[1]).toContain('Handle the candidates below');
     expect(lines[2]).toContain('Current pressure');
+    expect(lines[3]).toContain('Ignored 3 nudges in a row');
   });
 
   it('(b) regular + streak=2（未达阈值）→ 不含升级行', () => {
@@ -549,10 +618,11 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与部分区
     expect(text).not.toContain('{threshold}');
   });
 
-  it('未传 growthTokens 时用无数字标题、含候选/部分区间口径且无占位残留', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
+  it('未传 growthTokens 时用无数字标题、含候选头口径且无占位残留', () => {
+    const cfg1 = { ...cfg, minCandidateTokens: 1 };
+    const text = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg1) });
     expect(text).toContain('候选');
-    expect(text).toContain('部分区间');
+    expect(text).toContain('候选区间');
     expect(text).not.toContain('{growth}');
     expect(text).not.toContain('{threshold}');
   });
@@ -564,52 +634,49 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与部分区
   });
 });
 
-describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定同源 summaryFloorChars）', () => {
-  it('含清单汇总行与 footer 行（数字与 summaryFloorChars 同源、逐字断言）；位置：清单标题后、生效提示前，且不再追加提交提示句', () => {
+describe('renderNudgeList 摘要下限行（G6 契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
+  it('候选行后出逐候选下限行（数字与 summaryFloorChars 同源）；位置在生效提示前', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
-    const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
-    const protectedIds = computeProtectedBlocks(snap, cfg);
-    const compressible = snap.surfaceBlocks
-      .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
-      .reduce((sum, b) => sum + b.tokens, 0);
-    expect(compressible).toBeGreaterThan(0);
-    const compressibleBlocks = snap.surfaceBlocks.filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown').length;
-    const expectedZh = `若压整份清单，摘要参考约 ${summaryFloorChars(compressible)} 字符（下限公式见 context_compress 工具说明）；只压部分区间时按块量比例缩小。`;
-    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
-    expect(zh).toContain(expectedZh);
-    expect(zh).toContain(`可压总量 ${compressible} tokens（${compressibleBlocks} 块）`);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    // 唯一候选 = b1（12 tokens）：下限 = summaryFloorChars(12) = 50（绝对下限）
+    const b1 = snap.surfaceBlocks.find((b) => b.id === 'b1');
+    expect(b1).toBeDefined();
+    const floor = summaryFloorChars(b1?.tokens ?? 0);
+    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg) });
+    expect(zh).toContain(`候选 1 ≥ ${floor} 字符`);
+    expect(zh).toContain(`合计 ≥ ${floor} 字符`);
     const zhLines = zh.split('\n');
-    const totalIdx = zhLines.findIndex((l) => l.includes('可压总量'));
-    const footerIdx = zhLines.findIndex((l) => l.includes('若压整份清单'));
+    const candIdx = zhLines.findIndex((l) => l.includes('1. b1'));
+    const footerIdx = zhLines.findIndex((l) => l.includes('摘要下限'));
     const effectiveIdx = zhLines.findIndex((l) => l.includes('本提醒自下一步起生效'));
-    expect(totalIdx).toBeGreaterThanOrEqual(0);
-    expect(footerIdx).toBeGreaterThan(totalIdx);
+    expect(candIdx).toBeGreaterThanOrEqual(0);
+    expect(footerIdx).toBeGreaterThan(candIdx);
     expect(effectiveIdx).toBeGreaterThan(footerIdx);
     expect(zh).not.toContain('未消费完的保留');
     expect(zh).not.toContain('拿不准的区间保留');
     expect(zh).not.toContain('已消费完的区间可以先提交');
 
-    const expectedEn = `Compressing the whole list at once references about ${summaryFloorChars(compressible)} characters of summary (floor formula in the context_compress tool description); scale down proportionally for partial ranges.`;
-    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
-    expect(en).toContain(expectedEn);
-    expect(en).toContain('Compressible total');
+    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg) });
+    expect(en).toContain(`candidate 1 ≥ ${floor} chars`);
+    expect(en).toContain(`total ≥ ${floor} chars`);
   });
 
-  it('可压总量为 0（全块受保护）时 footer 行缺席', () => {
+  it('可压总量为 0（全块受保护）时走无候选句、下限行缺席', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     // preserveRecentBlocks 足够大覆盖全部非检查点块 + 最新检查点块 → 可压总量 0
-    const cfg = { ...CONFIG, preserveRecentBlocks: 99 };
+    const cfg = { ...CONFIG, preserveRecentBlocks: 99, minCandidateTokens: 1 };
     const protectedIds = computeProtectedBlocks(snap, cfg);
     const compressible = snap.surfaceBlocks
       .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
       .reduce((sum, b) => sum + b.tokens, 0);
     expect(compressible).toBe(0);
-    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh' });
-    expect(zh).not.toContain('若压整份清单');
-    expect(zh).not.toContain('可压总量');
-    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });
-    expect(en).not.toContain('Compressing the whole list');
-    expect(en).not.toContain('Compressible total');
+    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg) });
+    expect(zh).toContain('当前无可压候选');
+    expect(zh).not.toContain('摘要下限');
+    expect(zh).not.toContain('候选区间（旧→新');
+    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg) });
+    expect(en).toContain('No compressible candidates');
+    expect(en).not.toContain('Summary floors');
   });
 });
 
@@ -795,12 +862,14 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(text.split('\n').find((l) => l.trimStart().startsWith(`${tail?.id} [`)) ?? '').toContain('尾区·可 force');
   });
 
-  it('nudge 块行改用两级保护标记（与 status 同源），但仍不出现块表标题', () => {
+  it('nudge 不出块表标题：保护级别只经排除汇总行呈现（块行归 status，P1）', () => {
     const snap = standardSnapshot({ tokens: 5000 });
-    const nudge = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { locale: 'en' });
+    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const nudge = renderNudgeList(snap, cfg1, { locale: 'en', plan: planOf(snap, cfg1) });
     expect(nudge).not.toContain('block table');
-    expect(nudge).toContain('protected, cannot force');
-    expect(nudge).toContain('tail, force-able');
+    expect(nudge).toContain('hard-protected');
+    expect(nudge).toContain('tail');
+    expect(nudge).not.toContain('cannot force');
   });
 });
 
@@ -876,5 +945,159 @@ describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出�
     const text = renderStatus(snapOf(events), rt, CONFIG, { locale: 'en', blocks: 'all' });
     expect(text).toContain('(span 10..22 nodes=7)');
     expect(text).not.toContain('(seq [10,12,14,16,18,20,22])');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P2 §7.2 退休联动：块表标记优先序、relevant 行序、概要口径、事务 kind 标签。
+// ---------------------------------------------------------------------------
+
+interface RetiredSpec {
+  kind: string;
+  seqs: number[];
+  tokens: number;
+  retired?: boolean;
+}
+
+function handSnap(specs: RetiredSpec[]): Snapshot {
+  const surfaceBlocks = specs.map((s, i) => ({
+    id: `b${i}` as SurfaceBlockId,
+    kind: s.kind as BlockKind,
+    seqs: [...s.seqs],
+    tokens: s.tokens,
+    tier: 0,
+    ...(s.retired !== undefined ? { retired: s.retired } : {}),
+  }));
+  const historyBlocks = surfaceBlocks.map((b, i) => ({ ...b, id: `h${i}` as `h${number}`, shadowed: false }));
+  return {
+    generation: 0,
+    surfaceBlocks,
+    historyBlocks,
+    bridge: new Map(surfaceBlocks.map((b) => [b.id, [`h0` as `h${number}`]])),
+    meter: { stepTokens: mintStepTokens(surfaceBlocks.reduce((sum, b) => sum + b.tokens, 0)) },
+    lock: {},
+    openTurn: null,
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+    compressTransactions: [],
+  };
+}
+
+/** 六块面：b0 user12 / b1 退休检查点6 / b2 user10 / b3 检查点8 / b4 user10 / b5 最新检查点8 */
+function retiredSixSnap(): Snapshot {
+  return handSnap([
+    { kind: 'user', seqs: [1], tokens: 12 },
+    { kind: 'checkpoint', seqs: [2], tokens: 6, retired: true },
+    { kind: 'user', seqs: [3], tokens: 10 },
+    { kind: 'checkpoint', seqs: [4], tokens: 8 },
+    { kind: 'user', seqs: [5], tokens: 10 },
+    { kind: 'checkpoint', seqs: [6], tokens: 8 },
+  ]);
+}
+
+const blockLineIdx = (lines: string[], id: string): number =>
+  lines.findIndex((l) => l.startsWith(` ${id} [`));
+
+describe('P2 退休联动：status 块表与概要', () => {
+  const rt = runtimeWith({});
+  const cfg0: PluginConfig = { ...CONFIG, preserveRecentBlocks: 0 };
+
+  it('all 档：退休标记优先于 tier 标记（双语；退休行不再出硬保护标）', () => {
+    const snap = retiredSixSnap();
+    const en = renderStatus(snap, rt, cfg0, { locale: 'en', blocks: 'all' });
+    const enLine = en.split('\n').find((l) => l.startsWith(' b1 [')) ?? '';
+    expect(enLine).toContain('retired · retrieve-only');
+    expect(enLine).not.toContain('protected, cannot force');
+    const zh = renderStatus(snap, rt, cfg0, { locale: 'zh', blocks: 'all' });
+    const zhLine = zh.split('\n').find((l) => l.startsWith(' b1 [')) ?? '';
+    expect(zhLine).toContain('已退休·仅取回');
+  });
+
+  it('relevant 档行序：非检查点（surface 序）→ 最新检查点 → 退休指针殿后；折叠只数非退休更早检查点', () => {
+    const snap = retiredSixSnap();
+    const text = renderStatus(snap, rt, cfg0, { locale: 'en' });
+    const lines = text.split('\n');
+    const order = ['b0', 'b2', 'b4', 'b5', 'b1'].map((id) => blockLineIdx(lines, id));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    // b3 为唯一被折叠的非退休更早检查点
+    expect(text).toContain('plus 1 earlier checkpoint(s) collapsed (blocks:all lists them)');
+    expect(text).toContain('plus 1 retired checkpoint pointer(s) listed at the end');
+    // zh 折叠分句同口径
+    const zh = renderStatus(snap, rt, cfg0, { locale: 'zh' });
+    expect(zh).toContain('另有 1 个更早的检查点已折叠（blocks:all 全列）');
+    expect(zh).toContain('另有 1 个退休检查点指针已单列于表尾');
+  });
+
+  it('relevant 档：最新检查点为退休指针时只在退休行出现一次（殿后），无单独最新行', () => {
+    const snap = handSnap([
+      { kind: 'user', seqs: [1], tokens: 12 },
+      { kind: 'checkpoint', seqs: [2], tokens: 8 },
+      { kind: 'user', seqs: [3], tokens: 10 },
+      { kind: 'checkpoint', seqs: [4], tokens: 6, retired: true },
+    ]);
+    const text = renderStatus(snap, rt, cfg0, { locale: 'en' });
+    const lines = text.split('\n').filter((l) => l.startsWith(' b3 ['));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('retired · retrieve-only');
+    expect(blockLineIdx(text.split('\n'), 'b2')).toBeLessThan(blockLineIdx(text.split('\n'), 'b3'));
+    // 更早的非退休检查点 b1 折叠计数为 1
+    expect(text).toContain('plus 1 earlier checkpoint(s) collapsed (blocks:all lists them)');
+    expect(text).toContain('plus 1 retired checkpoint pointer(s) listed at the end');
+  });
+
+  it('概要行可压总量排除指针 tokens 且与 assessment.compressibleTokens 相等（双轨收口锁）', () => {
+    const snap = retiredSixSnap();
+    const text = renderStatus(snap, rt, cfg0, { locale: 'en' });
+    const line = text.split('\n').find((l) => l.includes('compressible tokens')) ?? '';
+    expect(line).toMatch(/compressible tokens: 40(?!\d)/); // 12+10+8+10，指针 6 与最新 8 不计
+    expect(assessSurface(snap, cfg0).compressibleTokens).toBe(40);
+  });
+
+  it('退休摘要行：退休指针 >0 时出现（块数/指针 tokens/取回说明），=0 时不出现', () => {
+    const snap = retiredSixSnap();
+    const en = renderStatus(snap, rt, cfg0, { locale: 'en' });
+    expect(en).toContain(
+      'retired checkpoints 1 block(s) (6 tokens of pointers; originals still retrievable by hN via context_retrieve)',
+    );
+    const zh = renderStatus(snap, rt, cfg0, { locale: 'zh' });
+    expect(zh).toContain('已退休检查点 1 块（指针共 6 tokens，原文仍可按 hN 用 context_retrieve 取回）');
+    const none = renderStatus(twoCheckpointSnapshot(), rt, CONFIG, { locale: 'en' });
+    expect(none).not.toContain('retired checkpoints');
+    expect(none).not.toContain('retired checkpoint pointer(s)');
+  });
+
+  it('最近事务行按台账 kind 打标：retire/rewrite 出标，compress（含无 kind 老行）无标', () => {
+    const snap: Snapshot = {
+      ...retiredSixSnap(),
+      compressTransactions: [
+        { compactionId: 'strata:retire:c1', origin: 'plugin', kind: 'retire', shadowedSeqs: [1, 2], shadowedTokenCount: 22, endSeq: 9 },
+        { compactionId: 'strata:rewrite:c2', origin: 'plugin', kind: 'rewrite', shadowedSeqs: [3], shadowedTokenCount: 10, endSeq: 10 },
+        { compactionId: 'strata:tx9', origin: 'plugin', shadowedSeqs: [4], shadowedTokenCount: 8, endSeq: 11 },
+      ],
+    };
+    const text = renderStatus(snap, rt, cfg0, { locale: 'en' });
+    const lineOf = (id: string) => text.split('\n').find((l) => l.includes(id)) ?? '';
+    expect(lineOf('strata:retire:c1')).toContain('[retire]');
+    expect(lineOf('strata:rewrite:c2')).toContain('[rewrite]');
+    expect(lineOf('strata:tx9')).not.toContain('[compress]');
+  });
+
+  it('nudge 排除行退休分句：retired 桶 >0 时出现（双语），=0 时缺席', () => {
+    const snap = handSnap([
+      { kind: 'user', seqs: [1], tokens: 600 },
+      { kind: 'checkpoint', seqs: [2], tokens: 50, retired: true },
+      { kind: 'user', seqs: [3], tokens: 600 },
+      { kind: 'checkpoint', seqs: [4], tokens: 50 },
+    ]);
+    const en = renderNudgeList(snap, cfg0, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg0) });
+    expect(en).toContain('retired pointers 1 block(s) 50 tokens');
+    const zh = renderNudgeList(snap, cfg0, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg0) });
+    expect(zh).toContain('已退休指针 1 块 50 tokens');
+    const plain = handSnap([
+      { kind: 'user', seqs: [1], tokens: 600 },
+      { kind: 'checkpoint', seqs: [2], tokens: 50 },
+    ]);
+    const enNone = renderNudgeList(plain, cfg0, { decision: 'regular', locale: 'en', plan: planOf(plain, cfg0) });
+    expect(enNone).not.toContain('retired pointers');
   });
 });

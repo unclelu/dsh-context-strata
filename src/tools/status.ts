@@ -19,7 +19,7 @@
  */
 import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
 import { renderStatus } from '../core/render.js';
-import { computeAnchorDelta } from '../core/scheduler.js';
+import { computeAnchorDelta, NUDGE_LOG_SHOWN } from '../core/scheduler.js';
 import type { HostAdapter } from '../host/adapter.js';
 import { isGateFailure } from '../host/adapter.js';
 import { resolvePromptLocale } from '../prompt/text.js';
@@ -46,6 +46,11 @@ function resolveBlockMode(args: unknown): BlockTableMode {
   return raw === 'all' || raw === 'none' ? raw : 'relevant';
 }
 
+/** nudge 判定日志开关（P1 §6.5）：仅严格 `true` 渲染最近数条判定（含抑制 reason）。 */
+function resolveNudgeLog(args: unknown): boolean {
+  return (args as { nudgeLog?: unknown } | null | undefined)?.nudgeLog === true;
+}
+
 /** context_status 工具定义（宿主 ToolDefinition 契约：output 必填声明，S8/Task 3 定案）。 */
 export function createContextStatusTool(deps: ContextStatusDeps) {
   const { adapter, store, config } = deps;
@@ -61,7 +66,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       + 'By default it also lists the block table (every non-checkpoint block with its node seqs, '
       + 'kind, tokens and protection level, plus the latest checkpoint; earlier checkpoints are '
       + 'collapsed to a count) so you can verify a bN before compressing it: pass blocks:"all" '
-      + 'to list every block, blocks:"none" to omit the table.',
+      + 'to list every block, blocks:"none" to omit the table.'
+      + ' Pass nudgeLog:true to append the most recent nudge decisions '
+      + '(per-step decision/reason/threshold/candidates, including suppressed rounds).',
     parameters: {
       type: 'object',
       properties: {
@@ -72,6 +79,13 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
             'Block table mode: relevant (default) = all non-checkpoint blocks + the latest '
             + 'checkpoint, earlier checkpoints collapsed to a count; all = every surface block; '
             + 'none = omit the table.',
+        },
+        nudgeLog: {
+          type: 'boolean',
+          description:
+            'Append the most recent nudge decisions (default false): per-step '
+            + 'decision/reason/threshold/candidate totals, so a suppressed round '
+            + '(cooldown / below threshold / insufficient candidates / locked) is visible.',
         },
       },
       additionalProperties: false,
@@ -149,6 +163,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
           locale,
           anchorGrowthOverride,
           blocks: resolveBlockMode(args),
+          ...(resolveNudgeLog(args)
+            ? { nudgeLogEntries: store.nudgeLog.recent(sessionId, NUDGE_LOG_SHOWN) }
+            : {}),
         }),
         visible: true,
       };

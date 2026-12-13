@@ -33,7 +33,7 @@ const CONFIG: PluginConfig = Object.freeze({
   promptLocale: 'auto',
 }) as PluginConfig;
 
-const ZERO_COUNTS = { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0 };
+const ZERO_COUNTS = { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} };
 
 /** Minimal snapshot: only meter.stepTokens matters for the scheduling gate. */
 function snap(stepTokens: number): Snapshot {
@@ -92,7 +92,7 @@ function restore(runtime: SessionRuntime, step = 100): SessionRuntime {
 describe('跨重启续行', () => {
   it('恢复态 + 新样本：累计从 49K 续到 51.5K 并触发（不重锚、不重复计）', () => {
     const restored = restore(preRestartRuntime());
-    const result = decide(snap(21_500), restored, CONFIG, 10, undefined, undefined, sample(102_500, 41));
+    const result = decide(snap(21_500), restored, CONFIG, 10, { anchorSample: sample(102_500, 41) });
     // 样本 102_500 − prev 100_000 = 2_500 真实增长，累计 51_500 ≥ 50 000。
     expect(result.decision).toBe('regular');
     expect(result.growthTokens).toBe(51_500);
@@ -104,7 +104,7 @@ describe('跨重启续行', () => {
 
   it('恢复态低于阈值：累计与 prev 原样续行，不发 nudge', () => {
     const restored = restore(preRestartRuntime());
-    const result = decide(snap(21_000), restored, CONFIG, 9, undefined, undefined, sample(100_900, 41));
+    const result = decide(snap(21_000), restored, CONFIG, 9, { anchorSample: sample(100_900, 41) });
     expect(result.decision).toBe('none');
     expect(result.growthTokens).toBe(49_900);
     expect(result.newRuntime.anchorGrowthTokens).toBe(49_900);
@@ -114,7 +114,7 @@ describe('跨重启续行', () => {
   it('差分走 A 式（usage 锚 + revision 前进）：不受 rho×步进 影响', () => {
     const restored = restore(preRestartRuntime({ anchorLastRho: 0.1 }));
     // A 式给 2_500；若误走 B 式会得到 rho×步进差（0.1×1500=150）——断言抓错。
-    const result = decide(snap(21_500), restored, CONFIG, 10, undefined, undefined, sample(102_500, 41));
+    const result = decide(snap(21_500), restored, CONFIG, 10, { anchorSample: sample(102_500, 41) });
     expect(result.growthTokens).toBe(51_500);
   });
 });
@@ -125,14 +125,14 @@ describe('首步不误发', () => {
       stepBaselineTokens: Number.NaN,
       anchorGrowthTokens: Number.NaN,
     }));
-    const result = decide(snap(20_000), restored, CONFIG, 4, undefined, undefined, sample(100_000, 41));
+    const result = decide(snap(20_000), restored, CONFIG, 4, { anchorSample: sample(100_000, 41) });
     expect(result.decision).toBe('none');
     expect(result.newRuntime.stepBaselineTokens).toBe(20_000);
     expect(result.newRuntime.anchorGrowthTokens).toBe(0);
     expect(result.newRuntime.anchorPrevLogRevision).toBe(41);
 
     // 下一轮：校准已清，恢复常规累计。
-    const next = decide(snap(20_500), result.newRuntime, CONFIG, 5, undefined, undefined, sample(101_500, 42));
+    const next = decide(snap(20_500), result.newRuntime, CONFIG, 5, { anchorSample: sample(101_500, 42) });
     expect(next.decision).toBe('none');
     expect(next.newRuntime.anchorGrowthTokens).toBe(1_500);
   });
@@ -145,7 +145,7 @@ describe('首步不误发', () => {
       anchorPrevKind: undefined,
       anchorPrevLogRevision: undefined,
     }));
-    const result = decide(snap(21_000), restored, CONFIG, 4, undefined, undefined, sample(101_000, 41));
+    const result = decide(snap(21_000), restored, CONFIG, 4, { anchorSample: sample(101_000, 41) });
     expect(result.decision).toBe('none');
     // 链未建立：判定取步进差（21_000 − 20_500 = 500），锚定累计本身归零。
     expect(result.growthTokens).toBe(500);
@@ -162,9 +162,10 @@ describe('压缩在飞', () => {
       restored,
       CONFIG,
       11,
-      { ...ZERO_COUNTS, compressCompleted: 1 },
-      undefined,
-      sample(40_000, 41),
+      {
+        increments: { ...ZERO_COUNTS, compressCompleted: 1 },
+        anchorSample: sample(40_000, 41),
+      },
     );
     expect(result.decision).toBe('none');
     expect(result.newRuntime.anchorGrowthTokens).toBe(0);
@@ -176,7 +177,7 @@ describe('压缩在飞', () => {
 
   it('压后首样本（恢复态带 resyncPending）：丢弃整跳变、清零后重同步续行', () => {
     const restored = restore(preRestartRuntime({ anchorResyncPending: true, anchorGrowthTokens: 0 }));
-    const result = decide(snap(6_000), restored, CONFIG, 12, { ...ZERO_COUNTS, modelStepsCompleted: 1 }, undefined, sample(35_000, 42));
+    const result = decide(snap(6_000), restored, CONFIG, 12, { increments: { ...ZERO_COUNTS, modelStepsCompleted: 1 }, anchorSample: sample(35_000, 42) });
     expect(result.decision).toBe('none');
     expect(result.newRuntime.anchorResyncPending).toBeUndefined();
     expect(result.newRuntime.anchorGrowthTokens).toBe(0);
@@ -184,7 +185,7 @@ describe('压缩在飞', () => {
     expect(result.newRuntime.anchorPrevLogRevision).toBe(42);
 
     // 之后的样本按新链正常累计（35_000 → 45_000 = 10 000）。
-    const next = decide(snap(6_500), result.newRuntime, CONFIG, 13, { ...ZERO_COUNTS, modelStepsCompleted: 1 }, undefined, sample(45_000, 43));
+    const next = decide(snap(6_500), result.newRuntime, CONFIG, 13, { increments: { ...ZERO_COUNTS, modelStepsCompleted: 1 }, anchorSample: sample(45_000, 43) });
     expect(next.newRuntime.anchorGrowthTokens).toBe(10_000);
   });
 });

@@ -51,7 +51,7 @@
  *   （等 active 释放后重查）：orphan 残留仍在、届时回 `ORPHAN_START`，Task 8
  *   不得把共存回执当纯 busy 无限重试。G4 按区间逐个报（§8.1 逐区间跑管线），
  *   同锁多区间各报一次。
- * - G5 尾区集合复用 render 的 `computeProtectedBlocks` 单源（最近 K 个非
+ * - G5 尾区集合复用 assessment 的 `classifyProtection` 单源（最近 K 个非
  *   检查点非 standing 块 + 最新检查点块 + standing 块按 key 分级：`latest-only`
  *   键只保表面最新一块、表外键全保，standing 分级设计 §4.4），不在门内复制第二
  *   份派生（standing 不占 K；被取代的旧块可压但不得跨过其同键最新块，2026-12-12）。
@@ -74,8 +74,14 @@
  *   user/developer/checkpoint 显式包含不由本门拒绝（处置归 G5/G9，§8.5 G2）。
  */
 import type { PluginConfig } from '../config.js';
+import {
+  classifyProtection,
+  toolPairingBalancedAfter,
+  toolPairingBalancedBefore,
+  type ProtectionTiers,
+  type SurfaceAssessment,
+} from './assessment.js';
 import { blockIdentity, legalRangeSegments, rangeIdentity } from './identity.js';
-import { classifyProtection, type ProtectionTiers } from './render.js';
 import type {
   CompressRangeInput,
   GateResult,
@@ -216,58 +222,11 @@ export function formatFreshBlockTable(snapshot: Snapshot): string {
 }
 
 // ---------------------------------------------------------------------------
-// G1 配对视图助手（toolPairingBalanced* 近似镜像：仅假设域内等价、盲区见
-// 文件头登记；唯 §8.5 明文的「seq 不在 surface 时抛错」语义忠实。派生规则：
-// assistant 块 seq[0]=caller、其余=结果；unknown 块 seq 为无主 tool-result
-// 代理信号。重复 seq 无法唯一定义边缘，同样抛错——由 G1 捕获映射，不外泄。)
+// G1 配对视图助手已迁入层 A（assessment.ts，P1 §4.1）：本文件只消费
+// `toolPairingBalancedBefore/After`（近似镜像的假设域与盲区登记见 assessment
+// 与文件头）；唯 §8.5 明文的「seq 不在 surface 时抛错」语义由助手忠实实现，
+// G1 在此捕获映射，不外泄。
 // ---------------------------------------------------------------------------
-
-interface PairingEntry {
-  seq: number;
-  offset: number;
-  kind: string;
-  blockSeqCount: number;
-}
-
-function uniquePairingEntry(seq: number, blocks: readonly SurfaceBlock[]): PairingEntry {
-  const hits: PairingEntry[] = [];
-  for (const block of blocks) {
-    block.seqs.forEach((s, offset) => {
-      if (s === seq) {
-        hits.push({ seq, offset, kind: block.kind, blockSeqCount: block.seqs.length });
-      }
-    });
-  }
-  if (hits.length !== 1) {
-    throw new Error(`seq ${seq} not on surface (expected exactly one occurrence, found ${hits.length})`);
-  }
-  return hits[0];
-}
-
-/**
- * 区间起点编辑是否配对平衡（假设域内）：起点 seq 是 tool-result（assistant
- * 块内非首 seq，其 caller 在起点之前）或无主代理信号（unknown 块）时不平衡。
- * 跨块 open-call 污染不检：前块 call 未答时宿主判 false、本镜像恒 true（盲区 4）。
- */
-export function toolPairingBalancedBefore(seq: number, blocks: readonly SurfaceBlock[]): boolean {
-  const e = uniquePairingEntry(seq, blocks);
-  if (e.kind === 'assistant' && e.offset > 0) return false;
-  if (e.kind === 'unknown') return false;
-  return true;
-}
-
-/**
- * 区间终点是否配对平衡（假设域内）：终点 seq 是 caller（assistant 块首 seq）
- * 且同块其后还有 tool-result seq 时不平衡（结果落在终点之后）。单 seq
- * assistant 块（blockSeqCount===1）镜像返回 true——与宿主分歧：宿主按在途
- * call 计数判 false，本镜像无 call 计数、仅对已闭合配对成立（盲区 1、2；
- * 现行行为由直测锁定，文件头登记根治议题）。
- */
-export function toolPairingBalancedAfter(seq: number, blocks: readonly SurfaceBlock[]): boolean {
-  const e = uniquePairingEntry(seq, blocks);
-  if (e.kind === 'assistant' && e.offset === 0 && e.blockSeqCount > 1) return false;
-  return true;
-}
 
 // ---------------------------------------------------------------------------
 // G1–G9（顺序即注册表顺序，§8.5）
@@ -541,11 +500,92 @@ export const GATES: readonly Gate[] = [
 ];
 
 /**
+ * 门上下文共享构造器（P1 §4.2）：`runGates` 与 `assessRangeShape` 共用同一
+ * 构造路径，门函数体一行不改——两条调用面的失败码/detail 构造上同源。
+ */
+export function buildGateContext(
+  snapshot: Snapshot,
+  config: PluginConfig,
+  ranges: readonly CompressRangeInput[],
+  rangeIndex: number,
+  resolutions: readonly RangeResolution[],
+  tiers: ProtectionTiers,
+): GateContext {
+  const range = ranges[rangeIndex];
+  const resolution = resolutions[rangeIndex];
+  if (range === undefined || resolution === undefined) {
+    throw new Error(`buildGateContext: rangeIndex ${rangeIndex} out of bounds`);
+  }
+  return { snapshot, config, ranges, rangeIndex, range, resolution, resolutions, tiers };
+}
+
+/** `runGatesOn` 单门产出（带 gate 身份，P1 §4.2）。 */
+export interface RunGatesOnEntry {
+  gate: GateId;
+  failures: GateResult[];
+  warnings: Array<{ code: string; detail: string }>;
+}
+
+/**
+ * 对单个已构造上下文跑指定门子集（按 GATES 注册序输出，与 ids 入参顺序无关）。
+ * 门内异常只有 G1 助手抛错被捕获映射（§8.5 G1），其余门抛错原样穿透。
+ */
+export function runGatesOn(
+  ids: readonly GateId[],
+  ctx: GateContext,
+): readonly RunGatesOnEntry[] {
+  const wanted = new Set<GateId>(ids);
+  const entries: RunGatesOnEntry[] = [];
+  for (const gate of GATES) {
+    if (!wanted.has(gate.id)) continue;
+    const o = gate.run(ctx);
+    entries.push({ gate: gate.id, failures: o.failures, warnings: o.warnings });
+  }
+  return entries;
+}
+
+/**
+ * 形状域门集（P1 §4.2）：只依赖快照与区间入参（端点 + force + expectSeq，
+ * 不含 summary）的七门。G4 是快照锁、G6 是摘要文本属性，均不在域内。
+ * 零漂移政策：新增门默认不进形状域；要进必须在此登记并补子集 vs 全门对拍测试。
+ */
+export const SHAPE_GATE_IDS: readonly GateId[] = ['G1', 'G2', 'G3', 'G5', 'G7', 'G8', 'G9'];
+
+/** 形状判定的区间入参（= 提交入参去掉 summary；G6 不在形状域）。 */
+export type RangeShapeInput = Omit<CompressRangeInput, 'summary'>;
+
+export type RangeShapeResult =
+  | { ok: true; grossTokens: number }
+  | { ok: false; failures: GateFailure[] };
+
+/**
+ * 单区间形状判定（P1 §4.2）：与全门 `runGates` 共用同一批门函数与上下文构造。
+ * 不变量 A1：ok ⇔ 全门 failures 不含 SHAPE_GATE_IDS 项；单区间批时 detail 逐字相等。
+ */
+export function assessRangeShape(
+  snapshot: Snapshot,
+  config: PluginConfig,
+  range: RangeShapeInput,
+  opts?: { assessment?: SurfaceAssessment },
+): RangeShapeResult {
+  const tiers = opts?.assessment?.tiers ?? classifyProtection(snapshot, config);
+  const fullRange: CompressRangeInput = { ...range, summary: '' };
+  const resolutions = [resolveRange(snapshot, fullRange)];
+  const ctx = buildGateContext(snapshot, config, [fullRange], 0, resolutions, tiers);
+  const failures: GateFailure[] = [];
+  for (const entry of runGatesOn(SHAPE_GATE_IDS, ctx)) {
+    for (const result of entry.failures) failures.push({ rangeIndex: 0, gate: entry.gate, result });
+  }
+  if (failures.length > 0) return { ok: false, failures };
+  const grossTokens = (resolutions[0]?.blocks ?? []).reduce((sum, b) => sum + b.tokens, 0);
+  return { ok: true, grossTokens };
+}
+
+/**
  * 对全部区间跑一遍门管线（纯函数，无副作用）。
  * failures 按 rangeIndex 聚合、区间序 × 门序排列，单区间多门失败全报；
  * warnings 独立通道（G6 长于源量/近失下限），成功/失败两侧均携带、永不阻断。
- * 空 ranges 真空通过。门内异常只有 G1 助手抛错被捕获映射（§8.5 G1），
- * 其余门抛错即缺陷信号、原样穿透（不静默吞）。
+ * 空 ranges 真空通过。实现 = buildGateContext + 全门 runGatesOn + 聚合（P1 §4.2）。
  */
 export function runGates(
   snapshot: Snapshot,
@@ -557,22 +597,10 @@ export function runGates(
   const failures: GateFailure[] = [];
   const warnings: GateWarning[] = [];
   ranges.forEach((range, rangeIndex) => {
-    const resolution = resolutions[rangeIndex];
-    if (resolution === undefined) return;
-    const ctx: GateContext = {
-      snapshot,
-      config,
-      ranges,
-      rangeIndex,
-      range,
-      resolution,
-      resolutions,
-      tiers,
-    };
-    for (const gate of GATES) {
-      const o = gate.run(ctx);
-      for (const result of o.failures) failures.push({ rangeIndex, gate: gate.id, result });
-      for (const w of o.warnings) warnings.push({ rangeIndex, gate: gate.id, code: w.code, detail: w.detail });
+    const ctx = buildGateContext(snapshot, config, ranges, rangeIndex, resolutions, tiers);
+    for (const entry of runGatesOn(GATES.map((g) => g.id), ctx)) {
+      for (const result of entry.failures) failures.push({ rangeIndex, gate: entry.gate, result });
+      for (const w of entry.warnings) warnings.push({ rangeIndex, gate: entry.gate, code: w.code, detail: w.detail });
     }
   });
   if (failures.length > 0) return { ok: false, failures, warnings };

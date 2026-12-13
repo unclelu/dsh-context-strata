@@ -27,9 +27,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   TxBuildError,
+  buildLifecycleTransactions,
   buildTransactions,
   formatHistoryRefs,
   historyIdsForSpan,
+  stripRetrievalIndexSuffix,
+  type LifecycleTxItem,
   type TransactionPayload,
 } from '../../src/core/txbuilder.js';
 import { estimateNodeTokens } from '../../src/core/projection.js';
@@ -399,5 +402,166 @@ describe('buildTransactions 前置条件（route / 区间可解析）', () => {
     ));
     expect(err2.code).toBe('INVALID_COMPACTION_ID');
     expect(err2.retryable).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P2 Task 3（spec §5.1）：索引后缀剥离单源
+describe('stripRetrievalIndexSuffix（P2 §5.1：仅剥尾部恰一段索引行）', () => {
+  it('格1 无后缀：原样返回', () => {
+    expect(stripRetrievalIndexSuffix('plain summary')).toBe('plain summary');
+    expect(stripRetrievalIndexSuffix('sum\n\n[other: h0 · context_retrieve]')).toBe(
+      'sum\n\n[other: h0 · context_retrieve]',
+    );
+    expect(stripRetrievalIndexSuffix('')).toBe('');
+  });
+
+  it('格2 恰一段：剥除且正文逐字保持', () => {
+    expect(stripRetrievalIndexSuffix('sum text\n\n[originals: h0..h2 · context_retrieve]')).toBe('sum text');
+    expect(stripRetrievalIndexSuffix('sum\n\n[originals: h0, h2..h3, h5 · context_retrieve]')).toBe('sum');
+  });
+
+  it('格3 两段：只剥尾一段，首段保留', () => {
+    const twice = 'sum\n\n[originals: h0 · context_retrieve]\n\n[originals: h1 · context_retrieve]';
+    expect(stripRetrievalIndexSuffix(twice)).toBe('sum\n\n[originals: h0 · context_retrieve]');
+  });
+
+  it('格4 无 \\n\\n 前缀或非尾部形态：不剥', () => {
+    expect(stripRetrievalIndexSuffix('sum [originals: h0 · context_retrieve]')).toBe(
+      'sum [originals: h0 · context_retrieve]',
+    );
+    expect(stripRetrievalIndexSuffix('sum[originals: h0 · context_retrieve]')).toBe(
+      'sum[originals: h0 · context_retrieve]',
+    );
+    // 索引形态不在文本尾部（其后还有正文）→ 锚尾不命中，不剥
+    expect(stripRetrievalIndexSuffix('sum\n\n[originals: h0 · context_retrieve]\ntail')).toBe(
+      'sum\n\n[originals: h0 · context_retrieve]\ntail',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P2 Task 3（spec §5.2）：单块生命周期事务构建原语
+describe('buildLifecycleTransactions（P2 §5.2：单块四连与倒序落盘）', () => {
+  const item = (patch: Partial<LifecycleTxItem>): LifecycleTxItem => ({
+    itemIndex: 0,
+    action: 'retire',
+    blockId: bid(1),
+    summaryText: 'pointer summary',
+    checkpointText: 'pointer summary\n\n[originals: h1 · context_retrieve]',
+    historyBlockIds: ['h1' as `h${number}`],
+    ...patch,
+  });
+
+  it('两项按 surface 位置倒序：靠后块先落盘先铸号，rangeIndex=itemIndex', () => {
+    const snap = makeSnap();
+    const { mint, calls } = mintFactory();
+    const payloads = buildLifecycleTransactions(snap, [
+      item({ itemIndex: 0, blockId: bid(1) }),
+      item({ itemIndex: 1, action: 'restore', blockId: bid(4), historyBlockIds: ['h4' as `h${number}`] }),
+    ], { mintCompactionId: mint });
+    expect(payloads.map((p) => p.rangeIndex)).toEqual([1, 0]);
+    expect(payloads.map((p) => p.fromBlock)).toEqual(['b4', 'b1']);
+    expect(payloads[0].compactionId).toBe('strata:tx-1');
+    expect(payloads[1].compactionId).toBe('strata:tx-2');
+    expect(calls()).toBe(2);
+  });
+
+  it('四连形状逐字段：单块 seqs/span/tokens，summary 与 checkpoint 双文本分流', () => {
+    const snap = makeSnap();
+    const { mint } = mintFactory();
+    const src = item({});
+    const [p] = buildLifecycleTransactions(snap, [src], { mintCompactionId: mint });
+    // b1：seqs [11,12]，tokens 180
+    expect(p.rangeIndex).toBe(0);
+    expect(p.fromBlock).toBe('b1');
+    expect(p.toBlock).toBe('b1');
+    expect(p.turn).toBe(7);
+    expect(p.shadowedSeqs).toEqual([11, 12]);
+    expect(p.shadowedTokenCount).toBe(180);
+    expect(p.grossTokens).toBe(180);
+    expect(p.summaryTokens).toBe(estimateNodeTokens(src.checkpointText));
+    expect(p.netTokens).toBe(180 - estimateNodeTokens(src.checkpointText));
+    expect(p.historyBlockIds).toEqual(['h1']);
+    expect(p.events.start).toEqual({ compactionId: 'strata:tx-1', turn: 7 });
+    expect(p.events.end).toEqual({ compactionId: 'strata:tx-1', turn: 7 });
+    expect(p.events.summary).toEqual({
+      compactionId: 'strata:tx-1',
+      summary: [{ type: 'text', text: 'pointer summary' }],
+      shadowedRange: { start: 11, end: 12 },
+      shadowedSeqs: [11, 12],
+      shadowedTokenCount: 180,
+      provider: ROUTE.provider,
+      model: ROUTE.model,
+    });
+    expect(p.events.checkpoint).toEqual({
+      content: [{ type: 'text', text: src.checkpointText }],
+      sourceEventSeqs: [11, 12],
+      surfaceOp: { op: 'replace', startSeq: 11, endSeq: 12 },
+    });
+    // 拷贝纪律：改动载荷不回写快照块 seqs / 调用方 historyBlockIds
+    p.shadowedSeqs.push(999);
+    p.historyBlockIds.push('h9' as `h${number}`);
+    expect(snap.surfaceBlocks[1].seqs).toEqual([11, 12]);
+    expect(src.historyBlockIds).toEqual(['h1']);
+    expect(p.events.summary.summary).not.toBe(p.events.checkpoint.content);
+  });
+
+  it('netTokens 不钳位：restore 长文本可为负（如实呈现）', () => {
+    const snap = makeSnap();
+    const { mint } = mintFactory();
+    const long = 'x'.repeat(400);
+    const [p] = buildLifecycleTransactions(snap, [
+      item({ action: 'restore', blockId: bid(6), summaryText: long, checkpointText: long, historyBlockIds: [] }),
+    ], { mintCompactionId: mint });
+    // b6 tokens 80，est(long)=100 → net=-20
+    expect(p.grossTokens).toBe(80);
+    expect(p.summaryTokens).toBe(estimateNodeTokens(long));
+    expect(p.netTokens).toBe(80 - estimateNodeTokens(long));
+    expect(p.netTokens).toBeLessThan(0);
+  });
+
+  it('无 route 抛 NO_ROUTE（retryable=false）且工厂零调用', () => {
+    const snap = makeSnap();
+    delete snap.route;
+    const { mint, calls } = mintFactory();
+    let err: unknown;
+    try {
+      buildLifecycleTransactions(snap, [item({})], { mintCompactionId: mint });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(TxBuildError);
+    expect((err as TxBuildError).code).toBe('NO_ROUTE');
+    expect((err as TxBuildError).retryable).toBe(false);
+    expect(calls()).toBe(0);
+  });
+
+  it('空 id 工厂抛 INVALID_COMPACTION_ID（retryable=false）', () => {
+    const snap = makeSnap();
+    let err: unknown;
+    try {
+      buildLifecycleTransactions(snap, [item({})], { mintCompactionId: () => '' });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(TxBuildError);
+    expect((err as TxBuildError).code).toBe('INVALID_COMPACTION_ID');
+    expect((err as TxBuildError).retryable).toBe(false);
+  });
+
+  it('blockId 不在快照中：INVALID_RANGE（retryable=true）且铸号前检出', () => {
+    const snap = makeSnap();
+    const { mint, calls } = mintFactory();
+    let err: unknown;
+    try {
+      buildLifecycleTransactions(snap, [item({ blockId: bid(99) })], { mintCompactionId: mint });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(TxBuildError);
+    expect((err as TxBuildError).code).toBe('INVALID_RANGE');
+    expect((err as TxBuildError).retryable).toBe(true);
+    expect(calls()).toBe(0);
   });
 });

@@ -7,20 +7,31 @@
  * 文案资源来自 `../prompt/text.ts`（纯数据），locale 由调用方解析后传入。
  *
  * 保护尾区派生（G5，两处共用 `computeProtectedBlocks`）：
- * 最近 `preserveRecentBlocks` 个**非检查点、非 standing** surface 块 + 最新一个
- * 检查点块 + standing 块（按 key 分级：`latest-only` 键只保表面最新一块，
- * 表外键与 `protect-all` 键全部恒保）。检查点块与 standing 块均不计入 K
- * （§8.5 G5）；被取代的 standing 旧块按无保护处理，观测面单列「已取代·可压」。
+ * 保护分级单源在 `assessment.ts`（P1 §4.1 层 A）：最近 `preserveRecentBlocks`
+ * 个**非检查点、非 standing** surface 块 + 最新一个检查点块 + standing 块
+ * （按 key 分级）；被取代的 standing 旧块按无保护处理，观测面单列「已取代·可压」。
  */
-import type { PluginConfig } from '../config.js';
+import { resolveTokenFloor, type PluginConfig } from '../config.js';
 import {
   UNKNOWN_TEXT,
   getPromptTexts,
   type PromptLocale,
 } from '../prompt/text.js';
-import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import {
+  classifyProtection,
+  computeProtectedBlocks,
+  type ProtectionTiers,
+} from './assessment.js';
+import { MAX_LISTED_CANDIDATES, type CandidatePlan, type CandidateRange } from './candidates.js';
+import {
+  effectiveGrowthThreshold,
+  NUDGE_LOG_SHOWN,
+  type DeferState,
+  type NudgeLogEntry,
+  type NudgeIntent,
+  type SessionRuntime,
+} from './scheduler.js';
 import { seqLabel, spanLabel } from './seqref.js';
-import { policyFor } from './standing-policy.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 import { summaryFloorChars } from './types.js';
 
@@ -48,139 +59,23 @@ export interface RenderOptions {
    * 行格式与 nudge 同源，保护标记区分硬/软两级。
    */
   blocks?: 'relevant' | 'all' | 'none';
-}
-
-/**
- * G5 保护分级（2026-12-12 块引用身份化设计 B3 + standing 分级设计 §4.4）：把尾区
- * 保护拆成两级——硬（`protect-all` standing / `latest-only` 键的最新块 / 最新检查点，
- * `force` 不可越）与软（最近 K 个非检查点非 standing 块，`force` 可越）。
- * `computeProtectedBlocks` 保留为两者并集：render、nudge、`maxBenefitInterval`
- * 与既有门判定的调用面因此零改动，派生源仍只有一份。
- */
-export interface ProtectionTiers {
-  /** 硬保护：`protect-all` 键的 standing 块 + 各 `latest-only` 键的表面最新块 + 最新检查点；`force` 无法越过。 */
-  hard: ReadonlySet<SurfaceBlockId>;
-  /** 软保护：最近 `preserveRecentBlocks` 个非检查点、非 standing 块。 */
-  soft: ReadonlySet<SurfaceBlockId>;
   /**
-   * 被取代的 standing 块（`latest-only` 键的非最新块，standing 分级设计 §4.5）：
-   * 既不在 `hard` 也不占 `soft` 名额——属**无保护**可压块，观测面单列一级标记。
-   * 不进 `computeProtectedBlocks`（union 面仍是 hard ∪ soft）。
+   * nudge 判定日志（P1 §6.5）：status 工具在 `nudgeLog:true` 时传入最近条目，
+   * render 只取末 `NUDGE_LOG_SHOWN` 条逐行渲染；缺省/空数组不出该段。
    */
-  superseded: ReadonlySet<SurfaceBlockId>;
+  nudgeLogEntries?: readonly NudgeLogEntry[];
   /**
-   * 软保护块还需新增多少个非检查点块才能脱离尾区（拒绝消息里的可执行等待量）。
-   * 块在非检查点序列中从末尾数的排名为 rank、序列长为 C、保留数为 K 时，
-   * 保护条件是 rank ≤ K；新增 N 个块后 rank+N > K 才解除，故
-   * `waitFor = max(0, K − rank + 1)`。硬保护块不在表内。
+   * 候选规划（P1 §5/§7.2）：index 与 decide 同源传入；缺省（评估失败降级）
+   * 时走三源文案的失败句。标题阈值优先 opts.threshold，缺省回现算口径。
    */
-  waitFor: ReadonlyMap<SurfaceBlockId, number>;
-}
-
-export function classifyProtection(snapshot: Snapshot, config: PluginConfig): ProtectionTiers {
-  const hard = new Set<SurfaceBlockId>();
-  const soft = new Set<SurfaceBlockId>();
-  const waitFor = new Map<SurfaceBlockId, number>();
-  const superseded = new Set<SurfaceBlockId>();
-  // 硬保护之一：最新检查点（surface 序最后一个）。
-  for (let i = snapshot.surfaceBlocks.length - 1; i >= 0; i--) {
-    if (snapshot.surfaceBlocks[i].kind === 'checkpoint') {
-      hard.add(snapshot.surfaceBlocks[i].id);
-      break;
-    }
-  }
-  // 硬保护之二：standing 块按 key 分级（standing 分级设计 §4.4）。
-  // `latest-only` 键（登记表里已证实「producer 只认表面最新一份」的键）只保
-  // surface 序最后一块；其余键（含表外、含 `:unknown`、含缺键）全部恒保。
-  //
-  // 前提与引理（同 §4.3.6，勿删）：
-  // 1) `segmentNodes` 对 standing 节点一律每节点自成一块，故 standing 块恒单节点、
-  //    块键良定义（`buildSnapshot` 取块内首节点键）；
-  // 2) append 单调 + replace 为保序连续 span ⇒ surface 上 standing 块的相对顺序
-  //    恒等于 seq 序，故「surface 序最后一块」与 producer 的「seq 最大且可见」等价。
-  //    若未来允许 standing 合块，须改为「块内键全等才按 latest-only 判，否则全保」。
-  // 判定不缓存：每次调用按当次快照现算（压缩后块号漂移，缓存即错）。
-  const lastByKey = new Map<string, SurfaceBlockId>();
-  for (const block of snapshot.surfaceBlocks) {
-    if (block.kind === 'standing' && block.standingKey !== undefined) {
-      lastByKey.set(block.standingKey, block.id);
-    }
-  }
-  for (const block of snapshot.surfaceBlocks) {
-    if (block.kind !== 'standing') continue;
-    const key = block.standingKey;
-    if (key !== undefined && policyFor(key) === 'latest-only') {
-      if (lastByKey.get(key) === block.id) hard.add(block.id);
-      else superseded.add(block.id); // 被取代：可压，观测面单列第四级标记（§4.5）
-    } else {
-      hard.add(block.id); // protect-all：表外 key、未验证 form、缺键一律恒保（fail-closed）
-    }
-  }
-  // 软保护：非检查点、非 standing 序列的最后 K 个（检查点与 standing 不占名额，
-  // 被取代的 standing 旧块亦不占——它不属该序列）。
-  const k = config.preserveRecentBlocks;
-  if (k > 0) {
-    const sequence = snapshot.surfaceBlocks.filter((b) => b.kind !== 'checkpoint' && b.kind !== 'standing');
-    const total = sequence.length;
-    sequence.forEach((block, index) => {
-      const rank = total - index; // 从末尾数、1-based
-      if (rank <= k) {
-        soft.add(block.id);
-        waitFor.set(block.id, Math.max(0, k - rank + 1));
-      }
-    });
-  }
-  return { hard, soft, waitFor, superseded };
-}
-
-/** G5 保护集（调用面兼容）：`classifyProtection` 的 hard ∪ soft。 */
-export function computeProtectedBlocks(
-  snapshot: Snapshot,
-  config: PluginConfig,
-): Set<SurfaceBlockId> {
-  const { hard, soft } = classifyProtection(snapshot, config);
-  const protectedIds = new Set<SurfaceBlockId>(hard);
-  for (const id of soft) protectedIds.add(id);
-  return protectedIds;
-}
-
-export interface BenefitInterval {
-  fromId: SurfaceBlockId;
-  toId: SurfaceBlockId;
-  blockIds: SurfaceBlockId[];
-  totalTokens: number;
-}
-
-/**
- * 收益最大可压区间：非保护、非 unknown 块的最长连续段中 tokens 总和最大者（紧急档前置用）。
- * unknown 块与保护块同界处理（§5.5）：任何返回区间永不含 unknown 块。
- * 无符合条件块时返回 undefined。
- */
-export function maxBenefitInterval(
-  snapshot: Snapshot,
-  protectedIds: ReadonlySet<SurfaceBlockId>,
-): BenefitInterval | undefined {
-  let best: BenefitInterval | undefined;
-  let run: SurfaceBlock[] = [];
-  const flush = (): void => {
-    if (run.length === 0) return;
-    const totalTokens = run.reduce((sum, b) => sum + b.tokens, 0);
-    if (best === undefined || totalTokens > best.totalTokens) {
-      best = {
-        fromId: run[0].id,
-        toId: run[run.length - 1].id,
-        blockIds: run.map((b) => b.id),
-        totalTokens,
-      };
-    }
-    run = [];
-  };
-  for (const block of snapshot.surfaceBlocks) {
-    if (protectedIds.has(block.id) || block.kind === 'unknown') flush();
-    else run.push(block);
-  }
-  flush();
-  return best;
+  plan?: CandidatePlan;
+  /** 提醒口吻（P1 §6.4）：缺省 advisory。 */
+  intent?: NudgeIntent;
+  /** turn 阶段（P1 §6.4）：吃 pre-step payload 的 messages 判定；缺省不渲染该行。 */
+  /** 候选评估状态（与 plan 冗余一致，缺省时由 plan 派生）。 */
+  planStatus?: 'ok' | 'empty' | 'failed';
+  /** 本轮生效增长阈值（decide 出口；缺省回 effectiveGrowthThreshold 现算）。 */
+  threshold?: number;
 }
 
 function finiteNumber(v: number | undefined): number | undefined {
@@ -215,32 +110,82 @@ function blockBase(
   return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqLabel(block.seqs)})`;
 }
 
+/** nudge 判定日志单行（字段恒在场者直出，缺省数值标 unknown，不编造）。 */
+function nudgeLogLine(entry: NudgeLogEntry): string {
+  const parts: string[] = [
+    `step ${entry.step}`,
+    entry.decision,
+    `reason=${entry.reason}`,
+  ];
+  if (entry.intent !== undefined) parts.push(`intent=${entry.intent}`);
+  if (entry.growth !== undefined) parts.push(`growth=${Math.round(entry.growth)}`);
+  if (entry.threshold !== undefined) parts.push(`threshold=${Math.round(entry.threshold)}`);
+  if (entry.candidateTokens !== undefined) {
+    parts.push(`candidates=${entry.candidateTokens}/${entry.candidateCount ?? 0}`);
+  }
+  parts.push(`streak=${entry.streak}`);
+  parts.push(`pending=${entry.pending}`);
+  parts.push(`lastNudgeStep=${entry.lastNudgeStep}`);
+  parts.push(`baseline=${entry.baseline !== null ? Math.round(entry.baseline) : UNKNOWN_TEXT}`);
+  parts.push(`planStatus=${entry.planStatus ?? UNKNOWN_TEXT}`);
+  if (entry.emergencySuppressed === true) parts.push('emergencySuppressed=true');
+  if (entry.anchorBuilding === true) parts.push('anchorBuilding=true');
+  return parts.join(' · ');
+}
+
 /**
- * status 块表行（B1）：与 nudge 同源块格式，四级标记——硬保护（`protect-all`
+ * status 块表行（B1）：与 nudge 同源块格式，五级标记——退休（P2 §7.2 优先序
+ * 最高：退休指针是本行最强状态事实，高于 tier 标记）、硬保护（`protect-all`
  * standing / latest-only 最新块 / 最新检查点，不可 force）、被取代（同组旧
  * standing 块，可压）、软保护（尾区，可 force）、其余无标记。
  */
 function statusBlockLine(
   block: SurfaceBlock,
   tiers: ProtectionTiers,
-  texts: { hardProtectedMark: string; supersededMark: string; softProtectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
+  texts: { retiredMark: string; hardProtectedMark: string; supersededMark: string; softProtectedMark: string; uncompressibleMark: string; tierLabel: string; tokensUnit: string },
 ): string {
-  const mark = tiers.hard.has(block.id)
-    ? ` · ${texts.hardProtectedMark}`
-    : tiers.superseded.has(block.id)
-      ? ` · ${texts.supersededMark}`
-      : tiers.soft.has(block.id)
-        ? ` · ${texts.softProtectedMark}`
-        : '';
+  const mark = block.retired === true
+    ? ` · ${texts.retiredMark}`
+    : tiers.hard.has(block.id)
+      ? ` · ${texts.hardProtectedMark}`
+      : tiers.superseded.has(block.id)
+        ? ` · ${texts.supersededMark}`
+        : tiers.soft.has(block.id)
+          ? ` · ${texts.softProtectedMark}`
+          : '';
   const uncompressibleMark = block.kind === 'unknown' ? ` · ${texts.uncompressibleMark}` : '';
   return `${blockBase(block, texts)}${mark}${uncompressibleMark}`;
 }
 
 /**
- * nudge 文案（§6.2）：常规档 = 增长触发依据标题 + 压力行（不带窗口占比）+ 可压
- * 总量汇总行 + 块清单（块号 + 每块 tokens + 与 status 同源的两级保护标记）+ 摘要
- * 长度参考；清单只是候选。紧急档在清单之前前置收益最大区间，首行触顶语，压力行
- * 保留占比。文案只用快照块 tokens，不二次计量（§5.3）。
+ * 候选行组成串（P1 §5.2）：最大类占比（按块种类 tokens）+ 其余合并口径；
+ * 全段同一类时只报该类 100%。空段不可达（候选恒有块），防御回 unknown。
+ */
+function compositionLabel(range: CandidateRange, otherTemplate: string): string {
+  const entries: Array<[string, number]> = [
+    ['assistant', range.composition.assistant] as [string, number],
+    ['user', range.composition.user] as [string, number],
+    ['developer', range.composition.developer] as [string, number],
+    ['checkpoint', range.composition.checkpoint] as [string, number],
+    ['standing', range.composition.standing] as [string, number],
+    ['nudge', range.composition.nudge] as [string, number],
+  ].filter(([, t]) => t > 0);
+  if (entries.length === 0 || range.tokens <= 0) return UNKNOWN_TEXT;
+  let main = entries[0] as [string, number];
+  for (const e of entries) if (e[1] > main[1]) main = e;
+  const pct = Math.round((main[1] / range.tokens) * 100);
+  const base = `${main[0]} ${pct}%`;
+  return main[1] < range.tokens
+    ? `${base} ${otherTemplate.replace('{pct}', String(100 - pct))}`
+    : base;
+}
+
+/**
+ * nudge 文案（P1 §7.2 恒有行契约）：标题行（增长/阈值）→ intent 首行
+ * → 压力行（紧急档带窗口占比）→ 候选头 → 候选行 → 排除行 →
+ * 摘要下限行（逐候选合计）→ effectiveHint → 纪律尾句（仅 advisory）。
+ * 无候选时按 planStatus 三源分述（真无/全低于下限/评估失败）。plan 缺省即
+ * 评估失败降级（fail-open：decide 照旧发提醒，渲染不抛错）。
  */
 export function renderNudgeList(
   snapshot: Snapshot,
@@ -249,43 +194,19 @@ export function renderNudgeList(
 ): string {
   const texts = getPromptTexts(opts.locale ?? 'en');
   const n = texts.nudge;
-  const s = texts.status;
-  const protectedIds = computeProtectedBlocks(snapshot, config);
-  const tiers = classifyProtection(snapshot, config);
-  const blockTexts = {
-    hardProtectedMark: s.hardProtectedMark,
-    supersededMark: s.supersededMark,
-    softProtectedMark: s.softProtectedMark,
-    uncompressibleMark: n.uncompressibleMark,
-    tierLabel: n.tierLabel,
-    tokensUnit: n.tokensUnit,
-  };
-  // 可压总量口径与 status 行同式（非受保护且非 unknown 块）；汇总行与 footer 共用。
-  const compressible = snapshot.surfaceBlocks.filter(
-    (b) => !protectedIds.has(b.id) && b.kind !== 'unknown',
-  );
-  const compressibleTokens = compressible.reduce((sum, b) => sum + b.tokens, 0);
+  const zh = (opts.locale ?? 'en') === 'zh';
+  const plan = opts.plan;
+  const planStatus: 'ok' | 'empty' | 'failed' = opts.planStatus
+    ?? (plan === undefined ? 'failed' : plan.totalCount === 0 ? 'empty' : 'ok');
+  const intent: NudgeIntent = opts.intent ?? 'advisory';
   const lines: string[] = [];
 
   if (opts.decision === 'emergency') {
     lines.push(n.emergencyTitle);
-    const best = maxBenefitInterval(snapshot, protectedIds);
-    if (best !== undefined) {
-      const range = best.fromId === best.toId ? best.fromId : `${best.fromId}..${best.toId}`;
-      let largest = '';
-      if (best.blockIds.length > 1) {
-        let top: SurfaceBlock | undefined;
-        for (const id of best.blockIds) {
-          const b = snapshot.surfaceBlocks.find((x) => x.id === id);
-          if (b !== undefined && (top === undefined || b.tokens > top.tokens)) top = b;
-        }
-        if (top !== undefined) largest = ` (${top.id} · ${top.tokens} ${n.tokensUnit})`;
-      }
-      lines.push(` ${n.maxBenefitLabel} ${range} · ${best.totalTokens} ${n.tokensUnit}${largest}`);
-    }
   } else {
     const growth = finiteNumber(opts.growthTokens);
-    const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
+    const threshold = finiteNumber(opts.threshold)
+      ?? effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
     if (growth !== undefined && Number.isFinite(threshold)) {
       const title = n.regularTitle;
       lines.push(
@@ -298,32 +219,89 @@ export function renderNudgeList(
     }
   }
 
-  if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
-    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
-  }
-
+  lines.push(intent === 'directive' ? n.intentDirective : n.intentAdvisory);
   lines.push(pressureText(snapshot, {
     label: n.pressureLabel,
     windowLabel: n.windowLabel,
     percentLabel: n.percentLabel,
     includeWindow: opts.decision === 'emergency',
   }));
-  lines.push(n.blocksHeader);
-  if (compressibleTokens > 0) {
-    lines.push(
-      n.compressibleTotalLabel
-        .replace('{tokens}', String(compressibleTokens))
-        .replace('{blocks}', String(compressible.length)),
-    );
+  if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
+    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
   }
-  for (const block of snapshot.surfaceBlocks) {
-    lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
-  }
-  // G6 契约前移：总量 >0 时在生效提示前加 footer 行，{chars} 与门判定同源 summaryFloorChars。
-  if (compressibleTokens > 0) {
-    lines.push(n.summaryFloorHint.replace('{chars}', String(summaryFloorChars(compressibleTokens))));
+
+  if (plan !== undefined && plan.listed.length > 0) {
+    lines.push(n.candidateHeader);
+    const byId = new Map(snapshot.surfaceBlocks.map((b) => [b.id, b]));
+    plan.listed.forEach((range, idx) => {
+      const rangeText = range.fromId === range.toId ? range.fromId : `${range.fromId}..${range.toId}`;
+      const nudgeBlocks = range.blockIds.filter((id) => byId.get(id)?.sourceKind === 'strata-nudge').length;
+      const notes: string[] = [];
+      if (range.containsUser) notes.push(n.containsUserWarn);
+      if (range.checkpointCount > 0) {
+        let note = n.containsCheckpointNote.replace('{n}', String(range.checkpointCount));
+        if (nudgeBlocks > 0) {
+          note += `（${n.containsNudgeNote.replace('{n}', String(nudgeBlocks))}）`;
+        }
+        notes.push(note);
+      } else if (nudgeBlocks > 0) {
+        notes.push(n.containsNudgeNote.replace('{n}', String(nudgeBlocks)));
+      }
+      lines.push(' ' + n.candidateLine
+        .replace('{i}', String(idx + 1))
+        .replace('{range}', rangeText)
+        .replace('{blocks}', String(range.blockIds.length))
+        .replace('{tokens}', String(range.tokens))
+        .replace('{composition}', compositionLabel(range, n.compositionOther))
+        .replace('{notes}', notes.length > 0 ? ` · ${notes.join(' · ')}` : ''));
+    });
+    // 排除汇总（§5.1）：五类主桶 + 歧义/校验兜底，恒有桶才出片段。
+    const ex = plan.excluded;
+    const ct = (template: string, c: { count: number; tokens: number }): string =>
+      template.replace('{blocks}', String(c.count)).replace('{tokens}', String(c.tokens));
+    const parts: string[] = [];
+    if (ex.hard.count > 0) parts.push(ct(n.excludedHard, ex.hard));
+    if (ex.soft.count > 0) {
+      const wait = ex.softWait === undefined
+        ? UNKNOWN_TEXT
+        : ex.softWait.min === ex.softWait.max
+          ? String(ex.softWait.min)
+          : `${ex.softWait.min}..${ex.softWait.max}`;
+      parts.push(ct(n.excludedSoft, ex.soft).replace('{wait}', wait));
+    }
+    if (ex.unknown.count > 0) parts.push(n.excludedUnknown.replace('{blocks}', String(ex.unknown.count)));
+    if (ex.retired.count > 0) parts.push(ct(n.excludedRetired, ex.retired));
+    if (ex.small.count > 0) {
+      parts.push(ct(n.excludedSmall, ex.small).replace('{min}', String(resolveTokenFloor(config, 'minCandidateTokens'))));
+    }
+    if (ex.terminal.count > 0) parts.push(n.excludedTerminal.replace('{blocks}', String(ex.terminal.count)));
+    if (ex.ambiguous.count > 0) parts.push(ct(n.excludedAmbiguous, ex.ambiguous));
+    if (ex.other.count > 0) parts.push(ct(n.excludedOther, ex.other));
+    if (parts.length > 0) {
+      lines.push(` ${n.excludedHeader}${parts.join(zh ? '；' : '; ')}`);
+    }
+    if (plan.overflowCount > 0) {
+      lines.push(' ' + n.candidateCapNote
+        .replace('{n}', String(plan.overflowCount))
+        .replace('{cap}', String(MAX_LISTED_CANDIDATES)));
+    }
+    // 摘要下限逐候选合计（§6.3）：G6 逐区间判，整批总量会低估多头小候选。
+    const items = plan.listed
+      .map((r, i) => n.summaryFloorItem.replace('{i}', String(i + 1)).replace('{chars}', String(r.summaryFloorChars)))
+      .join(zh ? '、' : ', ');
+    const totalFloor = plan.listed.reduce((sum, r) => sum + r.summaryFloorChars, 0);
+    lines.push(' ' + n.summaryFloorHint
+      .replace('{items}', items)
+      .replace('{total}', String(totalFloor)));
+  } else if (planStatus === 'failed') {
+    lines.push(n.noCandidatesPlanFailed);
+  } else if (plan !== undefined && plan.excluded.small.tokens > 0) {
+    lines.push(n.noCandidatesBelowFloor.replace('{tokens}', String(plan.compressibleTokens)));
+  } else {
+    lines.push(n.noCandidatesNone);
   }
   lines.push(n.effectiveHint);
+  if (intent === 'advisory') lines.push(n.adviceLine);
   return lines.join('\n');
 }
 
@@ -390,8 +368,10 @@ export function renderStatus(
   lines.push(`${s.deferLabel}: ${streak} · ${pending}`);
 
   const protectedIds = computeProtectedBlocks(snapshot, config);
+  // 概要行可压总量与 assessment 同式收口（P2 §7.2 双轨决定：自算式补同一排除，
+  // 不改走 assessment 以免动 renderStatus 入参面；两式相等由用例锁定）。
   const compressibleTokens = snapshot.surfaceBlocks
-    .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown')
+    .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown' && b.retired !== true)
     .reduce((sum, b) => sum + b.tokens, 0);
   const protectedBlocks = snapshot.surfaceBlocks.filter((b) => protectedIds.has(b.id));
   const protectedTokens = protectedBlocks.reduce((sum, b) => sum + b.tokens, 0);
@@ -399,6 +379,14 @@ export function renderStatus(
     `${s.blocksLabel}: ${snapshot.surfaceBlocks.length} · ${s.compressibleLabel}: ${compressibleTokens} `
     + `${texts.nudge.tokensUnit} · ${s.protectedTailLabel}: ${protectedBlocks.length} (${protectedTokens} ${texts.nudge.tokensUnit})`,
   );
+  // 状态摘要区退休行（P2 §7.2）：退休指针 >0 时出现（块数/指针 tokens/取回说明）。
+  const retiredBlocks = snapshot.surfaceBlocks.filter((b) => b.retired === true);
+  if (retiredBlocks.length > 0) {
+    const retiredTokens = retiredBlocks.reduce((sum, b) => sum + b.tokens, 0);
+    lines.push(` ${s.retiredSummary
+      .replace('{blocks}', String(retiredBlocks.length))
+      .replace('{tokens}', String(retiredTokens))}`);
+  }
 
   // 块表（B1）：模型引用的 bN 是位置坐标、会随表增删漂移，故 status 直接把表
   // 打出来并逐块标注保护级别——「我还得自己去核对 b22 是什么块」的往返因此消失。
@@ -406,11 +394,12 @@ export function renderStatus(
   if (blockMode !== 'none') {
     const tiers = classifyProtection(snapshot, config);
     const blockTexts = {
+      retiredMark: s.retiredMark,
       hardProtectedMark: s.hardProtectedMark,
       supersededMark: s.supersededMark,
       softProtectedMark: s.softProtectedMark,
-      uncompressibleMark: texts.nudge.uncompressibleMark,
-      tierLabel: texts.nudge.tierLabel,
+      uncompressibleMark: s.uncompressibleMark,
+      tierLabel: s.tierLabel,
       tokensUnit: texts.nudge.tokensUnit,
     };
     lines.push(`${s.blockTableLabel}:`);
@@ -421,13 +410,29 @@ export function renderStatus(
         lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
       }
     } else {
+      // relevant 行序（P2 §7.2 写死）：非检查点（surface 序）→ 最新检查点
+      // （未退休时单独一行；最新本身为退休指针时它只在退休行出现一次）→
+      // 退休指针殿后（surface 序）。折叠计数只数非退休的更早检查点，
+      // 退休指针数由 collapsedRetired 分句另行报告（>0 时）。
       for (const block of nonCheckpoints) {
         lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
       }
       const latest = checkpoints[checkpoints.length - 1];
-      if (latest !== undefined) lines.push(` ${statusBlockLine(latest, tiers, blockTexts)}`);
-      const collapsed = Math.max(0, checkpoints.length - 1);
+      const retiredCheckpoints = checkpoints.filter((b) => b.retired === true);
+      if (latest !== undefined && latest.retired !== true) {
+        lines.push(` ${statusBlockLine(latest, tiers, blockTexts)}`);
+      }
+      for (const block of retiredCheckpoints) {
+        lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
+      }
+      const activeCount = checkpoints.length - retiredCheckpoints.length;
+      const collapsed = latest !== undefined && latest.retired !== true
+        ? Math.max(0, activeCount - 1)
+        : activeCount;
       if (collapsed > 0) lines.push(` ${s.collapsedCheckpoints.replace('{n}', String(collapsed))}`);
+      if (retiredCheckpoints.length > 0) {
+        lines.push(` ${s.collapsedRetired.replace('{n}', String(retiredCheckpoints.length))}`);
+      }
     }
   }
 
@@ -453,7 +458,9 @@ export function renderStatus(
       // 数的是影子集合元素个数（可能含非节点 seq），故单位用 `seqs` 而非 `nodes`。
       const range = tx.shadowedSeqs.length > 0 ? spanLabel(tx.shadowedSeqs, 'seqs') : UNKNOWN_TEXT;
       const released = tx.shadowedTokenCount !== undefined ? String(tx.shadowedTokenCount) : UNKNOWN_TEXT;
-      lines.push(` ${tx.compactionId} ${range} · ${s.releasedLabel} ${released} [${tx.origin}]`);
+      // kind 标签（P2 §9.2）：retire/rewrite/restore 出标，compress 与无 kind 老行无标。
+      const kindTag = tx.kind !== undefined && tx.kind !== 'compress' ? ` [${tx.kind}]` : '';
+      lines.push(` ${tx.compactionId} ${range} · ${s.releasedLabel} ${released} [${tx.origin}]${kindTag}`);
     }
   }
 
@@ -468,6 +475,15 @@ export function renderStatus(
     lockParts.push(s.lockFree);
   }
   lines.push(lockParts.join(' '));
+
+  // nudge 判定日志（P1 §6.5）：只在工具传参时出现，置于状态尾部。
+  const logEntries = opts.nudgeLogEntries;
+  if (logEntries !== undefined && logEntries.length > 0) {
+    lines.push(`${s.nudgeLogLabel}:`);
+    for (const entry of logEntries.slice(-NUDGE_LOG_SHOWN)) {
+      lines.push(` ${nudgeLogLine(entry)}`);
+    }
+  }
 
   return lines.join('\n');
 }

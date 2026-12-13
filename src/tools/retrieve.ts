@@ -40,12 +40,14 @@ import type {
 } from '../core/types.js';
 import { isGateFailure, type SnapshotResult } from '../host/adapter.js';
 import type { SessionRuntimeStore } from '../runtime.js';
+import { INDEX_REBUILDING_CODE, resolveOriginTexts } from './origin-texts.js';
+
+// INDEX_REBUILDING_CODE 兼容既有引用面（定义单源于 origin-texts.ts）
+export { INDEX_REBUILDING_CODE } from './origin-texts.js';
 
 export const CONTEXT_RETRIEVE_TOOL_NAME = 'context_retrieve';
 export const CONTEXT_SEARCH_TOOL_NAME = 'context_search';
 
-/** §10 重建期回执码（Task 9 定案，设计未定名，登记供 §8.5 回填）。 */
-export const INDEX_REBUILDING_CODE = 'INDEX_REBUILDING';
 /** §8.3 双命名空间拒绝码（Task 9 定案，登记供 §8.5 回填）。 */
 export const DUAL_NAMESPACE_REF_CODE = 'DUAL_NAMESPACE_REF';
 /** retrieve 侧未知 hN（G9 门的 UNKNOWN_BLOCK 定义/触发面保持不动，两码分立）。 */
@@ -162,38 +164,6 @@ function searchFailure(opts: {
     retryable: opts.retryable,
     ...(opts.query !== undefined ? { query: opts.query } : {}),
   };
-}
-
-/** 快照 history seq 全覆盖校验（残缺索引永不服务，§10）。 */
-function coversSnapshot(
-  snapshot: Snapshot,
-  texts: ReadonlyMap<number, string>,
-): boolean {
-  return snapshot.historyBlocks.every((b) => b.seqs.every((s) => texts.has(s)));
-}
-
-/**
- * 原文面解析（§10）：adapter 捕获就绪且覆盖当次快照 → 写通 runtime 索引
- * 并返回；否则已就绪 runtime 索引覆盖时返回之；皆无 → undefined
- * （调用方回 INDEX_REBUILDING）。adapter 面内部对检查点播种会话执行
- * heal-on-incomplete 全量重折（Critical-2），覆盖快照 seqs 校验口径不变。
- */
-async function resolveOriginTexts(
-  adapter: ContextReadAdapter,
-  store: SessionRuntimeStore,
-  session: any,
-  snapshot: Snapshot,
-): Promise<ReadonlyMap<number, string> | undefined> {
-  const live = await adapter.getOriginTexts(session);
-  if (live !== undefined && coversSnapshot(snapshot, live)) {
-    store.setOriginIndex(String(session.id), { texts: live, ready: true });
-    return live;
-  }
-  const cached = store.getOriginIndex(String(session.id));
-  if (cached?.ready === true && coversSnapshot(snapshot, cached.texts)) {
-    return cached.texts;
-  }
-  return undefined;
 }
 
 /** history 块逐字原文（多节点直连拼接，与 buildSideMap 同口径）。 */

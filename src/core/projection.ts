@@ -54,6 +54,7 @@ import type {
   CoreNodeKind,
   HistoryBlockId,
   LockState,
+  StrataTransactionKind,
 } from './types.js';
 
 /** 投影内的单个节点（首个 system 头节点除外，见 §5.1 node0 豁免；其后 system 改标 unknown）。 */
@@ -68,6 +69,8 @@ export interface ProjectionNode {
    * 派生点按 `protect-all` 处理（fail-closed）。
    */
   standingKey?: string;
+  /** 宿主 `source.kind` 透传（P1 §4.1）：随节点进投影状态，块构建时逐块拷贝。 */
+  sourceKind?: string;
 }
 
 /** 在途/遗留事务 start 的账本条目（锁 fold 增量状态，plain JSON）。 */
@@ -123,6 +126,12 @@ export interface ProjectionState {
   /** 成功事务台账（append 序，有界保留最近 MAX_RETAINED_TRANSACTIONS 条）。 */
   compressTransactions: CompressTransactionRecord[];
   /**
+   * 当前 surface 上、由 retire 事务落盘的检查点节点 seq 集合（append 序去重，P2 §6.1）：
+   * retire 检查点入集，被任何后续 replace 移除（splice 或头部吞并）即出集；
+   * 原生当前表面不可能产生该记号。全量重折可派生（v7 起持久，重启不丢）。
+   */
+  retiredCheckpointSeqs: number[];
+  /**
    * 工具调用次数按工具名累计（口径见 `countToolCall`）：`context_retrieve` 为 0
    * 这件事由此可观测——它是「取回面从未行使」的唯一生产信号，不进会话日志
    * 就只能靠翻盘才知道。fold 派生，冷重放/重启后同值。
@@ -139,6 +148,17 @@ export const STRATA_COMPACTION_ID_PREFIX = 'strata:';
 /** compactionId → 事务归属：strata 前缀 = 本插件，其余 = 原生（fail-closed）。 */
 export function classifyCompactionOrigin(compactionId: string): 'plugin' | 'native' {
   return compactionId.startsWith(STRATA_COMPACTION_ID_PREFIX) ? 'plugin' : 'native';
+}
+
+/**
+ * compactionId → 本插件事务种类（P2 §5.3）：`strata:<kind>:` 段判别；
+ * 旧 id 无种类段、未识别段、原生 id 一律落 `compress`（fail-closed 到既有消费路径）。
+ */
+export function classifyStrataKind(compactionId: string): StrataTransactionKind {
+  if (!compactionId.startsWith(STRATA_COMPACTION_ID_PREFIX)) return 'compress';
+  const rest = compactionId.slice(STRATA_COMPACTION_ID_PREFIX.length);
+  const segment = rest.slice(0, rest.indexOf(':'));
+  return segment === 'retire' || segment === 'rewrite' || segment === 'restore' ? segment : 'compress';
 }
 
 /**
@@ -178,6 +198,7 @@ export function emptyProjectionState(): ProjectionState {
     nativeCompressCompleted: 0,
     compressTransactions: [],
     toolCalls: {},
+    retiredCheckpointSeqs: [],
   };
 }
 
@@ -321,6 +342,7 @@ function cloneState(state: ProjectionState): ProjectionState {
       ...t,
       shadowedSeqs: [...t.shadowedSeqs],
     })),
+    retiredCheckpointSeqs: [...state.retiredCheckpointSeqs],
   };
 }
 
@@ -390,6 +412,8 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       draft.compressTransactions.push({
         compactionId: e.compactionId,
         origin,
+        // P2 §9.2：种类入台账（原生 id 由 classifyStrataKind 落 compress，靠 origin 区分）
+        kind: classifyStrataKind(e.compactionId),
         shadowedSeqs: [...pending.shadowedSeqs],
         ...(pending.shadowedTokenCount !== undefined
           ? { shadowedTokenCount: pending.shadowedTokenCount }
@@ -451,10 +475,19 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     tokens,
     // 分组键随节点持久（§4.3.2）：只在 standing 节点上存在，其余省略以保状态形状最小
     ...(nodeKind === 'standing' && e.standingKey !== undefined ? { standingKey: e.standingKey } : {}),
+    ...(e.sourceKind !== undefined ? { sourceKind: e.sourceKind } : {}),
   };
   draft.historyNodes.push(node);
   if (kind === 'checkpoint') {
     draft.checkpointSources[String(e.seq)] = e.sourceEventSeqs ? [...e.sourceEventSeqs] : [];
+    // P2 §6.1：retire 检查点入退休集合（去重保 append 序；后续 replace 移除时出集）
+    if (
+      e.compactionId !== undefined &&
+      classifyStrataKind(e.compactionId) === 'retire' &&
+      !draft.retiredCheckpointSeqs.includes(e.seq)
+    ) {
+      draft.retiredCheckpointSeqs.push(e.seq);
+    }
   }
 
   if (op?.op === 'replace') {
@@ -463,9 +496,16 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     // seq 记入 shadowed。span 恰为头本身时新节点直接插到头部。
     const headSeq = draft.headSystemSeq;
     const startsAtHead = headSeq !== null && op.startSeq === headSeq;
+    // 被移除 seq 同步出退休集合（P2 §6.1：splice 与头部吞并同一口径）
+    const trimRetired = (seqs: readonly number[]): void => {
+      if (seqs.length === 0 || draft.retiredCheckpointSeqs.length === 0) return;
+      const gone = new Set(seqs);
+      draft.retiredCheckpointSeqs = draft.retiredCheckpointSeqs.filter((s) => !gone.has(s));
+    };
     if (startsAtHead && op.endSeq === headSeq) {
       draft.surfaceNodes.splice(0, 0, node);
       markShadowed([headSeq]);
+      trimRetired([headSeq]);
       draft.headSystemSeq = null;
       draft.generation += 1;
     } else {
@@ -477,8 +517,10 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       }
       const removed = draft.surfaceNodes.splice(startIdx, endIdx - startIdx + 1, node);
       markShadowed(removed.map((n) => n.seq));
+      trimRetired(removed.map((n) => n.seq));
       if (startsAtHead) {
         markShadowed([op.startSeq]);
+        trimRetired([op.startSeq]);
         draft.headSystemSeq = null;
       }
       draft.generation += 1;

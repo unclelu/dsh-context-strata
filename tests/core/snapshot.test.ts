@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { reduceEvents } from '../../src/core/projection.js';
-import { buildSnapshot } from '../../src/core/snapshot.js';
+import { buildSnapshot, expandOriginHistoryIds } from '../../src/core/snapshot.js';
 import { mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
@@ -46,7 +46,12 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
       { id: 'b2', kind: 'assistant', seqs: [5], tokens: 2, tier: 0 },
       { id: 'b3', kind: 'developer', seqs: [6], tokens: 2, tier: 0 },
       { id: 'b4', kind: 'user', seqs: [7], tokens: 2, tier: 0 },
-      { id: 'b5', kind: 'checkpoint', seqs: [8], tokens: 0, tier: 1 },
+      // P2 §6.2：检查点块新增 sourceSeqs/originHistoryIds 派生（其余块恒无此二字段）
+      {
+        id: 'b5', kind: 'checkpoint', seqs: [8], tokens: 0, tier: 1,
+        sourceSeqs: [1, 2, 3, 4, 5, 6, 7],
+        originHistoryIds: ['h0', 'h1', 'h2', 'h3', 'h4'],
+      },
       { id: 'b6', kind: 'unknown', seqs: [9], tokens: 2, tier: 0 },
       // unpaired tool-result: own unknown block (no-master signal preserved for G9, I1)
       { id: 'b7', kind: 'unknown', seqs: [10], tokens: 2, tier: 0 },
@@ -243,7 +248,12 @@ describe('tier derivation (§5.4): checkpoint tier = 1 + max source history tier
     // native-spelling extras (seq 90) map to no history block and are ignored
     expect(hCk2).toMatchObject({ kind: 'checkpoint', tier: 2 });
     expect(snap.surfaceBlocks).toEqual([
-      { id: 'b0', kind: 'checkpoint', seqs: [5], tokens: 2, tier: 2 },
+      // P2 §6.2/§6.3：来源含原生杂 seq 90（溯源忽略）、一代检查点 seq3 展开直达 h0/h1
+      {
+        id: 'b0', kind: 'checkpoint', seqs: [5], tokens: 2, tier: 2,
+        sourceSeqs: [90, 3, 4],
+        originHistoryIds: ['h0', 'h1', 'h3'],
+      },
     ]);
   });
 
@@ -354,5 +364,109 @@ describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
       'skill-catalog:catalog',
       undefined,
     ]);
+  });
+});
+
+/**
+ * P2 快照派生（spec §6.2/§6.3）：检查点块携带 retired/sourceSeqs/originHistoryIds；
+ * 溯源传递展开直达原文层（中间检查点层不入集）；损坏来源不挂死、命中上限整字段省略。
+ */
+describe('P2 checkpoint derived fields & transitive origins (§6.2/§6.3)', () => {
+  const threeGenerations = () => [
+    makeSystem(0, t('sys')),
+    makeUser(1, t('u1')),
+    makeAssistant(2, t('a1')),
+    makeUser(3, t('u2')),
+    makeReplaceCheckpoint(5, 'strata:gen-a', [1], 'summary-a'),
+    makeReplaceCheckpoint(6, 'strata:gen-b', [5], 'summary-b'),
+    makeReplaceCheckpoint(7, 'strata:retire:gen-r', [6], 'retired checkpoint pointer'),
+  ];
+
+  it('retired pointer block: retired/sourceSeqs set, originHistoryIds reaches the original layer directly', () => {
+    const snap = snapshotOf(threeGenerations());
+    const pointer = snap.surfaceBlocks.find((b) => b.kind === 'checkpoint')!;
+    expect(pointer.seqs).toEqual([7]);
+    expect(pointer.retired).toBe(true);
+    expect(pointer.sourceSeqs).toEqual([6]);
+    // h0=user(seq1) 原文层；中间 h3/h4 检查点层与指针自身 h5 不入集
+    expect(pointer.originHistoryIds).toEqual(['h0']);
+    expect(Object.isFrozen(pointer.sourceSeqs)).toBe(true);
+    expect(Object.isFrozen(pointer.originHistoryIds)).toBe(true);
+  });
+
+  it('non-retired checkpoint derives sourceSeqs/origin but no retired; non-checkpoint blocks carry none of the three', () => {
+    const snap = snapshotOf([
+      makeSystem(0, t('sys')),
+      makeUser(1, t('u1')),
+      makeAssistant(2, t('a1')),
+      makeReplaceCheckpoint(5, 'strata:gen-a', [1, 2], 'summary-a'),
+    ]);
+    const ck = snap.surfaceBlocks.find((b) => b.kind === 'checkpoint')!;
+    expect(ck.sourceSeqs).toEqual([1, 2]);
+    expect(ck.originHistoryIds).toEqual(['h0', 'h1']);
+    expect('retired' in ck).toBe(false);
+    for (const b of snap.surfaceBlocks.filter((x) => x.kind !== 'checkpoint')) {
+      expect('retired' in b).toBe(false);
+      expect('sourceSeqs' in b).toBe(false);
+      expect('originHistoryIds' in b).toBe(false);
+    }
+  });
+
+  it('native-spelling stray source seqs (future/transaction seqs) are ignored, not fatal', () => {
+    const snap = snapshotOf([
+      makeSystem(0, t('sys')),
+      makeUser(1, t('u1')),
+      makeAssistant(2, t('a1')),
+      makeReplaceCheckpoint(5, 'native-1', [1], 'summary', [1, 999, 998]),
+    ]);
+    const ck = snap.surfaceBlocks.find((b) => b.kind === 'checkpoint')!;
+    expect(ck.sourceSeqs).toEqual([1, 999, 998]);
+    expect(ck.originHistoryIds).toEqual(['h0']);
+  });
+
+  it('self-referential checkpoint sources do not hang; empty expansion omits originHistoryIds', () => {
+    const snap = snapshotOf([
+      makeSystem(0, t('sys')),
+      makeUser(1, t('u1')),
+      makeCheckpoint(8, 'c-self', [8]),
+    ]);
+    const ck = snap.surfaceBlocks.find((b) => b.kind === 'checkpoint')!;
+    expect(ck.sourceSeqs).toEqual([8]);
+    expect('originHistoryIds' in ck).toBe(false);
+  });
+
+  it('expandOriginHistoryIds: cap hit returns undefined (whole-field omission signal), never a truncated array', () => {
+    const historyBlocks = [1, 2, 3].map((seq, i) => ({
+      id: `h${i}` as const,
+      kind: 'user' as const,
+      seqs: [seq],
+      tokens: 1,
+      tier: 0,
+      shadowed: false,
+    }));
+    expect(expandOriginHistoryIds([1, 2, 3], historyBlocks, {}, { maxSteps: 100, maxEntries: 100 }))
+      .toEqual(['h0', 'h1', 'h2']);
+    expect(expandOriginHistoryIds([1, 2, 3], historyBlocks, {}, { maxSteps: 100, maxEntries: 2 }))
+      .toBeUndefined();
+    expect(expandOriginHistoryIds([1, 2, 3], historyBlocks, {}, { maxSteps: 2, maxEntries: 100 }))
+      .toBeUndefined();
+    expect(expandOriginHistoryIds([], historyBlocks, {})).toEqual([]);
+  });
+
+  it('ledger kind survives the snapshot copy; rows without kind fabricate none', () => {
+    const summary = (seq: number, id: string) => ({
+      seq, type: 'compaction/summary' as const, compactionId: id, shadowedSeqs: [2], shadowedTokenCount: 3, text: '',
+    });
+    const withRetire = snapshotOf([
+      makeSystem(0, t('sys')),
+      makeUser(1, t('u1')),
+      makeAssistant(2, t('a1')),
+      makeCompactionStart(3, 'strata:retire:t1', 0),
+      summary(4, 'strata:retire:t1'),
+      makeReplaceCheckpoint(5, 'strata:retire:t1', [2], 'retired checkpoint pointer'),
+      { seq: 6, type: 'compaction/end' as const, compactionId: 'strata:retire:t1', turn: 0, text: '' },
+    ]);
+    expect(withRetire.compressTransactions).toHaveLength(1);
+    expect(withRetire.compressTransactions[0].kind).toBe('retire');
   });
 });

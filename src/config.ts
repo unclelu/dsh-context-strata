@@ -32,6 +32,17 @@ export interface PluginConfig {
   maxDeferBackoff: number;
   /** 静态文案语言：`auto|zh|en`。 */
   promptLocale: PromptLocale;
+  /**
+   * 单个候选区间 tokens 下限（P1 设计 §9，B9 防碎片）：低于它的可压段只进
+   * 排除行、不进提醒清单。显式 undefined/非有限/非正经 `resolveTokenFloor`
+   * 回默认值（展开覆盖语义下防永久静默）。
+   */
+  minCandidateTokens?: number;
+  /**
+   * 一次提醒的候选总量下限（P1 设计 §9，B2 收益下限）：低于它时抑制常规档
+   * 提醒且不推进 emit 状态（阶段 3 在 decide 消费）。
+   */
+  minNudgeTokens?: number;
 }
 
 /** 设计 §12 默认值表，逐项一致。 */
@@ -45,7 +56,25 @@ export const DEFAULT_PLUGIN_CONFIG: Readonly<PluginConfig> = Object.freeze({
   deferThreshold: 3,
   maxDeferBackoff: 8,
   promptLocale: 'auto',
+  minCandidateTokens: 300,
+  minNudgeTokens: 2000,
 });
+
+/** token 下限键名（`resolveTokenFloor` 的分发面）。 */
+export type TokenFloorKey = 'minCandidateTokens' | 'minNudgeTokens';
+
+/**
+ * token 下限唯一归一点（P1 设计 §9，评审 I-9）：配置解析是
+ * `{...DEFAULT, ...raw}` 覆盖语义，显式 `undefined`/非有限/非正会覆盖默认
+ * 并造成永久静默，故消费点统一经此净化：非有限或 ≤0 回该键默认值。
+ * `enabled` 关闭时两键不读（调用方门控）。
+ */
+export function resolveTokenFloor(config: PluginConfig, key: TokenFloorKey): number {
+  const v = config[key];
+  return typeof v === 'number' && Number.isFinite(v) && v > 0
+    ? v
+    : (DEFAULT_PLUGIN_CONFIG[key] as number);
+}
 
 /**
  * 增长计量模式解析器（锚定计量设计 §5.7）：仅字面 `'heuristic'` →

@@ -48,6 +48,8 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 | `deferThreshold` | number | `3` | 文案升级门槛：defer 连续次数达此值后常规提醒插入升级行；不影响增长阈值 |
 | `maxDeferBackoff` | number | `8` | deprecated，保留兼容键：退避退役后不再读取，值不生效、既有配置不失效 |
 | `promptLocale` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 静态文案语言（设计 §7） |
+| `minCandidateTokens` | number | `300` | 单个候选区间 tokens 下限（P1 设计 §9）：低于它的可压段只在提醒的排除汇总中出现、不进候选清单；非有限/非正回默认 300 |
+| `minNudgeTokens` | number | `2000` | 一次提醒的候选总量下限（P1 设计 §9）：常规档候选总量低于它时抑制提醒（紧急档不受约束）；非有限/非正回默认 2000 |
 
 ## 与原生 compaction 的共存建议
 

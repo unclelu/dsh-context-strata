@@ -7,6 +7,7 @@ import {
   decide as decideCore,
   effectiveGrowthThreshold,
   type SessionRuntime,
+  type StepIncrements,
 } from '../../src/core/scheduler.js';
 import {
   mintCalibrateTokens,
@@ -71,7 +72,7 @@ function decide(
   runtime: SessionRuntime,
   config: PluginConfig,
   step: number,
-  increments?: Parameters<typeof decideCore>[4],
+  increments?: StepIncrements,
   ...rest: [pressureRatio?: number, anchorSample?: AnchorSample | null] | []
 ): ReturnType<typeof decideCore> {
   // rest 长度区分「显式传 undefined」与「漏传」：显式 undefined 直通核心（紧急档不触发），
@@ -79,15 +80,8 @@ function decide(
   // anchorSample 同理：rest 长度 >1 时直通（含显式 undefined=未接线跳过），漏传以 undefined 传入核心。
   const pressureRatio = rest.length > 0 ? rest[0] : derivePressureRatio(snapshot);
   const anchorSample = rest.length > 1 ? rest[1] : undefined;
-  return decideCore(
-    snapshot,
-    runtime,
-    config,
-    step,
-    increments,
-    pressureRatio,
-    anchorSample,
-  );
+  // P1 §6.1：核心签名收为 DecideInputs 对象；本包装保留旧位置形态（139 处调用不动）。
+  return decideCore(snapshot, runtime, config, step, { increments, pressureRatio, anchorSample });
 }
 
 const ANCHOR: PluginConfig = { ...BASE, growthMeasurement: 'anchor' };
@@ -1104,5 +1098,25 @@ describe('computeAnchorDelta pure function (§5.5 A/B table, status single sourc
     expect(
       computeAnchorDelta(anchorSample(10100, 'usage', 9, 1), { prevStep, prevKind: 'usage', prevLogRevision: 1 }, 1100),
     ).toBe(100);
+  });
+});
+
+describe('DecideInputs 对象入参等价（P1 §6.1）', () => {
+  it('对象入参、旧位置包装、本文件包装三路结果逐字段相同', () => {
+    const rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
+    const inc = { modelStepsCompleted: 1 };
+    const viaObject = decideCore(snap(1200, 100000), rt, BASE, 20, {
+      increments: inc,
+      pressureRatio: undefined,
+    });
+    const viaWrapper = decide(snap(1200, 100000), rt, BASE, 20, inc, undefined);
+    expect(viaObject).toEqual(viaWrapper);
+    // 锚定样本三态：null（采样缺失轮）仍走 alt 推进并落链，与 undefined（未接线跳过）不同——
+    // 对象缺省 ≡ undefined 的语义由 wrapper 直通路径锁定，此处只钉 null 的落链事实。
+    const anchorRt = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
+    const viaNull = decideCore(snap(1200, 100000), anchorRt, ANCHOR, 20, { anchorSample: null, pressureRatio: 0 });
+    expect(viaNull.newRuntime.anchorPrevStepTokens).toBe(1200);
+    const viaUndefined = decideCore(snap(1200, 100000), anchorRt, ANCHOR, 20, { pressureRatio: 0 });
+    expect(viaUndefined.newRuntime.anchorPrevStepTokens).toBeUndefined();
   });
 });
