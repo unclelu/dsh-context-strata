@@ -190,8 +190,6 @@ export async function installStrata(
         locale,
         streak: newRuntime.defer.streak,
         growthTokens: triggerGrowth !== undefined ? Math.max(0, triggerGrowth) : undefined,
-        // 首提醒变体（nudgeCount 含本轮递增，恰为 1 即会话首个 emit）
-        firstReminder: newRuntime.nudgeCount === 1,
       });
       try {
         const message = createUserMessage({

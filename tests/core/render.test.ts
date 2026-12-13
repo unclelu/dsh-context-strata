@@ -194,17 +194,16 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
 
-  it('首提醒变体：firstReminder=true 用「自会话开始以来」、后续用「自上次提醒以来」（次数不入标题，数值同式填充）', () => {
+  it('标题不再区分首/后续：统一「增长约 {growth} tokens」，不含相对时间表述', () => {
     const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
-    const firstZh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 51000, firstReminder: true });
-    expect(firstZh).toContain('自会话开始以来增长约 51000 tokens');
-    expect(firstZh).not.toContain('自上次提醒以来');
-    const laterZh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 51000 });
-    expect(laterZh).toContain('自上次提醒以来增长约 51000 tokens');
-    expect(laterZh).not.toContain('自会话开始以来');
-    const firstEn = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', growthTokens: 51000, firstReminder: true });
-    expect(firstEn).toContain('growth since the session start is about 51000 tokens');
-    expect(firstEn).not.toContain('since the last reminder');
+    const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', growthTokens: 51000 });
+    expect(zh).toContain('增长约 51000 tokens');
+    expect(zh).not.toContain('自会话开始以来');
+    expect(zh).not.toContain('自上次提醒以来');
+    const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', growthTokens: 51000 });
+    expect(en).toContain('growth is about 51000 tokens');
+    expect(en).not.toContain('since the last reminder');
+    expect(en).not.toContain('session start');
   });
 
   it('含当前压力总量，但不含窗口与占比（常规档按增长量触发）', () => {
@@ -227,9 +226,9 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
     expect(b2Line).toContain('protected');
   });
 
-  it('含「一次 context_compress 批量提交」要点与下一步生效口径', () => {
+  it('含 context_compress 提示与下一步生效口径（提交提示行已移除，批量口径只归常驻 section）', () => {
     expect(text).toContain('context_compress');
-    expect(text.toLowerCase()).toMatch(/batch|one (call|submit)|一次/);
+    expect(text).not.toContain('Submit the consumed ranges');
     expect(text.toLowerCase()).toMatch(/next step|下一步/);
   });
 
@@ -566,7 +565,7 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与子集口
 });
 
 describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定同源 summaryFloorChars）', () => {
-  it('含 footer 行且行内数字 = summaryFloorChars(可压总量)（同源函数算期望、逐字断言）；位置在块清单后、submitHint 前', () => {
+  it('含 footer 行且行内数字 = summaryFloorChars(可压总量)（同源函数算期望、逐字断言）；位置在块清单后、生效提示前，且不再追加提交提示句', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
     const protectedIds = computeProtectedBlocks(snap, cfg);
@@ -579,9 +578,12 @@ describe('renderNudgeList 摘要长度 footer（G6 契约前移：与门判定�
     expect(zh).toContain(expectedZh);
     const zhLines = zh.split('\n');
     const footerIdx = zhLines.findIndex((l) => l.includes('摘要长度参考'));
-    const submitIdx = zhLines.findIndex((l) => l.includes('已消费完的区间用一次 context_compress 批量提交'));
+    const effectiveIdx = zhLines.findIndex((l) => l.includes('本提醒自下一步起生效'));
     expect(footerIdx).toBeGreaterThanOrEqual(0);
-    expect(submitIdx).toBeGreaterThan(footerIdx);
+    expect(effectiveIdx).toBeGreaterThan(footerIdx);
+    expect(zh).not.toContain('未消费完的保留');
+    expect(zh).not.toContain('拿不准的区间保留');
+    expect(zh).not.toContain('已消费完的区间可以先提交');
 
     const expectedEn = `Summary length reference: compressing everything needs about ${summaryFloorChars(compressible)} characters (scale proportionally for subsets; see the context_compress tool description for the floor formula).`;
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en' });

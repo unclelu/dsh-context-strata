@@ -573,8 +573,8 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
 
       expect(calls.length).toBeGreaterThanOrEqual(4);
       // nudge 由 pre-step2 发出 -> step3 请求可见（S5 落点 +1 步）。
-      // 判别串用 nudge 提交行（静态 section 也含 context_compress 字面，必须避开）。
-      const NUDGE_MARKER = 'Submit the consumed ranges in one batched context_compress call (partial submission is fine — keep uncertain ranges); unconsumed ranges stay, and originals can be fetched back verbatim by hN.';
+      // 判别串用 nudge 生效提示行（静态 section 也含 context_compress 字面，必须避开）。
+      const NUDGE_MARKER = 'This reminder takes effect from the next step.';
       const joined = calls.map((c) => c.messages.join('\n'));
       expect(joined[0]).not.toContain(NUDGE_MARKER);
       expect(joined[1]).not.toContain(NUDGE_MARKER);

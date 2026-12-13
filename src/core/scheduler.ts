@@ -124,12 +124,6 @@ export interface SessionRuntime {
   anchorResyncPending?: boolean;
   /** kind 翻转累计次数（仅样本轮计数）。 */
   anchorFlipCount?: number;
-  /**
-   * 提醒发出总次数：常规/紧急两档 emit 时各 +1，只增不清零（compress/模式
-   * 切换不重置）。仅供 nudge 标题选首提醒变体（计数==1 时用「自会话开始
-   * 以来」表述），次数值本身不出现在任何文案中；会话新建运行态时归零。
-   */
-  nudgeCount: number;
 }
 
 /**
@@ -182,7 +176,6 @@ export function createSessionRuntime(
     emergencySuppressArmed: false,
     lastNudgeStep: step - config.nudgeCooldownSteps,
     defer: { streak: 0 },
-    nudgeCount: 0,
     configSnapshot: Object.freeze({ ...config }),
   };
 }
@@ -310,10 +303,9 @@ export function decide(
   const total = snapshot.meter.stepTokens;
   const meterValid = typeof total === 'number' && Number.isFinite(total);
 
-  let baseline: StepTokens = runtime.stepBaselineTokens;
-  let lastNudgeStep = runtime.lastNudgeStep;
-  let nudgeCount = runtime.nudgeCount;
-  let streak = runtime.defer.streak;
+    let baseline: StepTokens = runtime.stepBaselineTokens;
+    let lastNudgeStep = runtime.lastNudgeStep;
+    let streak = runtime.defer.streak;
   let pending: PendingNudge | undefined =
     runtime.defer.pending !== undefined ? { ...runtime.defer.pending } : undefined;
   const armedAtEntry = runtime.emergencySuppressArmed === true;
@@ -474,7 +466,6 @@ export function decide(
       stepBaselineTokens: baseline,
       emergencySuppressArmed: suppressArmed,
       lastNudgeStep,
-      nudgeCount,
       defer: {
         streak,
         ...(pending !== undefined ? { pending: { ...pending } } : {}),
@@ -532,7 +523,6 @@ export function decide(
     // （步进基线取 max 而锚定 prev 取当前，两轨自此分叉续行）。
     if (anchorSample !== undefined) anchorGrowthTokens = 0;
     lastNudgeStep = step;
-    nudgeCount += 1;
     pending = { step, turn: snapshot.openTurn };
     return build(decision, triggerGrowth);
   };
