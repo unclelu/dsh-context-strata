@@ -1,23 +1,25 @@
 /**
- * 块身份回显（2026-12-12 块引用身份化设计 B2/B3.1/B4）。
+ * 块身份回显（2026-12-12 块引用身份化设计 B2/B3.1/B4；2026-12-13 seq 记号统一）。
  *
  * `bN` 是位置坐标：块表增长或压缩后同一块会换号，模型记忆里的号会指向别的
  * 块，而回执照常 `ok`——压缩收益静默丢失。因此凡引用块的地方都成对给出
- * 「位置 + 身份」：位置用于定位，身份（id + seq 跨度 + 种类 + tokens）用于
- * 核对。本模块只做纯格式化与纯切分派生，零快照依赖、零宿主 import。
+ * 「位置 + 身份」：位置用于定位，身份（id + seq 集合 + 种类 + tokens）用于
+ * 核对。本模块只做纯格式化与纯切分派生，零快照依赖、零宿主 import；
+ * seq 文案一律经 `seqref`（集合语义与范围语义的唯一出口）。
  */
+import { seqLabel, spanLabel } from './seqref.js';
 import type { SurfaceBlock } from './types.js';
 
 /** 单块身份三元组：`b5(seq 18..20, assistant, 2682 tokens)`。 */
 export function blockIdentity(block: SurfaceBlock): string {
-  const seqs = block.seqs;
-  const seqLabel = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : 'no seqs';
-  return `${block.id}(${seqLabel}, ${block.kind}, ${block.tokens} tokens)`;
+  return `${block.id}(${seqLabel(block.seqs)}, ${block.kind}, ${block.tokens} tokens)`;
 }
 
 /**
- * 区间身份：单块走 `blockIdentity`；多块给出端点与聚合三元组
- * `b5..b9(seq 18..40, 11711 tokens, 5 blocks)`；空切片给出 `(no blocks)`。
+ * 区间身份：单块走 `blockIdentity`（集合语义）；多块给出端点与聚合三元组
+ * `b5..b9(span 18..40 nodes=7, 11711 tokens, 5 blocks)`——多块时不再声称
+ * 「首块首 seq 到末块末 seq」这一连续区间（中间可能夹着别的块），只报并集
+ * 覆盖的范围与节点个数；空切片给出 `(no blocks)`。
  */
 export function rangeIdentity(blocks: readonly SurfaceBlock[]): string {
   if (blocks.length === 0) return '(no blocks)';
@@ -25,9 +27,8 @@ export function rangeIdentity(blocks: readonly SurfaceBlock[]): string {
   if (blocks.length === 1) return blockIdentity(first);
   const last = blocks[blocks.length - 1];
   const total = blocks.reduce((sum, b) => sum + b.tokens, 0);
-  const firstSeq = first.seqs.length > 0 ? first.seqs[0] : 0;
-  const lastSeq = last.seqs.length > 0 ? last.seqs[last.seqs.length - 1] : 0;
-  return `${first.id}..${last.id}(seq ${firstSeq}..${lastSeq}, ${total} tokens, ${blocks.length} blocks)`;
+  const union = blocks.flatMap((b) => b.seqs);
+  return `${first.id}..${last.id}(${spanLabel(union, 'nodes')}, ${total} tokens, ${blocks.length} blocks)`;
 }
 
 /**

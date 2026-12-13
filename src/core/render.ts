@@ -19,6 +19,7 @@ import {
   type PromptLocale,
 } from '../prompt/text.js';
 import { effectiveGrowthThreshold, type DeferState, type SessionRuntime } from './scheduler.js';
+import { seqLabel, spanLabel } from './seqref.js';
 import { policyFor } from './standing-policy.js';
 import type { Snapshot, SurfaceBlock, SurfaceBlockId } from './types.js';
 import { summaryFloorChars } from './types.js';
@@ -217,10 +218,8 @@ function blockBase(
   block: SurfaceBlock,
   texts: { tierLabel: string; tokensUnit: string },
 ): string {
-  const seqs = block.seqs;
-  const seqRange = seqs.length > 0 ? `seq ${seqs[0]}..${seqs[seqs.length - 1]}` : '';
   const tier = block.kind === 'checkpoint' && block.tier > 0 ? ` ${texts.tierLabel}=${block.tier}` : '';
-  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqRange})`;
+  return `${block.id} [${block.kind}] ${block.tokens} ${texts.tokensUnit}${tier} (${seqLabel(block.seqs)})`;
 }
 
 function blockLine(
@@ -451,8 +450,8 @@ export function renderStatus(
   } else {
     lines.push(`${s.transactionsLabel}:`);
     for (const tx of recent) {
-      const seqs = tx.shadowedSeqs;
-      const range = seqs.length > 0 ? `seq ${Math.min(...seqs)}..${Math.max(...seqs)}` : UNKNOWN_TEXT;
+      // 数的是影子集合元素个数（可能含非节点 seq），故单位用 `seqs` 而非 `nodes`。
+      const range = tx.shadowedSeqs.length > 0 ? spanLabel(tx.shadowedSeqs, 'seqs') : UNKNOWN_TEXT;
       const released = tx.shadowedTokenCount !== undefined ? String(tx.shadowedTokenCount) : UNKNOWN_TEXT;
       lines.push(` ${tx.compactionId} ${range} · ${s.releasedLabel} ${released} [${tx.origin}]`);
     }

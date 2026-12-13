@@ -250,6 +250,15 @@ export interface GateResult {
 }
 
 /**
+ * `span` 形态的计数单位（2026-12-13 seq 记号统一设计）。
+ *
+ * `nodes`：块内 surface 节点 seq 的个数（压缩范围、块身份聚合用）；
+ * `seqs`：抄自宿主事件的影子 seq 集合元素个数（原生事务台账用——那种来源
+ * 可能含非节点 seq，标成 `nodes` 即为不实）。
+ */
+export type SeqCountUnit = 'nodes' | 'seqs';
+
+/**
  * `context_compress` 的单个区间入参（设计 §8.1；Task 7 定义、Task 8 消费）。
  * `fromBlock`/`toBlock` 为 surface 块号（`bN`，当次快照内有效，G8 裁决新鲜度）；
  * `topic` 若给出，由 txbuilder 以标题行拼在摘要文本头部（§8.1），门不消费；
@@ -261,10 +270,14 @@ export interface CompressRangeInput {
   topic?: string;
   summary: string;
   /**
-   * 身份校验（B2，2026-12-12）：模型可附一个它认为必须落在本范围内的事件
-   * seq。门 G8 校验该 seq 是否落在本范围解析块的 seq 并集内，否则回
+   * 身份校验（B2，2026-12-12；2026-12-13 统一口径）：模型可附一个它认为必须
+   * 落在本范围内的事件 seq——须是**节点 seq**（块内 surface 节点的事件 seq）。
+   * 门 G8 校验该 seq 是否属于本范围解析出的任一块的节点集合，否则回
    * `RANGE_IDENTITY_MISMATCH` 并列出实际解析出的块身份——用来接住「记忆里的
-   * bN 已漂移到别的块」这类静默压错。缺省不校验。
+   * bN 已漂移到别的块」这类静默压错。注意块身份里 `seq A..B` 打的是节点集合
+   * （不连续时写 `seq [A,B]`），`span A..B` 只是范围描述，两者之间可能夹着
+   * `tool/call`、`step/*`、`job/*` 这类非节点事件——**跨度不等于集合**，不能
+   * 据跨度推断成员。缺省不校验。
    */
   expectSeq?: number;
   /**

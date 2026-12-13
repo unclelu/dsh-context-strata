@@ -500,12 +500,15 @@ const gateG8: Gate = {
     }
     // B2 身份校验：模型附带的「必须落在此范围内」的 seq 与解析结果不符 → 拒，
     // 并回显实际解析出的块身份（这是唯一能让模型发现自己记错块号的通道）。
+    // 2026-12-13：断言句改说「不是任一解析块的节点 seq」——旧文案
+    // `is not inside b6..b29(seq 43..161, …)` 把被拒的 seq 圈进了自称的范围里，
+    // 而块内节点集合是稀疏的（中间夹 tool/call、step/*、job/*，不进块）。
     const expectSeq = ctx.range.expectSeq;
     if (expectSeq === undefined || inverted || blocks.length === 0) return outcome();
     if (blocks.some((b) => b.seqs.includes(expectSeq))) return outcome();
     return outcome([fail(
       'RANGE_IDENTITY_MISMATCH',
-      `range ${ctx.rangeIndex} identity mismatch: expectSeq ${expectSeq} is not inside ${rangeIdentity(blocks)}; resolved blocks: ${blocks.map(blockIdentity).join(', ')}`,
+      `range ${ctx.rangeIndex} identity mismatch: expectSeq ${expectSeq} is not a node seq of any resolved block; resolved range ${rangeIdentity(blocks)}; resolved blocks: ${blocks.map(blockIdentity).join(', ')}`,
       true,
     )]);
   },

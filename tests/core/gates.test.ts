@@ -359,7 +359,7 @@ describe('G5 尾区保护', () => {
     expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED');
     const f = failuresOf(r).find((x) => x.gate === 'G5');
     expect(f?.result.retryable).toBe(false);
-    expect(f?.result.detail).toContain('b3(seq 4..4, checkpoint');
+    expect(f?.result.detail).toContain('b3(seq 4, checkpoint');
   });
 
   it('尾块为检查点、preserve=1 时前一块 user 仍受保护（检查点不占 K 名额，复审 M-3 判别构型）', () => {
@@ -453,7 +453,8 @@ describe('G5 尾区保护', () => {
     expect(g5?.result.code).toBe('HARD_PROTECTED');
     expect(g5?.result.retryable).toBe(false);
     expect(g5?.result.detail).toContain('b2');
-    expect(g5?.result.detail).not.toContain('b0(seq'); // 旧块可压，不出现在违规名单
+    // 旧块可压，不出现在违规名单（身份串三形：seq / seq [..] / span ... 都算出现）
+    expect(g5?.result.detail).not.toMatch(/b0\((seq|span|no seqs)/);
     expect(g5?.result.detail).toContain('legal sub-ranges: b0..b1');
   });
 
@@ -512,8 +513,8 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
     const f = failuresOf(r).find((x) => x.gate === 'G5');
     expect(f?.result.code).toBe('TAIL_PROTECTED');
     expect(f?.result.retryable).toBe(true);
-    expect(f?.result.detail).toContain('b2(seq 3..3, user, 100 tokens)');
-    expect(f?.result.detail).toContain('b3(seq 4..4, user, 100 tokens)');
+    expect(f?.result.detail).toContain('b2(seq 3, user, 100 tokens)');
+    expect(f?.result.detail).toContain('b3(seq 4, user, 100 tokens)');
     expect(f?.result.detail).toContain('needs 1..2 more non-checkpoint block(s)');
     expect(f?.result.detail).toContain('force:true');
     const forced = runGates(fiveUsers(), [{ ...range('b2', 'b3'), force: true }], c);
@@ -531,7 +532,7 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
     const f = failuresOf(r).find((x) => x.gate === 'G5');
     expect(f?.result.code).toBe('HARD_PROTECTED');
     expect(f?.result.retryable).toBe(false);
-    expect(f?.result.detail).toContain('b1(seq 2..2, standing, 100 tokens)');
+    expect(f?.result.detail).toContain('b1(seq 2, standing, 100 tokens)');
     expect(f?.result.detail).toContain('cannot be forced');
   });
 
@@ -579,9 +580,38 @@ describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
     expect(f?.result.code).toBe('RANGE_IDENTITY_MISMATCH');
     expect(f?.result.retryable).toBe(true);
     expect(f?.result.detail).toContain('expectSeq 9');
-    expect(f?.result.detail).toContain('b1..b2(seq 2..3, 200 tokens, 2 blocks)');
-    expect(f?.result.detail).toContain('b1(seq 2..2, user, 100 tokens)');
-    expect(f?.result.detail).toContain('b2(seq 3..3, user, 100 tokens)');
+    expect(f?.result.detail).toContain('resolved range b1..b2(span 2..3 nodes=2, 200 tokens, 2 blocks)');
+    expect(f?.result.detail).toContain('b1(seq 2, user, 100 tokens)');
+    expect(f?.result.detail).toContain('b2(seq 3, user, 100 tokens)');
+  });
+
+  it('断言句只说「不是任一解析块的节点 seq」，不再声称「不在范围内」（跨度含非节点事件）', () => {
+    const detail = failuresOf(runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 9 }], c))
+      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+    expect(detail).toContain('is not a node seq of any resolved block');
+    expect(detail).not.toContain('is not inside');
+  });
+
+  it('块内节点稀疏时回显集合：不接受被跨度圈进来的 90', () => {
+    const snap = makeSnap([
+      { kind: 'user', seqs: [80] },
+      { kind: 'assistant', seqs: [89, 91] },
+    ]);
+    const detail = failuresOf(runGates(snap, [{ ...range('b1', 'b1'), expectSeq: 90 }], c))
+      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+    expect(detail).toContain('expectSeq 90 is not a node seq of any resolved block');
+    expect(detail).toContain('b1(seq [89,91], assistant, 100 tokens)');
+    expect(detail).not.toContain('89..91');
+  });
+
+  it('24 块大区间：范围计数与逐块身份齐给（真实拒收形态同量级）', () => {
+    const snap = makeSnap(
+      Array.from({ length: 24 }, (_, i) => ({ kind: 'user' as const, seqs: [i + 1] })),
+    );
+    const detail = failuresOf(runGates(snap, [{ ...range('b0', 'b23'), expectSeq: 99 }], c))
+      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+    expect(detail).toContain('resolved range b0..b23(span 1..24 nodes=24, 2400 tokens, 24 blocks)');
+    expect(detail.split(' tokens)').length - 1).toBe(24);
   });
 
   it('不可解析区间只报 STALE_REF，不叠报身份不一致', () => {

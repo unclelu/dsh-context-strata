@@ -58,7 +58,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       + 'in this session — 0 means that path was never used), '
       + 'landed compressions, recent compress transactions and lock state. '
       + 'Missing fields are reported as unknown. '
-      + 'By default it also lists the block table (every non-checkpoint block with its seq span, '
+      + 'By default it also lists the block table (every non-checkpoint block with its node seqs, '
       + 'kind, tokens and protection level, plus the latest checkpoint; earlier checkpoints are '
       + 'collapsed to a count) so you can verify a bN before compressing it: pass blocks:"all" '
       + 'to list every block, blocks:"none" to omit the table.',

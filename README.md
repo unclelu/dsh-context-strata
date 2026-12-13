@@ -73,7 +73,17 @@ Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/ind
 
 ## 文档地图
 
-- 设计文档（规格、决策、未决项）：[docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md](docs/superpowers/specs/2026-12-10-dsh-context-strata-design.md)（本地文件，不入库）
-- 实施计划：[docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md](docs/superpowers/plans/2026-12-10-dsh-context-strata-implementation-plan.md)（本地文件，不入库）
+入库文档只有本文件。其余均为本地件（`.gitignore` 已收口），按用途分放：
 
-已知后续议题（设计 §16 风险册 / §8.5 注记，均为已登记未决项）：发布前——公开发布/分发面定案（个人 link 使用面已定案，见上）；后续优化——heal 全局重折成本（框架级整表捕获钩子）、投影 clone O(N²)（约 20k 事件阈值时改造）、Snapshot 逐 seq 计数根治（G1 镜像盲区等同根项）、列表形 ref（批量 retrieve 参数）、`net` 复算与块号代际校验、`enabled` 注册面真总开关、`context_status` 失败回执形状统一。
+| 想知道什么 | 去哪 |
+|---|---|
+| 下一步做什么、被什么卡住、哪些要人拍板 | `HANDOVER.md`（未决项与恢复点） |
+| 验收怎么判、每项现在什么状态、样本与取证原文 | `docs/acceptance/ACCEPTANCE.md` |
+| 已结项的线做了什么、提交哈希与结项口径 | `docs/HISTORY.md` |
+| 踩过的坑、再犯时先查什么 | `LESSONS.md` |
+| 设计规格与理由、错误码、风险册 | `docs/superpowers/specs/` |
+| 某条线怎么一步步实施 | `docs/superpowers/plans/` |
+| 探针实测数字 / 源码研究候选 | `docs/probes/`、`docs/research/` |
+| 任务台账与评审 | `.superpowers/`；原始日志在 `evidence/` |
+
+目录全貌与每份文档一句话说明见 `docs/README.md`。后续议题与风险不再在此复述——一处在 `HANDOVER.md` 的议题索引，一处在主设计 §16 风险册，两处都改才不漂移。

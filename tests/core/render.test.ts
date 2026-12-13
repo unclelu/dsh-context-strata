@@ -689,7 +689,7 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
   it('缺省 relevant：列全部非检查点块 + 最新检查点，更早检查点折叠为计数', () => {
     const snap = twoCheckpointSnapshot();
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
-    expect(text).toContain('block table (bN positions drift; check seq/kind before compressing):');
+    expect(text).toContain('block table (bN positions drift; check node seqs/kind before compressing):');
 
     const cps = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint');
     expect(cps.length).toBe(2);
@@ -777,7 +777,7 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
   it('zh 档标签齐备（块表标题 / 两级标记 / 折叠句）', () => {
     const snap = twoCheckpointSnapshot();
     const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
-    expect(text).toContain('块表（bN 位置会漂移，压前先核对 seq/种类）');
+    expect(text).toContain('块表（bN 位置会漂移，压前先核对 node seqs/种类）');
     expect(text).toContain('另有 1 个更早的检查点已折叠（blocks:all 全列）');
     const latest = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').pop();
     expect(text).toContain(`${latest?.id} [checkpoint]`);
@@ -792,5 +792,80 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(nudge).not.toContain('block table');
     expect(nudge).not.toContain('cannot force');
     expect(nudge).not.toContain('force-able');
+  });
+});
+
+describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出口）', () => {
+  const rt = runtimeWith({});
+  const snapOf = (events: Ev[]) =>
+    buildSnapshot(reduceEvents(events), {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+
+  it('块表：块内节点不连续（中间夹 tool/call）时列集合，不报首末跨度', () => {
+    const snap = snapOf([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-alpha '.repeat(4)),
+      makeAssistant(2, 'assistant-beta '.repeat(8)),
+      makeToolCall(3, 1, 'read_file'),
+      makeToolResult(4, 'tool-result '.repeat(4)),
+    ]);
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    expect(text).toContain('(seq [2,4])');
+    expect(text).not.toContain('(seq 2..4)');
+  });
+
+  it('块表：节点连续时仍写裸跨度（不让人人带方括号）', () => {
+    const snap = snapOf([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-alpha '.repeat(4)),
+      makeAssistant(2, 'assistant-beta '.repeat(8)),
+      makeToolResult(3, 'tool-result '.repeat(4)),
+    ]);
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en', blocks: 'all' });
+    expect(text).toContain('(seq 2..3)');
+    expect(text).not.toContain('(seq [2,3])');
+  });
+
+  it('最近压缩事务行：数 shadowed 集合元素个数，形如 span A..B seqs=N', () => {
+    const snap = snapOf([
+      makeSystem(0, 'sys!'),
+      makeUser(1, 'user-alpha '.repeat(4)),
+      makeAssistant(2, 'assistant-beta '.repeat(8)),
+      makeToolCall(3, 1, 'read_file'),
+      makeToolResult(4, 'tool-result '.repeat(4)),
+      makeCompactionStart(5, 'native:c1', 1),
+      makeSummary(6, 'native:c1', [1, 4], 900),
+      makeCompactionEnd(7, 'native:c1', 1),
+    ]);
+    const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
+    expect(text).toContain('span 1..4 seqs=2');
+    expect(text).not.toContain('seq 1..4 · ');
+  });
+
+  it('块表：块内无节点（空集合）写 (no seqs)，绝不退化成空括号 ()', () => {
+    // 空集合块只能由「检查点覆盖但无节点」这一路产生，事件流里不易造，故按显示层口径直接给块。
+    const snap = snapOf([makeSystem(0, 'sys!'), makeUser(1, 'user-alpha '.repeat(4))]);
+    const empty = {
+      ...snap.surfaceBlocks[0]!,
+      id: 'b9' as const,
+      kind: 'unknown' as const,
+      seqs: [] as number[],
+      tokens: 42,
+    };
+    const text = renderStatus({ ...snap, surfaceBlocks: [empty] }, rt, CONFIG, { locale: 'en', blocks: 'all' });
+    expect(text).toContain('b9 [unknown] 42 tokens (no seqs)');
+    expect(text).not.toMatch(/\(\s*\)/);
+  });
+
+  it('块表：节点稀疏且超过上限时退成范围形态并带节点计数', () => {
+    const events: Ev[] = [makeSystem(0, 'sys!'), makeUser(1, 'user-alpha '.repeat(4)), makeAssistant(10, 'assistant '.repeat(6))];
+    for (let i = 0; i < 6; i++) {
+      events.push(makeToolCall(11 + i * 2, i + 1, 'read_file'), makeToolResult(12 + i * 2, 'tool-result '.repeat(3)));
+    }
+    const text = renderStatus(snapOf(events), rt, CONFIG, { locale: 'en', blocks: 'all' });
+    expect(text).toContain('(span 10..22 nodes=7)');
+    expect(text).not.toContain('(seq [10,12,14,16,18,20,22])');
   });
 });
