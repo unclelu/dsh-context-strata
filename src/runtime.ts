@@ -46,16 +46,21 @@ export class SessionRuntimeStore {
    * 取已有运行态；不存在时以首次观测的配置与步进计量新建（基线 = 首次
    * 步进计量，品牌类型强制口径，§10 防洪水）。已存在时
    * `config`/`initialStepTokens`/`step` 入参被忽略（配置冻结语义，§10）。
+   *
+   * `seed` 为持久化快照恢复出的续行运行态（锚定状态持久化设计 §5.1）：
+   * 仅在该 session 进程内尚无运行态时采用；已存在时一律以内存态为准
+   * （同 session 并发首步的竞态由入口层的「await 后重查」兜底）。
    */
   getOrCreate(
     sessionId: string,
     config: PluginConfig,
     initialStepTokens: StepTokens,
     step: number,
+    seed?: SessionRuntime,
   ): SessionRuntime {
     const existing = this.#sessions.get(sessionId);
     if (existing !== undefined) return existing;
-    const created = createSessionRuntime(config, initialStepTokens, step);
+    const created = seed ?? createSessionRuntime(config, initialStepTokens, step);
     this.#sessions.set(sessionId, created);
     return created;
   }

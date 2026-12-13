@@ -27,6 +27,12 @@ import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } fr
 import { renderNudgeList } from './core/render.js';
 import { decide, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
+import {
+  acceptSnapshot,
+  AnchorStore,
+  runtimeFromSnapshot,
+  type PersistedAnchorSnapshot,
+} from './host/anchor-store.js';
 import { STRATA_NUDGE_SOURCE } from './host/sources.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
@@ -38,6 +44,7 @@ import { createContextStatusTool } from './tools/status.js';
 export interface StrataInstallation {
   adapter: HostAdapter;
   store: SessionRuntimeStore;
+  anchorStore: AnchorStore;
   config: PluginConfig;
   handlePreStep(payload: any, next: any): Promise<any>;
   dispose(): Promise<void>;
@@ -52,6 +59,8 @@ export async function installStrata(
   const adapter = new HostAdapter(ctx);
   await adapter.registerProjectionUnit();
   const store = new SessionRuntimeStore();
+  // 锚定状态持久化（可选服务；缺失时 AnchorStore 内部降级为易失）
+  const anchorStore = new AnchorStore(ctx, config);
   const cleanups: Array<() => unknown> = [];
 
   // 会话销毁回收易失态（Important-2）：session/disposed 的 payload 为 Session
@@ -121,12 +130,48 @@ export async function installStrata(
     // 结构修复定案（2026-12-11）：子会话同权调度——不按会话类型分流，
     // subagent/fork/普通会话同走本路径（基线恒以步进口径建）。
 
+    const sessionId = String(session.id);
+
+    // 恢复（锚定状态持久化设计 §5.1）：进程内首次遇到该会话时异步读一次
+    // 快照；这是本流程唯一的 await，且必须发生在 getSnapshot/采样之前——
+    // getSnapshot → sampleAnchor → decide 之间不得插 await（同尾一致性前提）。
+    let runtime = store.get(sessionId);
+    let seed: PersistedAnchorSnapshot | undefined;
+    if (runtime === undefined) {
+      seed = await anchorStore.loadOnce(sessionId);
+      // await 期间同 session 可能已被另一 pre-step 建链：以内存态为准。
+      runtime = store.get(sessionId);
+    }
+
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
     if (isGateFailure(snapshotResult)) return;
     const snapshot = snapshotResult;
 
-    const sessionId = String(session.id);
-    const runtime = store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
+    // 采样门控（锚定计量 §5.1/§5.7）：已有运行态用其冻结配置，恢复候选轮
+    // 用当前配置（seed 恢复后 configSnapshot 按当前配置重新冻结，§5.3）；
+    // 至多一次 measure，且采样在 decide/校准快照之间保持同步。
+    const gatingConfig = runtime?.configSnapshot ?? config;
+    const anchorSample =
+      gatingConfig.enabled && resolveGrowthMeasurement(gatingConfig) === 'anchor'
+        ? adapter.sampleAnchor(session)
+        : undefined;
+
+    // 守卫（§5.2 六条）：全过才恢复；任一不过丢弃整条记录、从头建链。
+    let restored: SessionRuntime | undefined;
+    if (
+      runtime === undefined
+      && seed !== undefined
+      && acceptSnapshot(seed, anchorSample, snapshot.counts)
+    ) {
+      restored = runtimeFromSnapshot(seed, config, snapshot.meter.stepTokens);
+    }
+    runtime = store.getOrCreate(
+      sessionId,
+      config,
+      snapshot.meter.stepTokens,
+      snapshot.counts.modelStepsCompleted,
+      restored,
+    );
 
     // M-1：累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
     // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
@@ -149,15 +194,6 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    // 锚定采样门控（锚定计量 §5.1/§5.7）：会话冻结配置 enabled 且解析模式为
-    // anchor 时采样（样本或 null）传入 decide，其余情形传 undefined 整步
-    // 跳过锚定轨（heuristic 模式零采样、零额外 measure 成本）。
-    // 同步不变式：getSnapshot 与 sampleAnchor 均为同步求值，其间及至 decide/
-    // calibrate 快照构建不得插入 await（同尾一致性前提，§5.2/§5.5 守卫条）。
-    const anchorSample =
-      runtime.configSnapshot.enabled && resolveGrowthMeasurement(runtime.configSnapshot) === 'anchor'
-        ? adapter.sampleAnchor(session)
-        : undefined;
     const { decision, newRuntime, growthTokens: triggerGrowth } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, increments, adapter.pressureRatio(session), anchorSample);
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
@@ -171,6 +207,17 @@ export async function installStrata(
       deferSkipArmed: armed,
     };
     store.set(sessionId, finalRuntime);
+
+    // 持久化（§4.3）：跳变点立即写，其余 250ms 防抖合并、只写最新值。
+    const resyncFlipped =
+      (runtime.anchorResyncPending === true) !== (finalRuntime.anchorResyncPending === true);
+    anchorStore.save(sessionId, finalRuntime, {
+      immediate:
+        decision !== 'none'
+        || increments.compressCompleted > 0
+        || increments.nativeCompressCompleted > 0
+        || resyncFlipped,
+    });
 
     if (decision !== 'none') {
       const locale = resolvePromptLocale(runtime.configSnapshot.promptLocale);
@@ -210,6 +257,7 @@ export async function installStrata(
   return {
     adapter,
     store,
+    anchorStore,
     config,
     handlePreStep,
     async dispose(): Promise<void> {
@@ -217,6 +265,11 @@ export async function installStrata(
       disposed = true;
       for (const fn of cleanups.splice(0)) {
         try { fn(); } catch { /* 清理失败不阻断其余清理 */ }
+      }
+      try {
+        await anchorStore.close();
+      } catch {
+        // 持久化面失败不阻断插件销毁（内部已降级告警）
       }
       store.clear();
       await adapter.dispose();
