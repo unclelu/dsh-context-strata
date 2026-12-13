@@ -113,7 +113,8 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
       const session = agent.session;
 
       // 注册面：两工具对当前 agent 可见；§16 信号面在本栈为阴性（improved 未装）
-      const defNames = (stack.ctx.tools.definitions(agent) as Array<{ name: string }>).map((d) => d.name);
+      // 0.3.0-rc.1：definitions() 已移除，声明面走 getAll(agent)。
+      const defNames = (stack.ctx.tools.getAll(agent) as Array<{ name: string }>).map((d) => d.name);
       expect(defNames).toContain('context_compress');
       expect(defNames).toContain('context_status');
       expect(installation.adapter.isSelectorPrunerPresent(session)).toBe(false);

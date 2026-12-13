@@ -1,7 +1,7 @@
 /**
  * Host-contract probe harness (Task 2 S1–S6 / Task 3 S7–S12, M1 Spike).
  *
- * Loads the installed DSH rc.5 host packages by absolute file URL (the
+ * Loads the installed DSH 0.3.0-rc.1 host packages by absolute file URL (the
  * project intentionally has no host dependencies in package.json) and
  * builds detached in-memory Sessions to exercise the real Session.append /
  * surface / compaction-engine surfaces. No real model is ever called:
@@ -85,16 +85,19 @@ export const performanceNow = (): number =>
 export function loadHost(): Promise<HostBundle> {
   hostPromise ??= (async () => {
     const sessionMod = await import(hostUrl('dsh-session/lib/index.js'));
+    // 0.3.0-rc.1：Session 类与 foldSurface 迁入 @deepseek-ai/dsh-session-store
+    // （dsh-session 只剩接口与纯函数；见升级指南 session-store-package）。
+    const storeMod = await import(hostUrl('dsh-session-store/lib/index.js'));
     const compactionMod = await import(hostUrl('dsh-compaction/lib/index.js'));
     const llmMod = await import(hostUrl('dsh-llm/lib/index.js'));
     const cordisMod = await import(hostUrl('cordis/lib/index.js'));
     const basicMod = await import(hostUrl('dsh-compaction-basic/lib/index.js'));
     const tmMod = await import(hostUrl('dsh-token-meter/lib/index.js'));
     return {
-      Session: sessionMod.Session,
+      Session: storeMod.Session,
       SessionId: sessionMod.SessionId,
       CompactionId: compactionMod.CompactionId,
-      foldSurface: sessionMod.foldSurface,
+      foldSurface: storeMod.foldSurface,
       createUserMessage: llmMod.createUserMessage,
       compactCheckpointSource: compactionMod.compactCheckpointSource,
       isCompactCheckpointSource: compactionMod.isCompactCheckpointSource,
@@ -132,13 +135,37 @@ export interface ProbeSession {
 let probeCounter = 0;
 
 /**
- * Create a detached probe session (no persistence, no Cordis wiring).
+ * Shared detached root for probe sessions (0.3.0-rc.1)：会话须经 sessionData
+ * 构造（Session.create 已移除）。挂 PersistedSessionDataService 且不装持久化
+ * 后端——其 createData 在无 persistence 时返回纯内存数据（宿主源码定案），
+ * 恰合探针「无持久化」语义。ctx 常驻不销毁（数据对象绑定其服务实例）。
+ */
+let detachedCtxPromise: Promise<any> | undefined;
+async function detachedRoot(host: HostBundle): Promise<any> {
+  detachedCtxPromise ??= (async () => {
+    const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
+    const ctx = new host.Context();
+    await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+    // SessionStore 向 sessionData 注册内核状态（requestHeader 等经其求值）：
+    // detached 会话同样需要——否则 session.requestHeader() 恒 undefined，
+    // adapter route 解析回落 agent.options 与真实部署行为分叉。
+    const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
+    await ctx.plugin(storeMod.default ?? storeMod.SessionStore);
+    return ctx;
+  })();
+  return detachedCtxPromise;
+}
+
+/**
+ * Create a detached probe session (no persistence backend).
  * The session starts empty; callers seed events with the helpers below.
  */
 export async function createProbeSession(label = 'probe'): Promise<ProbeSession> {
   const host = await loadHost();
+  const ctx = await detachedRoot(host);
   const unique = `${label}-${Date.now()}-${++probeCounter}`;
-  const session = host.Session.create(host.SessionId(unique));
+  const data = await ctx.sessionData.create(host.SessionId(unique));
+  const session = host.Session.fromData(data, { mode: 'create' });
   return { host, session, label: unique };
 }
 
@@ -171,7 +198,11 @@ export interface ExchangeSeqs {
 export function appendExchange(
   session: any,
   host: HostBundle,
-  opts: { turn: number; step: number; userText: string; assistantText: string },
+  opts: {
+    turn: number; step: number; userText: string; assistantText: string;
+    /** assistant source 路由（0.3.0-rc.1 answered-route 投影按此折叠路由；缺省探针路由） */
+    assistantProvider?: string; assistantModel?: string;
+  },
 ): ExchangeSeqs {
   const user = append1(session, [
     'user/message',
@@ -184,7 +215,12 @@ export function appendExchange(
     {
       turn: opts.turn,
       step: opts.step,
-      message: { role: 'assistant', content: [{ type: 'text', text: opts.assistantText }], source: { kind: 'model' } },
+      // 真实宿主 assistant 消息 source 恒带 provider/model（createAssistantMessage）；
+      // 缺字段时 rc.1 compaction answered-route 折叠会空读崩溃（S6 实测）——保真补齐。
+      message: {
+        role: 'assistant', content: [{ type: 'text', text: opts.assistantText }],
+        source: { kind: 'model', provider: opts.assistantProvider ?? PROBE_PROVIDER, model: opts.assistantModel ?? PROBE_MODEL },
+      },
       stream: [],
     },
     { surfaceOp: 'append' },
@@ -302,7 +338,7 @@ export function appendOurTransaction(
  * tool/call is ignored (no branch), and the scan does NOT stop at
  * session/end-seed (the seed seq is only recorded for the lock check).
  * Review fix C1: the earlier tool/call-aware dual fold was a mislabel —
- * native rc.5 has no tool/call branch.
+ * native has no tool/call branch (0.3.0-rc.1 region.ts 逐行核对一致）。
  */
 export function foldOpenTurn(events: readonly any[]): number | null {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -387,7 +423,13 @@ export async function createProbeEngine(
   opts: { config?: AnyRecord; summaryText?: string; windowTokens?: number } = {},
 ): Promise<ProbeEngineHandle> {
   const ctx = new host.Context();
-  new host.TokenMeter(ctx);
+  // 0.3.0-rc.1：TokenMeter.init 经 sessionProjections 注册投影单元，而注册表
+  // 注入 sessionData——顺序须为 sessionData → registry → TokenMeter。
+  const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
+  await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+  const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+  await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+  await ctx.plugin(host.TokenMeter);
   const summarizeCalls: AnyRecord[] = [];
   const windowTokens = { value: opts.windowTokens ?? 200_000 };
   ctx.llm = {
@@ -431,7 +473,12 @@ export async function createSummarizerProbe(
   opts: { summarizationProvider?: string; summarizationModel?: string; summaryText?: string } = {},
 ): Promise<SummarizerProbeHandle> {
   const ctx = new host.Context();
-  new host.TokenMeter(ctx);
+  // 同 createProbeEngine：sessionData → registry → TokenMeter 前置挂载。
+  const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
+  await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+  const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+  await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+  await ctx.plugin(host.TokenMeter);
   const streamCalls: SummarizerProbeHandle['streamCalls'] = [];
   const summaryText = opts.summaryText ?? 'fake native summary text';
   const gen = (options: AnyRecord) => {
@@ -494,8 +541,11 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   const toolsMod = await imp('dsh-tools/lib/index.js');
   const agentMod = await imp('dsh-agent/lib/index.js');
   const loopMod = await imp('dsh-agent-loop/lib/index.js');
-  const execMod = await imp('dsh-tool-executor-native/lib/index.js');
-  const sessionMod = await imp('dsh-session/lib/index.js');
+  // 0.3.0-rc.1：tool-executor-* 更名为 tool-registry-*（根注册表模型，
+  // 见升级指南 tool-registry-roots）；SessionStore 插件迁入 dsh-session-store。
+  const execMod = await imp('dsh-tool-registry-native/lib/index.js');
+  const storeMod = await imp('dsh-session-store/lib/index.js');
+  const persistedMod = await imp('dsh-session-data-persisted/lib/index.js');
 
   const calls: { messages: string[] }[] = [];
   const gen = (options: AnyRecord) => {
@@ -532,8 +582,12 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   }
 
   const ctx = new host.Context();
+  // 顺序定案（0.3.0-rc.1）：sessionData provider 须先于 session-store 与
+  // session-projection 注册表（两者均注入 sessionData，未挂时不激活）。
+  // 不装持久化后端：会话数据纯内存（persisted 服务无后端时内存降级）。
+  await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+  await ctx.plugin(storeMod.default ?? storeMod.SessionStore);
   await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
-  await ctx.plugin(sessionMod.SessionStore);
   await ctx.plugin(spMod.default ?? spMod.SystemPrompt);
   await ctx.plugin(toolsMod.default ?? toolsMod.ToolsService);
   await ctx.plugin(agentMod.default ?? agentMod.AgentRegistry);
@@ -551,7 +605,7 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
     await ctx.plugin((await imp('dsh-sandbox-policy/lib/index.js')).default);
     await ctx.plugin((await imp('dsh-working-directory/lib/index.js')).default);
     await ctx.plugin((await imp('dsh-ptc-runtime-node/lib/index.js')).default);
-    ptcMod = await imp('dsh-tool-executor-ptc/lib/index.js');
+    ptcMod = await imp('dsh-tool-registry-ptc/lib/index.js');
   } else {
     await ctx.plugin(execMod);
   }
@@ -607,7 +661,10 @@ export async function createMeterStack(host: HostBundle): Promise<{
   dispose: () => Promise<void>;
 }> {
   const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+  const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
   const ctx = new host.Context();
+  // 注册表注入 sessionData：provider 必须先挂（0.3.0-rc.1），否则不激活。
+  await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
   await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
   await ctx.plugin(host.TokenMeter);
   const meter = ctx.tokenMeter;

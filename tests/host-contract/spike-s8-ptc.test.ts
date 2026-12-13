@@ -40,7 +40,8 @@ describe('S8 ptc run_code sub-call reachability', () => {
       genForCall: (callNo) => {
         if (callNo === 1) {
           return toolCallStream('call-1', 'run_code', {
-            code: "const r = await tools.probe_ping({ hello: 's8' }); return r;",
+            // 0.3.0-rc.1 scoped REPL：顶层 return 被拒，取值走 inspect()。
+            code: "inspect(await tools.probe_ping({ hello: 's8' }));",
             description: 'probe ping via run_code',
           });
         }
@@ -104,15 +105,12 @@ describe('S8 ptc run_code sub-call reachability', () => {
       const presented = (header?.data?.header?.tools ?? []).map((t: any) => t.name);
       expect(presented).toEqual(['run_code']);
 
-      // Executor-level presentation agrees: describe() yields run_code only.
-      const ptcMod = await loadHostModule('dsh-tool-executor-ptc/lib/index.js');
-      const executor = new ptcMod.PtcExecutor(ctx, {});
-      const described = executor.describe(ctx.tools.definitions(agent));
-      expect(described.schemas.map((s: any) => s.name)).toEqual(['run_code']);
-      expect([...described.knownNames]).toEqual(['run_code']);
-      // End-capability definitions still enumerate the probe tool (SDK bindings source).
-      expect(ctx.tools.definitions(agent).map((d: any) => d.name)).toContain('probe_ping');
-      probeLog('[S8] ptc presentation = run_code only; definitions still enumerate end tools');
+      // 0.3.0-rc.1：executor.describe() 与 definitions() 已移除（tool-registry-roots）。
+      // 呈现面即根注册表 getAll(agent)：PTC 根下只有 run_code；端工具绑定无公开
+      // 列举面（get 直查返回 undefined direct 不可达，与上文 UNKNOWN_TOOL 互证）。
+      expect(ctx.tools.getAll(agent).map((d: any) => d.name)).toEqual(['run_code']);
+      expect(ctx.tools.get('probe_ping', agent)).toBeUndefined();
+      probeLog('[S8] ptc presentation = run_code only; end tools not directly reachable');
     } finally {
       await stack.dispose();
     }

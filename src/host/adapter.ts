@@ -28,7 +28,7 @@
  *   foldCompactionLock 同口径）后一次 `session.append` 批量落盘；
  *   §10 适配层锁门归属（S4b：Session.append 零校验）。
  * - `injectNudge(session, msg)` — 经 `ctx.agents.get(session.id)` 解析 agent
- *   后 `agent.inject(msg)`；Session 本身无 inject（rc.5 实测），agent 未找到
+ *   后 `agent.inject(msg)`；Session 本身无 inject（0.3.0-rc.1 实测），agent 未找到
  *   时 fire-and-forget 静默跳过（§4.2 义务登记）。
  * - `getRoute(session, agent?)` — 定义为 `getSnapshot(...).route`（单源，
  *   第二信源直查禁止）；双缺失 → null，调用方落盘前拒 NO_ROUTE。
@@ -55,9 +55,8 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
-import type { Session } from '@deepseek-ai/dsh-session';
+import { isSurfaceEligibleType, type Session } from '@deepseek-ai/dsh-session';
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection';
-import { isSurfaceEligibleType } from '@deepseek-ai/dsh-session/surface';
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate';
 import { z } from 'zod';
 import {
@@ -813,26 +812,30 @@ export class HostAdapter {
   }
 
   /**
-   * §16 同装双压检测（Task 8 定案：拒执行提示）：经 `ctx.tools.definitions(agent)`
-   * 枚举当前 agent 的端点工具声明集（S8/S12 探针验证面，尊重 preset restrict），
+   * §16 同装双压检测（Task 8 定案：拒执行提示）：经 `ctx.tools.getAll(agent)`
+   * 枚举当前 agent 可直调的根注册表条目（0.3.0-rc.1 起 `definitions()` 已移除，
+   * 改用 getAll：原生根下列出该 agent 的全部可见工具，尊重 preset restrict），
    * 任一工具名为 improved 的 `context_compression_retrieve` 即判定选择器在场；
-   * agent 解析不出时补检 global 面（无参 definitions）。
+   * agent 解析不出时补检 global 面（无参 getAll）。
    *
-   * fail-open 纪律：tools 服务面缺配、agent 未找到、definitions 抛错一律回
-   * false——检测是防双压的提示闸而非安全边界，宿主面不可用时不阻断本插件
-   * 自身的合法压缩（回执语义由编排层给 `SELECTOR_PRUNER_PRESENT`）。
+   * fail-open 纪律：tools 服务面缺配、agent 未找到、getAll 抛错（如根注册表
+   * 未装配的 TOOL_REGISTRY_UNAVAILABLE）一律回 false——检测是防双压的提示闸
+   * 而非安全边界，宿主面不可用时不阻断本插件自身的合法压缩（回执语义由编排层
+   * 给 `SELECTOR_PRUNER_PRESENT`）。
    * 已知局限登记：(1) 信号名取自上游 README 公开面，未以真实同装环境实测；
    * (2) 若 improved 工具被 preset restrict 对当前 agent 隐藏，声明集枚举不到
    * → false negative（双压风险残存，靠 unhide 场景自然显形）；(3) global 补检
    * 可能在 agent-restricted 场景偏严（工具全局注册但当前 agent 不可见时误判
-   * 在场）——偏严方向与 §16「防叠加伤害」目标一致，取舍登记报告。
+   * 在场）——偏严方向与 §16「防叠加伤害」目标一致，取舍登记报告；
+   * (4) PTC 根下 getAll 只含 `run_code` 入口，程序内绑定不可见 → false negative
+   * （0.3.0-rc.1 无列举 PTC 绑定的公开面，接受残存风险）。
    */
   isSelectorPrunerPresent(session?: SessionLike): boolean {
     try {
       const tools = (this.#ctx as any).tools as
-        | { definitions?: (agent?: unknown) => unknown }
+        | { getAll?: (agent?: unknown) => unknown }
         | undefined;
-      if (tools === undefined || typeof tools.definitions !== 'function') return false;
+      if (tools === undefined || typeof tools.getAll !== 'function') return false;
       const hasSelectorTool = (defs: unknown): boolean =>
         Array.isArray(defs) && defs.some(
           (d) => d !== null && typeof d === 'object'
@@ -849,13 +852,13 @@ export class HostAdapter {
       }
       if (agent !== undefined && agent !== null) {
         try {
-          if (hasSelectorTool(tools.definitions(agent))) return true;
+          if (hasSelectorTool(tools.getAll(agent))) return true;
         } catch {
           // 单面失败不阻断 global 补检；双面皆败落回 fail-open false
         }
       }
       try {
-        if (hasSelectorTool(tools.definitions(undefined))) return true;
+        if (hasSelectorTool(tools.getAll())) return true;
       } catch {
         // fail-open（见方法注释）
       }
@@ -867,7 +870,7 @@ export class HostAdapter {
 
   /**
    * nudge 注入（§4.2；wrapper around agent.inject）：经 agents 注册表以
-   * 共享 agent/session id 解析 agent；Session 无 inject（rc.5 实测）；
+   * 共享 agent/session id 解析 agent；Session 无 inject（0.3.0-rc.1 实测）；
    * agent 未找到（探针/无 agent 会话）时静默跳过——fire-and-forget 义务登记。
    */
   injectNudge(session: Session, message: UserMessage): void {

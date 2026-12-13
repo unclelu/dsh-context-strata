@@ -216,17 +216,18 @@ describe('buildSideMap 纯构建（Map<hN, 原文>，§8.3/§10）', () => {
 });
 
 describe('工具声明（§8 并发口径 + 注册面）', () => {
-  it('两工具均 parallel-safe（isConcurrencySafe===true），声明齐全，与 compress exclusive 成对', () => {
+  it('两工具均 parallel-safe（isConcurrencySafe 函数恒真），声明齐全，与 compress exclusive 成对', () => {
     const adapter = new StubAdapter(snapOf(scenarioEvents()), seqTextsOf(scenarioEvents()));
     const { tool: retrieve } = makeRetrieve(adapter);
     const { tool: search } = makeSearch(adapter);
 
     expect(retrieve.name).toBe(CONTEXT_RETRIEVE_TOOL_NAME);
     expect(retrieve.name).toBe('context_retrieve');
-    expect((retrieve as { isConcurrencySafe?: unknown }).isConcurrencySafe).toBe(true);
+    // 0.3.0-rc.1 起 isConcurrencySafe 为 (args) => boolean 函数签名（宿主逐次调用）
+    expect((retrieve.isConcurrencySafe as (args: unknown) => boolean)({})).toBe(true);
     expect(search.name).toBe(CONTEXT_SEARCH_TOOL_NAME);
     expect(search.name).toBe('context_search');
-    expect((search as { isConcurrencySafe?: unknown }).isConcurrencySafe).toBe(true);
+    expect((search.isConcurrencySafe as (args: unknown) => boolean)({})).toBe(true);
     for (const tool of [retrieve, search]) {
       expect(tool.output.schema.required).toEqual(
         expect.arrayContaining(['text', 'visible', 'ok']),

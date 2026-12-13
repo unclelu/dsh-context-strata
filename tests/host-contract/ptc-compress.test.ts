@@ -89,10 +89,10 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       stage += 1;
       probeLog(`[T10-PTC] genForCall stage=${stage}`);
       if (stage === 1) {
-        return runCodeCall('hist-1', 'const r = await tools.context_status({}); return r;');
+        return runCodeCall('hist-1', 'inspect(await tools.context_status({}));');
       }
       if (stage === 3) {
-        return runCodeCall('hist-2', 'const r = await tools.context_status({}); throw new Error("hist boom");');
+        return runCodeCall('hist-2', 'await tools.context_status({}); throw new Error("hist boom");');
       }
       if (stage === 8) {
         const snapResult = installation!.adapter.getSnapshot(agent.session, agent, 'step');
@@ -151,7 +151,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
           return blocks.slice(from, to + 1).some(hasFoldedAssistant);
         });
         probeLog(`[T10-PTC] picked ranges ${ranges[0].fromBlock}..${ranges[0].toBlock} and ${ranges[1].fromBlock}..${ranges[1].toBlock} rangeHasFolded=${pickedRangeHasFolded.join(',')}`);
-        const code = 'const r = await tools.context_compress(' + JSON.stringify({ ranges }) + '); return r;';
+        const code = 'inspect(await tools.context_compress(' + JSON.stringify({ ranges }) + '));';
         return runCodeCall('ptc-compress-call', code);
       }
       return undefined;

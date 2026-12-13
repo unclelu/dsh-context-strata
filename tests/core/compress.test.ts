@@ -568,21 +568,22 @@ describe('§16 同装双压（拒执行提示定案）', () => {
 
   it('adapter 信号面：按 agent 工具声明集检出 context_compression_retrieve；global 面补检；缺配 fail-open', () => {
     const agent = { id: 'agent-1' };
+    // 0.3.0-rc.1：信号面走 getAll(agent)（definitions 已移除），桩同口径。
     const withTool = new HostAdapter({
       agents: { get: (id: string) => (id === 'sess-1' ? agent : undefined) },
-      tools: { definitions: (a: unknown) => (a === agent ? [{ name: 'context_compression_retrieve' }] : []) },
+      tools: { getAll: (a: unknown) => (a === agent ? [{ name: 'context_compression_retrieve' }] : []) },
     } as any);
     expect(withTool.isSelectorPrunerPresent({ id: 'sess-1' } as any)).toBe(true);
 
     const otherTools = new HostAdapter({
       agents: { get: () => agent },
-      tools: { definitions: () => [{ name: 'context_status' }] },
+      tools: { getAll: () => [{ name: 'context_status' }] },
     } as any);
     expect(otherTools.isSelectorPrunerPresent({ id: 'sess-1' } as any)).toBe(false);
 
     const globalOnly = new HostAdapter({
       agents: { get: () => agent },
-      tools: { definitions: (a: unknown) => (a === undefined ? [{ name: SELECTOR_PRUNER_TOOL_NAME }] : []) },
+      tools: { getAll: (a: unknown) => (a === undefined ? [{ name: SELECTOR_PRUNER_TOOL_NAME }] : []) },
     } as any);
     expect(globalOnly.isSelectorPrunerPresent({ id: 'sess-1' } as any)).toBe(true);
 
@@ -592,7 +593,7 @@ describe('§16 同装双压（拒执行提示定案）', () => {
     const throwing = new HostAdapter({
       agents: { get: () => agent },
       tools: {
-        definitions: () => {
+        getAll: () => {
           throw new Error('registry down');
         },
       },
@@ -610,15 +611,15 @@ describe('B4 回执回显块身份（设计 §8.1，压前快照解析）', () =
     expect(value.ok).toBe(true);
 
     // range0 = b0(user seq1) + b1(assistant seq2,3) → 身份三元组按 seq 并集与块数
-    expect(value.results?.[0].identity).toBe('b0..b1(seq 1..3, 200 tokens, 2 blocks)');
+    expect(value.results?.[0].identity).toBe('b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)');
     expect(value.results?.[0].compressedBlockIds).toEqual(['b0', 'b1']);
-    expect(value.results?.[1].identity).toBe('b2..b3(seq 4..5, 200 tokens, 2 blocks)');
+    expect(value.results?.[1].identity).toBe('b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)');
     expect(value.results?.[1].compressedBlockIds).toEqual(['b2', 'b3']);
 
     // 新块号（落盘后）在前、身份（压前）在后：压错块时两者不一致即可见
     expect(value.text).toContain('-> b0 compaction strata:c2');
-    expect(value.text).toContain('· compressed b0..b1(seq 1..3, 200 tokens, 2 blocks)');
-    expect(value.text).toContain('· compressed b2..b3(seq 4..5, 200 tokens, 2 blocks)');
+    expect(value.text).toContain('· compressed b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)');
+    expect(value.text).toContain('· compressed b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)');
   });
 
   it('schema 声明 expectSeq / force 且非必填；描述说明身份校验与两级保护', () => {

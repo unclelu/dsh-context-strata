@@ -12,10 +12,10 @@
  * historyBlocks 逐 seq 拼接（与纯构建 `buildSideMap` 同拼接口径，
  * retrieve/search 内容逐字源于日志原文，不入投影持久态）。
  *
- * 并发：parallel-safe（声明 `isConcurrencySafe: true`，§8 首段）——只读
- * 同一不可变快照，容忍在途 compress 的代际漂移；与 compress exclusive
- * （刻意不声明）成对。注册走共用出口 `strataToolRegistrationOptions`
- * （恒放行：子会话同权，结构修复定案）。
+ * 并发：parallel-safe（声明 `isConcurrencySafe: () => true`，§8 首段；
+ * 0.3.0-rc.1 起该字段为函数签名）——只读同一不可变快照，容忍在途 compress
+ * 的代际漂移；与 compress exclusive（刻意不声明）成对。注册走
+ * `ctx.tools.register(tool)` 无条件出口（恒放行：子会话同权，结构修复定案）。
  * PTC 子调用入口与顶层直调同一 execute（§8.6），本层不做形态翻译。
  *
  * 错误通道（§4.1 硬规则 3；Task 9 定案，下表登记供设计 §8.5 回填，与既有
@@ -319,7 +319,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
       required: ['ref'],
       additionalProperties: false,
     },
-    isConcurrencySafe: true,
+    isConcurrencySafe: () => true,
     output: {
       schema: {
         type: 'object',
@@ -530,7 +530,7 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
       required: ['query'],
       additionalProperties: false,
     },
-    isConcurrencySafe: true,
+    isConcurrencySafe: () => true,
     output: {
       schema: {
         type: 'object',

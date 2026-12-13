@@ -7,11 +7,14 @@
  * 2. `npm root -g` + /@deepseek-ai/dsh/node_modules/@deepseek-ai。
  *
  * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
- * dsh-session / dsh-session/surface / dsh-session-projection /
- * dsh-token-meter/estimate / zod 八条；
+ * dsh-session / dsh-session-projection /
+ * dsh-token-meter/estimate / zod 七条；
  * dsh-compaction 自 Task 8 起由入口层 compress 转换点引用检查点 source 构造，
  * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
  * dsh-system-prompt、dsh-agent 已删除）。
+ * 0.3.0-rc.1 起 `@deepseek-ai/dsh-session/surface` 子路径入口已移除，
+ * `isSurfaceEligibleType` 改由 `@deepseek-ai/dsh-session` 根入口导出；
+ * zod 在宿主安装中提升至 dsh 包根 node_modules（../zod）。
  *
  * 找不到宿主根或任一目标文件缺失 → 明确报错退出（exit 1、不写文件），
  * 禁止静默产出空映射假绿。由 package.json 的 typecheck/test 脚本前置运行。
@@ -30,10 +33,9 @@ const MAPPINGS = [
   ['@deepseek-ai/dsh-compaction', 'dsh-compaction/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-llm', 'dsh-llm/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-session', 'dsh-session/lib/types/index.d.ts'],
-  ['@deepseek-ai/dsh-session/surface', 'dsh-session/lib/types/surface.d.ts'],
   ['@deepseek-ai/dsh-session-projection', 'dsh-session-projection/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-token-meter/estimate', 'dsh-token-meter/lib/types/estimate.d.ts'],
-  ['zod', 'dsh-session-projection/node_modules/zod/index.d.ts'],
+  ['zod', '../zod/index.d.ts'],
 ];
 
 function fail(message) {

@@ -46,7 +46,7 @@ import {
 } from '../../src/host/projection-unit.js';
 import { STRATA_SECTION_NAME, STRATA_SECTION_ORDER } from '../../src/prompt/section.js';
 import { ContextStrata, installStrata } from '../../src/index.js';
-import { createContextStatusTool, strataToolRegistrationOptions } from '../../src/tools/status.js';
+import { createContextStatusTool } from '../../src/tools/status.js';
 import {
   append1,
   appendExchange,
@@ -448,14 +448,18 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
   it('Minor-7: calibrate 时 tokenMeter 缺配回 TOKEN_METER_UNAVAILABLE（step 意图不受影响）', async () => {
     const host: HostBundle = await loadHost();
     const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
-    const sessMod = await loadHostModule('dsh-session/lib/index.js');
+    const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
+    const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
     const ctx: any = new host.Context();
+    // 顺序：sessionData → SessionStore → registry（0.3.0-rc.1 注入链）。
+    await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+    await ctx.plugin(storeMod.default ?? storeMod.SessionStore);
     await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
-    await ctx.plugin(sessMod.SessionStore);
     const bareAdapter = new HostAdapter(ctx);
     await bareAdapter.registerProjectionUnit();
     try {
-      const session = ctx.sessions.create(host.SessionId(`t6-nometer-${Date.now()}`));
+      const bareData = await ctx.sessionData.create(host.SessionId(`t6-nometer-${Date.now()}`));
+      const session = host.Session.fromData(bareData, { mode: 'create' });
       const calibrated = bareAdapter.getSnapshot(session, undefined, 'calibrate');
       expect(isFailure(calibrated)).toBe(true);
       expect((calibrated as { code: string }).code).toBe('TOKEN_METER_UNAVAILABLE');
@@ -685,7 +689,13 @@ describe('obligation 7: fork/subagent session policy', () => {
       const parentSnap = asSnap(adapter.getSnapshot(parent));
       expect(parentSnap.counts.compressCompleted).toBe(1);
 
-      const child = stack.ctx.sessions.fork(parent);
+      // 0.3.0-rc.1：SessionStore.fork 已移除——经 readonlyView().fork(at=末事件)
+      // 取子数据，再以 Session.fromData 构造子会话（detached 口径本测试足够）。
+      const childData = await parent.readonlyView().fork(
+        host.SessionId(`t6-fork-child-${Date.now()}`),
+        { at: parent.seq - 1 },
+      );
+      const child = host.Session.fromData(childData, { mode: 'create' });
       expect(child.header.isSeeded).toBe(true);
       const childSnap = asSnap(adapter.getSnapshot(child));
       expect(childSnap.counts).toEqual(parentSnap.counts);
@@ -694,9 +704,12 @@ describe('obligation 7: fork/subagent session policy', () => {
       probeLog('[T6] fork replay parity: generation=', childSnap.generation, 'counts=', JSON.stringify(childSnap.counts));
 
       // subagent 风格会话（origin 头字段，真实 team 栈同型）——结构修复后同权
-      const sub = stack.ctx.sessions.create(host.SessionId(`t6-sub-${Date.now()}`), {
-        meta: { origin: 'subagent', parentSession: parent.id, delegationDepth: 1 },
+      // 0.3.0-rc.1：SessionStore.create(id, {meta}) 已移除——sessionData.create
+      // 以 (id, meta) 建头，再 Session.fromData 构造。
+      const subData = await stack.ctx.sessionData.create(host.SessionId(`t6-sub-${Date.now()}`), {
+        origin: 'subagent', parentSession: parent.id, delegationDepth: 1,
       });
+      const sub = host.Session.fromData(subData, { mode: 'create' });
       expect(sub.header.origin).toBe('subagent');
 
       const statusTool = createContextStatusTool({ adapter, store: installation.store, config });
@@ -761,22 +774,24 @@ describe('restart count parity (serialization round trip hydrate)', () => {
       // 序列化往返恢复：中段行（至 ex2 assistant 事件）状态经真实
       // serializeProjectionState→deserializeProjectionState 往返（deserialize
       // 逐字段校验 counts 等字段类型，见 projection-unit.ts）后播种进真实
-      // registry；stateOf 首触时框架以行内状态为基折叠后缀事件（宿主 restore
-      // 语义，前缀 apply 被跳过，同 hydrate 夹具形态），恢复值须与钉住的前值
-      // 等值——回退或双重计数都会偏离 preCounts，等值断言同时排除两者。
+      // State Map；stateOf 首触时框架以行内状态为基折叠后缀事件（宿主 restore
+      // 语义，前缀 apply 被跳过），恢复值须与钉住的前值等值——回退或双重计数
+      // 都会偏离 preCounts，等值断言同时排除两者。
+      // 0.3.0-rc.1：registry.hydrate 已删除——播种走 sessionData 状态注册表
+      // restoreFromCheckpoint（读模式 open 恢复存储行走的同一路径），rows 形状不变。
       const midIdx = events.findIndex((e: any) => e.seq === ex2.assistantSeq);
       expect(midIdx).toBeGreaterThan(0);
       const midState = deserializeProjectionState(
         serializeProjectionState(reduceEvents(coreEvents.slice(0, midIdx + 1))),
       );
       expect(midState.modelStepsCompleted).toBe(2);
-      (ctx as any).sessionProjections.hydrate(session, {
+      (ctx as any).sessionData.states.restoreFromCheckpoint(session, {
         [PROJECTION_UNIT_KEY]: {
           ver: PROJECTION_STATE_VERSION,
           seq: events[midIdx].seq,
           val: midState,
         },
-      }, events, 0);
+      });
 
       const restored = asSnap(adapter.getSnapshot(session));
       expect(restored.counts.modelStepsCompleted).toBe(preCounts);
@@ -789,8 +804,8 @@ describe('restart count parity (serialization round trip hydrate)', () => {
   });
 });
 
-describe('conditional tool visibility (Important-1)', () => {
-  it('when 全函数 + resolve 声明集：subagent/fork/父三作用域均含 context_status', async () => {
+describe('tool visibility (Important-1)', () => {
+  it('无条件注册 + getAll 声明集：subagent/fork/父三作用域均含 context_status', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-when' });
     try {
@@ -823,31 +838,15 @@ describe('conditional tool visibility (Important-1)', () => {
       const sub = subAgent.session;
       expect(sub.header.origin).toBe('subagent');
 
-      // when 谓词直测（全函数：无 agent/session 放行）
-      const opts = strataToolRegistrationOptions(adapter);
-      expect(opts.when({ agent: { session: sub } })).toBe(true);
-      expect(opts.when({ agent: { session: child } })).toBe(true);
-      expect(opts.when({ agent: { session: parent.session } })).toBe(true);
-      expect(opts.when({})).toBe(true);
-      expect(opts.when({ agent: {} })).toBe(true);
-
-      // resolve 声明集（宿主步进准入面：context_status 真隐藏的验收面）
-      const namesFor = async (agent: unknown): Promise<string[]> => {
-        const toolSet = await stack.ctx.tools.resolve({
-          agent,
-          modelSelection: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
-          signal: { throwIfAborted() { /* probe */ } },
-        });
-        try {
-          return stack.ctx.tools.definitions(agent, toolSet).map((d: any) => d.name) as string[];
-        } finally {
-          toolSet.dispose?.();
-        }
-      };
-      expect(await namesFor(parent)).toContain('context_status');
-      expect(await namesFor(childAgent)).toContain('context_status');
-      expect(await namesFor(subAgent)).toContain('context_status');
-      probeLog('[T6-FIX] when-gated visibility: parent+fork+subagent all contain context_status');
+      // 0.3.0-rc.1：条件激活 `when` 与 resolve()/definitions() 已移除——四工具
+      // 无条件注册（旧 when 恒放行 ≡ 无条件），验收面改为根注册表 getAll(agent)
+      // 声明集（原生根下列该 agent 可直调的全部条目）。
+      const namesFor = (agent: unknown): string[] =>
+        stack.ctx.tools.getAll(agent).map((d: any) => d.name) as string[];
+      expect(namesFor(parent)).toContain('context_status');
+      expect(namesFor(childAgent)).toContain('context_status');
+      expect(namesFor(subAgent)).toContain('context_status');
+      probeLog('[T6-FIX] unconditional visibility: parent+fork+subagent all contain context_status');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
@@ -882,14 +881,17 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
     // 缺配（无 tokenMeter 服务）：bare ctx 同 Minor-7 构造
     const host: HostBundle = await loadHost();
     const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
-    const sessMod = await loadHostModule('dsh-session/lib/index.js');
+    const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
+    const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
     const bareCtx: any = new host.Context();
+    await bareCtx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+    await bareCtx.plugin(storeMod.default ?? storeMod.SessionStore);
     await bareCtx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
-    await bareCtx.plugin(sessMod.SessionStore);
     const bareAdapter = new HostAdapter(bareCtx);
     await bareAdapter.registerProjectionUnit();
     try {
-      const session = bareCtx.sessions.create(host.SessionId(`t2-nometer-${Date.now()}`));
+      const bareData = await bareCtx.sessionData.create(host.SessionId(`t2-nometer-${Date.now()}`));
+      const session = host.Session.fromData(bareData, { mode: 'create' });
       expect(bareAdapter.pressureRatio(session)).toBeUndefined();
     } finally {
       await bareAdapter.dispose();
@@ -1099,8 +1101,14 @@ describe('section registration (S12 定案值复核)', () => {
       }));
       await stack.agent.whenIdle();
       const lastCall = stack.calls[stack.calls.length - 1].messages.join('\n');
-      expect(lastCall).not.toContain('## Context management (strata)');
-      probeLog('[T6] section registers at order 700 (behavioral) and dispose removes it');
+      // 0.3.0-rc.1 admission（system-prompt-integrations）：章节更新为追加式，
+      // 历史 system 消息保留在表面（模型仍能看到旧文本），dispose 后的验收面改为：
+      // ① 退役通知随下一次组装送达；② 最后一个 system 更新不再携带本章节文本。
+      expect(lastCall).toContain('The earlier instructions from strata:context-policy no longer apply.');
+      const systemEvents = stack.agent.session.snapshotEvents().filter((e: any) => e.type === 'system/message');
+      const lastSystemText = JSON.stringify(systemEvents[systemEvents.length - 1]?.data ?? {});
+      expect(lastSystemText).not.toContain('## Context management (strata)');
+      probeLog('[T6] section registers at order 700 (behavioral) and dispose retires it');
     } finally {
       await stack.dispose();
     }

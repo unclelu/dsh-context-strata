@@ -5,13 +5,14 @@
  * Preset compositions (standard/minimal/ptc plugin lists) are deployment
  * config, not host constants; what the host guarantees — and what this
  * probe pins — is the visibility mechanism each shape relies on:
- *  - standard shape: native executor, unrestricted globals — probe tools
- *    in definitions(agent), schemas(agent), executor presentation;
- *  - minimal shape: native executor + agent-scoped tools.restrict(allow)
- *    — restricted-away tool absent from definitions/executable/get;
- *  - ptc shape: PTC executor on the agent scope — definitions(agent)
- *    still enumerates end tools, but presentation (describe) is
- *    run_code only (detail in S8);
+ *  - standard shape: native root registry, unrestricted globals — probe
+ *    tools in getAll(agent) (0.3.0-rc.1：definitions()/schemas()/executor
+ *    describe 已移除，呈现面即根注册表条目）;
+ *  - minimal shape: native root + agent-scoped tools.restrict(allow)
+ *    — restricted-away tool absent from getAll(agent) and get(name, agent);
+ *  - ptc shape: PTC root registry on the agent scope — getAll(agent) is
+ *    run_code only; end tools are program bindings with no public
+ *    enumeration face (detail in S8);
  *  - reserved name/run_code restrictions throw; empty restrict throws;
  *  - section orders: the builtin table has no 700 (strata 定案 order,
  *    §7) and registering a section at 700 alongside ptc sections
@@ -46,17 +47,13 @@ describe('S12 preset tool tables + section order', () => {
     try {
       registerProbes(stack.ctx);
       const { ctx, agent } = stack;
-      const defNames = ctx.tools.definitions(agent).map((d: any) => d.name);
+      // 0.3.0-rc.1：呈现面即原生根注册表 getAll(agent)（definitions/schemas/
+      // executor.describe 已移除）；get(name, agent) 为直查面。
+      const defNames = ctx.tools.getAll(agent).map((d: any) => d.name);
       expect(defNames).toContain('probe_keep');
       expect(defNames).toContain('probe_drop');
-      const schemaNames = ctx.tools.schemas(agent).map((s: any) => s.name);
-      expect(schemaNames).toContain('probe_keep');
-      expect(ctx.tools.executable('probe_keep', agent)).toBeDefined();
-      const nativeMod = await loadHostModule('dsh-tool-executor-native/lib/index.js');
-      const executor = new nativeMod.NativeToolExecutor(ctx);
-      const described = executor.describe(ctx.tools.definitions(agent));
-      expect(described.schemas.map((s: any) => s.name)).toEqual(expect.arrayContaining(['probe_keep', 'probe_drop']));
-      probeLog('[S12] standard definitions:', defNames.join(','), '| presentation includes probes');
+      expect(ctx.tools.get('probe_keep', agent)).toBeDefined();
+      probeLog('[S12] standard getAll:', defNames.join(','), '| presentation includes probes');
     } finally {
       await stack.dispose();
     }
@@ -69,34 +66,28 @@ describe('S12 preset tool tables + section order', () => {
       registerProbes(stack.ctx);
       const { ctx, agent } = stack;
       agent.ctx.tools.restrict({ allow: ['probe_keep'] });
-      const defNames = ctx.tools.definitions(agent).map((d: any) => d.name);
+      const defNames = ctx.tools.getAll(agent).map((d: any) => d.name);
       expect(defNames).toContain('probe_keep');
       expect(defNames).not.toContain('probe_drop');
-      expect(ctx.tools.executable('probe_drop', agent)).toBeUndefined();
       expect(ctx.tools.get('probe_drop', agent)).toBeUndefined();
       // Global view unaffected (restriction is agent-scoped).
-      expect(ctx.tools.definitions().map((d: any) => d.name)).toContain('probe_drop');
-      probeLog('[S12] minimal restrict: definitions(agent) =', defNames.join(','), '| global view intact');
+      expect(ctx.tools.getAll().map((d: any) => d.name)).toContain('probe_drop');
+      probeLog('[S12] minimal restrict: getAll(agent) =', defNames.join(','), '| global view intact');
     } finally {
       await stack.dispose();
     }
   });
 
-  it('ptc shape: definitions enumerate end tools, presentation is run_code only', async () => {
+  it('ptc shape: presentation is run_code only, end tools are bindings', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 's12-ptc', executor: 'ptc' });
     try {
       registerProbes(stack.ctx);
       const { ctx, agent } = stack;
-      expect(ctx.tools.definitions(agent).map((d: any) => d.name)).toEqual(
-        expect.arrayContaining(['probe_keep', 'probe_drop']),
-      );
-      const ptcMod = await loadHostModule('dsh-tool-executor-ptc/lib/index.js');
-      const executor = new ptcMod.PtcExecutor(ctx, {});
-      const described = executor.describe(ctx.tools.definitions(agent));
-      expect(described.schemas.map((s: any) => s.name)).toEqual(['run_code']);
-      expect([...described.knownNames]).toEqual(['run_code']);
-      probeLog('[S12] ptc definitions enumerate probes; describe() = [run_code]');
+      // PTC 根下 getAll 只出程序入口；端工具仅为程序内绑定，无公开列举面。
+      expect(ctx.tools.getAll(agent).map((d: any) => d.name)).toEqual(['run_code']);
+      expect(ctx.tools.get('probe_keep', agent)).toBeUndefined();
+      probeLog('[S12] ptc getAll = [run_code]; end tools are program bindings only');
     } finally {
       await stack.dispose();
     }

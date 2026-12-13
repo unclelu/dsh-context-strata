@@ -225,8 +225,8 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
   });
 });
 
-describe('registration via shared when exit (subagent included after structural fix)', () => {
-  it('resolve 声明集：父/fork/subagent 三作用域均含 context_retrieve + context_search', async () => {
+describe('unconditional registration (subagent included after structural fix)', () => {
+  it('getAll 声明集：父/fork/subagent 三作用域均含 context_retrieve + context_search', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't9-when' });
     try {
@@ -256,25 +256,16 @@ describe('registration via shared when exit (subagent included after structural 
       const subAgent = subHandle.agent;
       expect(subAgent.session.header.origin).toBe('subagent');
 
-      const namesFor = async (agent: unknown): Promise<string[]> => {
-        const toolSet = await stack.ctx.tools.resolve({
-          agent,
-          modelSelection: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
-          signal: { throwIfAborted() { /* probe */ } },
-        });
-        try {
-          return stack.ctx.tools.definitions(agent, toolSet).map((d: any) => d.name) as string[];
-        } finally {
-          toolSet.dispose?.();
-        }
-      };
+      // 0.3.0-rc.1：resolve()/definitions() 已移除——声明集走 getAll(agent)。
+      const namesFor = (agent: unknown): string[] =>
+        stack.ctx.tools.getAll(agent).map((d: any) => d.name) as string[];
 
       for (const name of [CONTEXT_RETRIEVE_TOOL_NAME, CONTEXT_SEARCH_TOOL_NAME]) {
-        expect(await namesFor(parent), `parent:${name}`).toContain(name);
-        expect(await namesFor(childAgent), `fork:${name}`).toContain(name);
-        expect(await namesFor(subAgent), `subagent:${name}`).toContain(name);
+        expect(namesFor(parent), `parent:${name}`).toContain(name);
+        expect(namesFor(childAgent), `fork:${name}`).toContain(name);
+        expect(namesFor(subAgent), `subagent:${name}`).toContain(name);
       }
-      probeLog('[T9] when-gated visibility: parent+fork+subagent all contain retrieve/search');
+      probeLog('[T9] unconditional visibility: parent+fork+subagent all contain retrieve/search');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
@@ -331,9 +322,13 @@ describe('registration via shared when exit (subagent included after structural 
     const stack = await createAgentStack(host, { label: 't9-sub-dispose' });
     try {
       const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
-      const prepared = stack.ctx.sessions.prepare(host.SessionId(`t9-sub-dispose-${Date.now()}`), {
-        meta: { origin: 'subagent', parentSession: stack.agent.session.id, delegationDepth: 1 },
+      // 0.3.0-rc.1：prepare(id, {meta}) 已移除——先 sessionData.create(id, meta)
+      // 建数据，再 prepare(data, {mode:'create'}) 同步构造，flush 后 enter/announce。
+      const subData = await stack.ctx.sessionData.create(host.SessionId(`t9-sub-dispose-${Date.now()}`), {
+        origin: 'subagent', parentSession: stack.agent.session.id, delegationDepth: 1,
       });
+      const prepared = stack.ctx.sessions.prepare(subData, { mode: 'create' });
+      await subData.flush();
       const detach = stack.ctx.sessions.enter(prepared);
       stack.ctx.sessions.announce(prepared);
       expect(prepared.header.origin).toBe('subagent');
@@ -351,9 +346,10 @@ describe('registration via shared when exit (subagent included after structural 
 });
 
 /**
- * Critical-2 — hydrate 行播种后 heal-on-incomplete（§10：重建完成 = 冷重放返回）。
- * 以真实 registry `hydrate(session, 行@中段 seq, 全事件, 0)` 播种：行内状态
- * 经 schema 解析 + 后缀折叠安装，前缀 apply 被跳过（宿主 restore 语义）。
+ * Critical-2 — 行播种后 heal-on-incomplete（§10：重建完成 = 冷重放返回）。
+ * 以 sessionData 状态注册表 `restoreFromCheckpoint(session, 行@中段 seq)` 播种
+ * （0.3.0-rc.1，旧 registry.hydrate 已删除）：行内状态经 schema 解析 + 后缀
+ * 折叠安装，前缀 apply 被跳过（宿主 restore 语义）。
  * 播种后、修复前：捕获面缺前缀 → 工具 INDEX_REBUILDING；修复后 adapter 在
  * `getOriginTexts` 内释放注册并同 unit 重注册触发全量重折，捕获完整。
  */
@@ -378,13 +374,15 @@ async function makeHydratedSetup(label: string) {
   const midState = JSON.parse(
     JSON.stringify(reduceEvents(coreEvents.slice(0, midIdx + 1))),
   ) as unknown;
-  (ctx as any).sessionProjections.hydrate(session, {
+  // 0.3.0-rc.1：registry.hydrate 已删除——经 sessionData 状态注册表
+  // restoreFromCheckpoint 播种（读模式 open 恢复存储行的同一路径）。
+  (ctx as any).sessionData.states.restoreFromCheckpoint(session, {
     [PROJECTION_UNIT_KEY]: {
       ver: PROJECTION_STATE_VERSION,
       seq: events[midIdx].seq,
       val: midState,
     },
-  }, events, 0);
+  });
   return { host, ctx, adapter, session, ex1, dispose };
 }
 
@@ -614,10 +612,13 @@ describe('session/disposed wiring (Important-2)', () => {
     const stack = await createAgentStack(host, { label: 't9-disposed-real' });
     try {
       const inst = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
-      // 真实入场序列（与生产装配同原语）：prepare → enter → announce。
+      // 真实入场序列（与生产装配同原语）：sessionData.create → prepare(data)
+      // → flush → enter → announce（0.3.0-rc.1 构造消费可写 Session 数据）。
       // 注：agent.dispose 不 detach 会话条目（实测会话仍 live 在 store），
       // 故真实销毁走 enter 返回的 detach disposer → detachEntered → emitDisposed。
-      const prepared = stack.ctx.sessions.prepare(host.SessionId(`t9-disposed-real-${Date.now()}`));
+      const realData = await stack.ctx.sessionData.create(host.SessionId(`t9-disposed-real-${Date.now()}`));
+      const prepared = stack.ctx.sessions.prepare(realData, { mode: 'create' });
+      await realData.flush();
       const detach = stack.ctx.sessions.enter(prepared);
       stack.ctx.sessions.announce(prepared);
       const id = String(prepared.id);

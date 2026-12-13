@@ -3,10 +3,10 @@
  * 只读校准快照 + 运行态 → `renderStatus` 全字段回执。parallel-safe
  * （只读同一不可变快照，§8）。
  *
- * 子会话同权（2026-12-11 反转旧排除定案）：注册走宿主条件激活 `when`
- * （`strataToolRegistrationOptions`，四工具同走此出口）恒放行——父/fork/
- * subagent 会话步进声明集均含本工具；execute 无子会话防御，子会话走正常
- * 路径返回其自身会话状态。
+ * 子会话同权（2026-12-11 反转旧排除定案）：0.3.0-rc.1 起宿主已移除条件激活
+ * `when`（tool-registry-roots），四工具改走 `ctx.tools.register(tool)` 无条件
+ * 注册——恒放行语义与旧 `when: () => true` 等价，父/fork/subagent 会话步进
+ * 声明集均含本工具；execute 无子会话防御，子会话走正常路径返回其自身状态。
  *
  * execute 的 session 解析：优先 `exec.agent.session`（S8 实测 PTC 子调用在场），
  * 回落 `exec.session`。快照走 adapter calibrate 意图（§5.3 校准口径）；
@@ -20,32 +20,12 @@
 import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
 import { renderStatus } from '../core/render.js';
 import { computeAnchorDelta } from '../core/scheduler.js';
-import type { HostAdapter, SessionLike } from '../host/adapter.js';
+import type { HostAdapter } from '../host/adapter.js';
 import { isGateFailure } from '../host/adapter.js';
 import { resolvePromptLocale } from '../prompt/text.js';
 import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_STATUS_TOOL_NAME = 'context_status';
-
-/** 工具条件激活上下文的最小结构面（宿主 ToolActivationContext 的相关投影）。 */
-export interface StrataToolActivationContext {
-  agent?: { session?: SessionLike } | undefined;
-}
-
-/** 工具注册选项的最小结构面（宿主 ToolRegistrationOptions 的相关投影）。 */
-export interface StrataToolRegistrationOptions {
-  when: (context: StrataToolActivationContext) => boolean;
-}
-
-/**
- * strata 工具共用注册出口：`when` 全函数恒放行（结构修复定案：不按会话
- * 类型分流）。形参保留 adapter 以维持既有调用面，内部不再判别会话类型。
- */
-export function strataToolRegistrationOptions(_adapter: HostAdapter): StrataToolRegistrationOptions {
-  return {
-    when: (_context: StrataToolActivationContext): boolean => true,
-  };
-}
 
 export interface ContextStatusDeps {
   adapter: HostAdapter;
@@ -96,7 +76,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       },
       additionalProperties: false,
     },
-    isConcurrencySafe: true,
+    // 0.3.0-rc.1 起 isConcurrencySafe 为函数签名（宿主逐次以 args 调用求值），
+    // 布尔字面量会被调用点当函数执行而抛错落 exclusive——恒真以函数声明。
+    isConcurrencySafe: () => true,
     output: {
       schema: {
         type: 'object',

@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs';
  * 宿主包不在项目依赖中（harness 以绝对路径动态加载，Task 2 定案）。
  * src/ 中极少量运行时 bare import（cordis Service 基类、dsh-compaction
  * 检查点 source 构造、dsh-llm createUserMessage、zod 状态 schema、
- * token-meter/estimate、dsh-session/surface eligibility 谓词）在此别名到
+ * token-meter/estimate、dsh-session eligibility 谓词）在此别名到
  * 宿主安装位置；类型面由 tsconfig.host.json 的 paths 同口径解析。
+ * 0.3.0-rc.1：dsh-session/surface 子路径已移除（谓词改根入口导出），
+ * zod 提升至 dsh 包根 node_modules。
  *
  * 宿主根解析（Task 6 修复轮 Important-2；Task 10 卫生项删本机绝对回落）：
  * 优先读生成文件 tsconfig.host.json（scripts/gen-host-paths.mjs 产出，已解析
@@ -48,9 +50,9 @@ export default defineConfig({
       { find: /^@deepseek-ai\/cordis$/, replacement: `${HOST_ROOT}/cordis/lib/index.js` },
       { find: /^@deepseek-ai\/dsh-compaction$/, replacement: `${HOST_ROOT}/dsh-compaction/lib/index.js` },
       { find: /^@deepseek-ai\/dsh-llm$/, replacement: `${HOST_ROOT}/dsh-llm/lib/index.js` },
-      { find: /^@deepseek-ai\/dsh-session\/surface$/, replacement: `${HOST_ROOT}/dsh-session/lib/types/surface.js` },
+      { find: /^@deepseek-ai\/dsh-session$/, replacement: `${HOST_ROOT}/dsh-session/lib/index.js` },
       { find: /^@deepseek-ai\/dsh-token-meter\/estimate$/, replacement: `${HOST_ROOT}/dsh-token-meter/lib/types/estimate.js` },
-      { find: /^zod$/, replacement: `${HOST_ROOT}/dsh-session-projection/node_modules/zod/index.js` },
+      { find: /^zod$/, replacement: `${HOST_ROOT}/../zod/index.js` },
     ],
   },
   test: {

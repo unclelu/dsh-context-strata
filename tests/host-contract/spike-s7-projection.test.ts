@@ -68,7 +68,17 @@ describe('S7 projection late-registration replay', () => {
     const sessionMod = await loadHostModule('dsh-session/lib/index.js');
     void sessionMod;
     const host: HostBundle = await loadHost();
-    const { session } = await createProbeSession('s7');
+    // 0.3.0-rc.1：注册表状态按 sessionData 服务实例键控——会话须与注册表同
+    // ctx 构造（跨实例时 registry.stateOf(session,key) 按视图所属服务解析为
+    // 未注册）。注册表服务先挂、unit 仍在播种后晚注册（late-registration 不变）。
+    const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
+    const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
+    const ctx = new host.Context();
+    await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
+    await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
+    const registry = ctx.sessionProjections;
+    const probeData = await ctx.sessionData.create(host.SessionId(`s7-${Date.now()}`));
+    const session = host.Session.fromData(probeData, { mode: 'create' });
 
     appendSystem(session);
     appendRequestHeader(session);
@@ -101,12 +111,9 @@ describe('S7 projection late-registration replay', () => {
     probeLog('[S7] seeded live surface seqs:', liveSeqs.join(','));
 
     // Late registration (post-install on an existing session).
-    const zod = await loadHostModule('dsh-session-projection/node_modules/zod/index.js');
+    // 0.3.0-rc.1：zod 提升至 dsh 包根 node_modules（../zod，相对 @deepseek-ai 根）。
+    const zod = await loadHostModule('../zod/index.js');
     const z = zod.z ?? zod.default;
-    const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
-    const ctx = new host.Context();
-    await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
-    const registry = ctx.sessionProjections;
 
     const unit = {
       key: 'strata-spike-s7',

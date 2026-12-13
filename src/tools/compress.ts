@@ -10,8 +10,8 @@
  *
  * 并发：exclusive（不声明 `isConcurrencySafe`，§8 首段）——同一压缩批内第二
  * 调用与第一批同批串行后必然面对已替换的块表，由 G8 以 `STALE_REF` + 新鲜块表
- * 拒绝（预期回执形态，§8.1）。注册走共用出口 `strataToolRegistrationOptions`
- * （恒放行：子会话同权，结构修复定案）。
+ * 拒绝（预期回执形态，§8.1）。注册走 `ctx.tools.register(tool)` 无条件出口
+ * （恒放行：子会话同权，结构修复定案；0.3.0-rc.1 起不再有 `when` 条件激活）。
  * PTC 子调用入口翻译归 Task 10，本文件不做。
  *
  * 错误通道（§4.1 硬规则 3；Task 8 定案）：

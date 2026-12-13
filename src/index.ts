@@ -33,7 +33,7 @@ import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
 import { createContextCompressTool } from './tools/compress.js';
 import { createContextRetrieveTool, createContextSearchTool } from './tools/retrieve.js';
-import { createContextStatusTool, strataToolRegistrationOptions } from './tools/status.js';
+import { createContextStatusTool } from './tools/status.js';
 
 export interface StrataInstallation {
   adapter: HostAdapter;
@@ -74,31 +74,28 @@ export async function installStrata(
     if (typeof off === 'function') cleanups.push(off);
   }
 
-  // context_status / context_compress 工具：条件激活走共用出口
-  // strataToolRegistrationOptions（when 恒放行，子会话同权定案）；compress 为 exclusive 声明（§8 首段，
-  // 不声明 isConcurrencySafe），PTC 子调用入口翻译归 Task 10
+  // context_status / context_compress 工具：0.3.0-rc.1 起宿主已移除条件激活
+  // `when`（tool-registry-roots），四工具走 `ctx.tools.register(tool)` 无条件
+  // 注册（子会话同权定案：旧 when 恒放行 ≡ 无条件）；compress 为 exclusive 声明
+  // （§8 首段，不声明 isConcurrencySafe），PTC 子调用入口翻译归 Task 10
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
     const offStatus = toolsService.register(
       createContextStatusTool({ adapter, store, config }),
-      strataToolRegistrationOptions(adapter),
     );
     if (typeof offStatus === 'function') cleanups.push(offStatus);
     const offCompress = toolsService.register(
       createContextCompressTool({ adapter, store, config }),
-      strataToolRegistrationOptions(adapter),
     );
     if (typeof offCompress === 'function') cleanups.push(offCompress);
-    // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同共用 `when` 出口
-    // 注册，定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
+    // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同无条件出口注册，
+    // 定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
     const offRetrieve = toolsService.register(
       createContextRetrieveTool({ adapter, store, config }),
-      strataToolRegistrationOptions(adapter),
     );
     if (typeof offRetrieve === 'function') cleanups.push(offRetrieve);
     const offSearch = toolsService.register(
       createContextSearchTool({ adapter, store, config }),
-      strataToolRegistrationOptions(adapter),
     );
     if (typeof offSearch === 'function') cleanups.push(offSearch);
   }
