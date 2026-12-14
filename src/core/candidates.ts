@@ -24,6 +24,29 @@ import { summaryFloorChars } from './types.js';
 /** 提醒清单最多列出的候选数（P1 §5.1）。保留 8 的依据见台账源码核查裁决。 */
 export const MAX_LISTED_CANDIDATES = 8;
 
+/**
+ * 检查点处置建议门槛（P2 决策点引导设计 §5 L1，独立常量、不复用
+ * `minCandidateTokens`——后者是单区间 tokens 下限、量纲不同，且用户调大它
+ * 防碎片时建议会静默消失）。依据：退休指针基文本恒在（lifecycle.ts），门槛
+ * 保证净省量级为正；rewrite 500 按已登记样本分布（167–733）折中（裁决 2）。
+ */
+export const RETIRE_SUGGEST_MIN_TOKENS = 300;
+export const REWRITE_SUGGEST_MIN_TOKENS = 500;
+
+/** 建议列举上限（retire 集）；余数计 retireOverflow。 */
+export const MAX_SUGGESTED_RETIRE = 3;
+
+export interface CheckpointSuggestion {
+  blockId: SurfaceBlockId;
+  tokens: number;
+}
+
+export interface LifecycleSuggestions {
+  retire: CheckpointSuggestion[];
+  retireOverflow: number;
+  rewrite: CheckpointSuggestion[];
+}
+
 /** 排除计数行：块数 + tokens（行文展示与下限对照用）。 */
 export interface CountTokens {
   count: number;
@@ -84,6 +107,49 @@ export interface CandidatePlan {
   };
   /** 快照级阻断（G4 锁；active 优先于 orphan，与 G4 detail 同序）。候选仍照算。 */
   blocked?: 'locked' | 'orphan';
+  /** 检查点处置建议（P2 §5 L1，与候选同批派生；锁阻断时照常派生，动作待锁释放）。 */
+  lifecycleSuggestions: LifecycleSuggestions;
+}
+
+/**
+ * 派生检查点处置建议（P2 设计 §5 L1）：纯函数，规划与 status 路径共用同一份。
+ * latest = surface 序最后一个 checkpoint 块（含退休指针本身，与
+ * classifyProtection/lifecycle/render 三处既有口径一致），以 id 主判据派生：
+ * 非最新未退休块且 tokens ≥ RETIRE 门槛 → retire 集（降序、同值 surface 序、
+ * 上限 3）；最新块未退休且 tokens ≥ REWRITE 门槛 → rewrite 集（至多 1）。
+ * 两集均排除 ambiguous（AMBIGUOUS_TARGET 防误导）。本建议是引导收窄、
+ * 不是资格限制：lifecycle 放行 retire 最新/rewrite 非最新，实施不得据此加门。
+ * config 入参仅为与 planCandidates 对称（门槛已独立常量化，当前不读）。
+ */
+export function deriveSuggestions(
+  assessment: SurfaceAssessment,
+  _config?: PluginConfig,
+): LifecycleSuggestions {
+  const checkpoints = assessment.blocks.filter((a) => a.block.kind === 'checkpoint');
+  const latestId = checkpoints.length > 0
+    ? checkpoints[checkpoints.length - 1].block.id
+    : undefined;
+  const retireCandidates = checkpoints
+    .map((a, index) => ({ a, index }))
+    .filter(({ a }) => !a.retired
+      && !a.ambiguous
+      && a.block.id !== latestId
+      && a.block.tokens >= RETIRE_SUGGEST_MIN_TOKENS)
+    .sort((x, y) => (y.a.block.tokens - x.a.block.tokens) || (x.index - y.index))
+    .map(({ a }) => ({ blockId: a.block.id, tokens: a.block.tokens }));
+  const retire = retireCandidates.slice(0, MAX_SUGGESTED_RETIRE);
+  const latest = latestId !== undefined ? assessment.byId.get(latestId) : undefined;
+  const rewrite: CheckpointSuggestion[] = latest !== undefined
+    && !latest.retired
+    && !latest.ambiguous
+    && latest.block.tokens >= REWRITE_SUGGEST_MIN_TOKENS
+    ? [{ blockId: latest.block.id, tokens: latest.block.tokens }]
+    : [];
+  return {
+    retire,
+    retireOverflow: Math.max(0, retireCandidates.length - retire.length),
+    rewrite,
+  };
 }
 
 function emptyCount(): CountTokens {
@@ -238,5 +304,6 @@ export function planCandidates(assessment: SurfaceAssessment, config: PluginConf
     compressibleTokens: assessment.compressibleTokens,
     excluded,
     ...(blocked !== undefined ? { blocked } : {}),
+    lifecycleSuggestions: deriveSuggestions(assessment, config),
   };
 }

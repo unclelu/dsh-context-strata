@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import { assessSurface } from '../../src/core/assessment.js';
-import { planCandidates } from '../../src/core/candidates.js';
+import { deriveSuggestions, planCandidates } from '../../src/core/candidates.js';
 import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
 import { computeProtectedBlocks } from '../../src/core/assessment.js';
@@ -549,6 +549,163 @@ describe('renderNudgeList 恒有行契约（P1 §7.2：顺序与集合逐行锁�
     });
     expect(none).toContain('当前无可压候选');
     expect(none).not.toContain('候选评估失败');
+  });
+});
+
+describe('renderNudgeList 检查点处置建议行（P2 §5 L2）', () => {
+  /** 长摘要检查点面：summaryLens 为各检查点摘要字符数（tokens≈len/4），检查点间夹 user 块。 */
+  function longCheckpointSnapshot(summaryLens: number[]) {
+    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
+    let seq = 1;
+    summaryLens.forEach((len, idx) => {
+      events.push(asEv(makeUser(seq, `u${idx}`)));
+      const userSeq = seq;
+      seq++;
+      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
+      seq++;
+    });
+    events.push(asEv(makeUser(seq, 'tail')));
+    return buildSnapshot(reduceEvents(events), {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+  }
+
+  const checkpointIds = (snap: ReturnType<typeof longCheckpointSnapshot>) =>
+    snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').map((b) => b.id);
+
+  it('ok 路径：retire/rewrite 两行在摘要下限行之后、生效行之前', () => {
+    const snap = longCheckpointSnapshot([1600, 2400]); // 400 / 600 tokens
+    const [oldId, latestId] = checkpointIds(snap);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'regular', locale: 'zh', growthTokens: 51000,
+      plan: planOf(snap, cfg), intent: 'advisory',
+    });
+    expect(text).toContain('可退休');
+    expect(text).toContain(oldId);
+    expect(text).toContain('context_rewrite');
+    expect(text).toContain(latestId);
+    const lines = text.split('\n');
+    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
+    expect(idx('摘要下限')).toBeGreaterThanOrEqual(0);
+    expect(idx('摘要下限')).toBeLessThan(idx('可退休'));
+    expect(idx('可退休')).toBeLessThan(idx('摘要偏长'));
+    expect(idx('摘要偏长')).toBeLessThan(idx('本提醒自下一步起生效'));
+  });
+
+  it('empty 路径：listed=0 但建议存在时 rewrite 行照出（不被无候选句吞掉）', () => {
+    const snap = longCheckpointSnapshot([2400]); // 最新检查点 600 tokens
+    const [onlyId] = checkpointIds(snap);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 99 };
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'emergency', locale: 'zh', plan: planOf(snap, cfg),
+    });
+    expect(text).toContain('当前无可压候选');
+    expect(text).toContain('摘要偏长');
+    expect(text).toContain(onlyId);
+  });
+
+  it('failed 路径（无 plan）：建议行结构上不出', () => {
+    const snap = longCheckpointSnapshot([1600, 2400]);
+    const text = renderNudgeList(snap, CONFIG, { decision: 'emergency', locale: 'zh' });
+    expect(text).toContain('候选评估失败');
+    expect(text).not.toContain('可退休');
+    expect(text).not.toContain('context_rewrite');
+  });
+
+  it('emergency 与常规同行：emergency 档带 plan 时建议行出现', () => {
+    const snap = longCheckpointSnapshot([1600, 2400]);
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'emergency', locale: 'zh', plan: planOf(snap, cfg),
+    });
+    expect(text).toContain('可退休');
+    expect(text).toContain('摘要偏长');
+  });
+
+  it('cap 情形：retire 只列前 3（降序），余数以「等 N 个」收尾', () => {
+    const snap = longCheckpointSnapshot([3600, 3200, 2800, 2400, 2000, 2400]);
+    const ids = checkpointIds(snap); // 900/800/700/600/500 + 最新 600
+    const cfg = { ...CONFIG, preserveRecentBlocks: 0, minCandidateTokens: 100000 };
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'regular', locale: 'zh', growthTokens: 51000, plan: planOf(snap, cfg),
+    });
+    const retireLine = text.split('\n').find((l) => l.includes('可退休')) ?? '';
+    expect(retireLine).toContain('等 2 个');
+    expect(retireLine).toContain(ids[0]);
+    expect(retireLine).toContain(ids[1]);
+    expect(retireLine).toContain(ids[2]);
+    expect(retireLine).not.toContain(ids[3]); // 600-token 第 4 候选只进 overflow 计数
+    expect(retireLine).not.toContain(ids[4]);
+  });
+
+  it('无建议时建议行不出（标准面小检查点 < 门槛）', () => {
+    const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'regular', locale: 'zh', growthTokens: 51000, plan: planOf(snap, cfg),
+    });
+    expect(text).not.toContain('可退休');
+    expect(text).not.toContain('context_rewrite');
+  });
+});
+
+describe('renderStatus 检查点处置建议回显（P2 §5 L4）', () => {
+  function longCpSnapshot(summaryLens: number[]) {
+    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
+    let seq = 1;
+    summaryLens.forEach((len, idx) => {
+      events.push(asEv(makeUser(seq, `u${idx}`)));
+      const userSeq = seq;
+      seq++;
+      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
+      seq++;
+    });
+    events.push(asEv(makeUser(seq, 'tail')));
+    return buildSnapshot(reduceEvents(events), {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+  }
+
+  const suggestionsOf = (snap: ReturnType<typeof longCpSnapshot>) =>
+    deriveSuggestions(assessSurface(snap, CONFIG), CONFIG);
+
+  it('relevant：建议行在检查点折叠行之后出现（retire+rewrite）', () => {
+    const snap = longCpSnapshot([1600, 2400]);
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, {
+      locale: 'zh', lifecycleSuggestions: suggestionsOf(snap),
+    });
+    expect(text).toContain('可退休');
+    expect(text).toContain('摘要偏长');
+    const lines = text.split('\n');
+    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
+    expect(idx('已折叠')).toBeGreaterThanOrEqual(0);
+    expect(idx('已折叠')).toBeLessThan(idx('可退休'));
+  });
+
+  it('all：建议行出现', () => {
+    const snap = longCpSnapshot([1600, 2400]);
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, {
+      locale: 'zh', blocks: 'all', lifecycleSuggestions: suggestionsOf(snap),
+    });
+    expect(text).toContain('可退休');
+  });
+
+  it('none：建议行不出', () => {
+    const snap = longCpSnapshot([1600, 2400]);
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, {
+      locale: 'zh', blocks: 'none', lifecycleSuggestions: suggestionsOf(snap),
+    });
+    expect(text).not.toContain('可退休');
+    expect(text).not.toContain('摘要偏长');
+  });
+
+  it('不传 lifecycleSuggestions 时不出（缺省兼容）', () => {
+    const snap = longCpSnapshot([1600, 2400]);
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'zh' });
+    expect(text).not.toContain('可退休');
   });
 });
 

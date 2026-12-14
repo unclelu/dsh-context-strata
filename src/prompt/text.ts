@@ -59,6 +59,12 @@ export interface NudgeTexts {
   summaryFloorHint: string;
   /** 逐候选摘要下限项（{i}/{chars}）。 */
   summaryFloorItem: string;
+  /** 检查点退休建议行（P2 §5 L2，{items} = 建议块列表串）。 */
+  checkpointRetireHint: string;
+  /** 退休建议溢出收尾（{n} = 未列出个数）。 */
+  checkpointRetireOverflow: string;
+  /** 最新检查点重写建议行（P2 §5 L2，{block}/{tokens}）。 */
+  checkpointRewriteHint: string;
   /** 纪律尾句（仅 advisory 档，§7.2 恒有行）。 */
   adviceLine: string;
   effectiveHint: string;
@@ -132,7 +138,7 @@ const ZH_SECTION = [
   '对话变长是常态。以下约定帮助你在不丢失关键信息的前提下管理上下文窗口。',
   '',
   '### 何时压缩',
-  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩。压缩不丢原文：被压区间可随时用 `context_retrieve` 按 `hN` 逐字取回，摘要只是定位索引——需要原文行号或细节时压完再取回即可。提醒按增长量触发、与窗口占比无关：清单只是候选，未提交的区间会在下次提醒时再列出，并与新累积的内容合成更大的区间。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。',
+  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩。压缩不丢原文：被压区间可随时用 `context_retrieve` 按 `hN` 逐字取回，摘要只是定位索引——需要原文行号或细节时压完再取回即可。提醒按增长量触发、与窗口占比无关：清单只是候选，未提交的区间会在下次提醒时再列出，并与新累积的内容合成更大的区间。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。旧检查点攒多时用 context_retire 退休（变指针，原文按 hN 取回）；最新检查点摘要过长可用 context_rewrite 缩短。',
   '',
   '### 摘要写法',
   '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。摘要长度下限见 context_compress 工具说明，提交前自检。',
@@ -153,7 +159,7 @@ const EN_SECTION = [
   'Conversations grow. The conventions below help you manage the context window without losing key information.',
   '',
   '### When to compress',
-  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim). Compression never loses the original text: compressed ranges can be fetched back verbatim with `context_retrieve` by `hN`; the summary is only a locator index — retrieve after compressing when you need original line numbers or details. Nudges fire on growth, not on window occupancy; the list is only a set of candidates, and unsubmitted ranges will be listed again in a later reminder, merged with newly accumulated content into larger ranges. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls.',
+  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim). Compression never loses the original text: compressed ranges can be fetched back verbatim with `context_retrieve` by `hN`; the summary is only a locator index — retrieve after compressing when you need original line numbers or details. Nudges fire on growth, not on window occupancy; the list is only a set of candidates, and unsubmitted ranges will be listed again in a later reminder, merged with newly accumulated content into larger ranges. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls. When old checkpoints pile up, retire them with context_retire (it becomes a pointer; originals stay retrievable by hN); a latest checkpoint with an overly long summary can be shortened with context_rewrite.',
   '',
   '### Writing summaries',
   'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information. Check the summary length floor in the context_compress tool description before submitting.',
@@ -203,6 +209,9 @@ const ZH: PromptTexts = {
     noCandidatesPlanFailed: '候选评估失败，当前无可压候选，出现新的已消费内容时再提醒。',
     summaryFloorHint: '摘要下限：{items}，合计 ≥ {total} 字符（工具逐区间校验）',
     summaryFloorItem: '候选 {i} ≥ {chars} 字符',
+    checkpointRetireHint: '另有旧检查点可退休：{items}——context_retire 退休后摘要变指针、原文仍按 hN 取回；若建议块落在某候选区间内并选择退休，请把该区间拆成建议块两侧的子区间分别提交，不要把建议块夹在区间里。',
+    checkpointRetireOverflow: '等 {n} 个',
+    checkpointRewriteHint: '最新检查点 {block} ({tokens} tokens) 摘要偏长——可用 context_rewrite 缩短（更长文本会被拒）。',
     adviceLine: '若压，优先覆盖整段讨论，每回合至多一批。',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
@@ -278,6 +287,9 @@ const EN: PromptTexts = {
     noCandidatesPlanFailed: 'Candidate planning failed; no compressible candidates right now — a reminder will come once there is newly consumed content.',
     summaryFloorHint: 'Summary floors: {items}, total ≥ {total} chars (checked per range)',
     summaryFloorItem: 'candidate {i} ≥ {chars} chars',
+    checkpointRetireHint: 'Older checkpoints can be retired: {items} — context_retire turns the summary into a pointer (originals still retrievable by hN); if you retire a suggested block that falls inside a candidate range, split that range into the sub-ranges on either side of the block and submit them separately — do not include the block to be retired inside a range.',
+    checkpointRetireOverflow: 'and {n} more',
+    checkpointRewriteHint: 'Latest checkpoint {block} ({tokens} tokens) has a long summary — context_rewrite can shorten it (longer text is rejected).',
     adviceLine: 'If compressing, prefer whole discussion stretches, at most one batch per round.',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',

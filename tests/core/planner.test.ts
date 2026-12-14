@@ -11,7 +11,13 @@ import {
   type PluginConfig,
 } from '../../src/config.js';
 import { assessSurface } from '../../src/core/assessment.js';
-import { MAX_LISTED_CANDIDATES, planCandidates } from '../../src/core/candidates.js';
+import {
+  MAX_LISTED_CANDIDATES,
+  RETIRE_SUGGEST_MIN_TOKENS,
+  REWRITE_SUGGEST_MIN_TOKENS,
+  deriveSuggestions,
+  planCandidates,
+} from '../../src/core/candidates.js';
 import {
   mintStepTokens,
   summaryFloorChars,
@@ -317,5 +323,110 @@ describe('退休块联动（P2 §7.1：断段 + excluded.retired 单桶记账）
     const p = plan(snap);
     expect(p.excluded.retired).toEqual({ count: 2, tokens: 110 });
     expect(p.excluded.hard).toEqual({ count: 1, tokens: 50 });
+  });
+});
+
+describe('lifecycleSuggestions 派生（P2 决策点引导设计 §5 L1）', () => {
+  it('常量定值：retire 300、rewrite 500（裁决 2）', () => {
+    expect(RETIRE_SUGGEST_MIN_TOKENS).toBe(300);
+    expect(REWRITE_SUGGEST_MIN_TOKENS).toBe(500);
+  });
+
+  it('非最新检查点 ≥300 进 retire 集（tokens 降序、同值按 surface 序），最新 ≥500 进 rewrite 集', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 373 },
+      { kind: 'user', seqs: [2], tokens: 100 },
+      { kind: 'checkpoint', seqs: [3], tokens: 489 },
+      { kind: 'checkpoint', seqs: [4], tokens: 373 },
+      { kind: 'user', seqs: [5], tokens: 100 },
+      { kind: 'checkpoint', seqs: [6], tokens: 600 },
+    ]);
+    const p = plan(snap);
+    expect(p.lifecycleSuggestions.retire).toEqual([
+      { blockId: 'b2', tokens: 489 },
+      { blockId: 'b0', tokens: 373 },
+      { blockId: 'b3', tokens: 373 },
+    ]);
+    expect(p.lifecycleSuggestions.retireOverflow).toBe(0);
+    expect(p.lifecycleSuggestions.rewrite).toEqual([{ blockId: 'b5', tokens: 600 }]);
+  });
+
+  it('retire 列举上限 3：余数计 retireOverflow', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 900 },
+      { kind: 'checkpoint', seqs: [2], tokens: 800 },
+      { kind: 'checkpoint', seqs: [3], tokens: 700 },
+      { kind: 'checkpoint', seqs: [4], tokens: 600 },
+      { kind: 'checkpoint', seqs: [5], tokens: 550 },
+      { kind: 'checkpoint', seqs: [6], tokens: 100 },
+    ]);
+    const p = plan(snap);
+    expect(p.lifecycleSuggestions.retire.map((s) => s.blockId)).toEqual(['b0', 'b1', 'b2']);
+    expect(p.lifecycleSuggestions.retireOverflow).toBe(2); // b3（600）、b4（550）；b5 是最新 → rewrite 候选
+    expect(p.lifecycleSuggestions.rewrite).toEqual([]); // 最新 b5 仅 100 tokens < 500
+  });
+
+  it('门槛独立于 minCandidateTokens：=5000 时 400-token 检查点仍报；=1 时 299-token 不报', () => {
+    const snapHi = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 400 },
+      { kind: 'user', seqs: [2], tokens: 100 },
+      { kind: 'checkpoint', seqs: [3], tokens: 100 },
+    ]);
+    const pHi = plan(snapHi, cfg({ minCandidateTokens: 5000 }));
+    expect(pHi.lifecycleSuggestions.retire).toEqual([{ blockId: 'b0', tokens: 400 }]);
+
+    const snapLo = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 299 },
+      { kind: 'user', seqs: [2], tokens: 100 },
+      { kind: 'checkpoint', seqs: [3], tokens: 499 },
+    ]);
+    const pLo = plan(snapLo, cfg({ minCandidateTokens: 1 }));
+    expect(pLo.lifecycleSuggestions.retire).toEqual([]);
+    expect(pLo.lifecycleSuggestions.rewrite).toEqual([]); // 499 < 500 不报 rewrite
+  });
+
+  it('latest 口径含退休指针：最后一个检查点是退休指针时，次新活跃块进 retire、不误报 rewrite', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 800 },
+      { kind: 'checkpoint', seqs: [2], tokens: 900, retired: true },
+    ]);
+    const p = plan(snap);
+    expect(p.lifecycleSuggestions.retire).toEqual([{ blockId: 'b0', tokens: 800 }]);
+    expect(p.lifecycleSuggestions.rewrite).toEqual([]);
+  });
+
+  it('ambiguous 检查点（seq 重复）不进任一建议集', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 800 },
+      { kind: 'user', seqs: [1], tokens: 100 }, // seq 1 重复 → 两块皆 ambiguous
+      { kind: 'checkpoint', seqs: [2], tokens: 800 },
+    ]);
+    const p = plan(snap);
+    expect(p.lifecycleSuggestions.retire).toEqual([]);
+    expect(p.lifecycleSuggestions.rewrite).toEqual([{ blockId: 'b2', tokens: 800 }]);
+  });
+
+  it('无检查点块时建议集为空（数据驱动静默）；deriveSuggestions 与 plan 字段同值', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 400 },
+      { kind: 'user', seqs: [2], tokens: 100 },
+      { kind: 'checkpoint', seqs: [3], tokens: 600 },
+    ]);
+    const assessment = assessSurface(snap, cfg());
+    expect(deriveSuggestions(assessment, cfg())).toEqual(planCandidates(assessment, cfg()).lifecycleSuggestions);
+
+    const bare = makeSnap([{ kind: 'user', seqs: [1], tokens: 100 }]);
+    expect(plan(bare).lifecycleSuggestions).toEqual({ retire: [], retireOverflow: 0, rewrite: [] });
+  });
+
+  it('tier 等价：retire 建议块 tier=none，rewrite 建议块 tier=hard', () => {
+    const snap = makeSnap([
+      { kind: 'checkpoint', seqs: [1], tokens: 800 },
+      { kind: 'checkpoint', seqs: [2], tokens: 800 },
+    ]);
+    const assessment = assessSurface(snap, cfg());
+    const s = deriveSuggestions(assessment, cfg());
+    expect(assessment.byId.get(s.retire[0].blockId)?.tier).toBe('none');
+    expect(assessment.byId.get(s.rewrite[0].blockId)?.tier).toBe('hard');
   });
 });

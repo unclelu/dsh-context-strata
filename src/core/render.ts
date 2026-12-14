@@ -15,6 +15,7 @@ import { resolveTokenFloor, type PluginConfig } from '../config.js';
 import {
   UNKNOWN_TEXT,
   getPromptTexts,
+  type NudgeTexts,
   type PromptLocale,
 } from '../prompt/text.js';
 import {
@@ -22,7 +23,12 @@ import {
   computeProtectedBlocks,
   type ProtectionTiers,
 } from './assessment.js';
-import { MAX_LISTED_CANDIDATES, type CandidatePlan, type CandidateRange } from './candidates.js';
+import {
+  MAX_LISTED_CANDIDATES,
+  type CandidatePlan,
+  type CandidateRange,
+  type LifecycleSuggestions,
+} from './candidates.js';
 import {
   effectiveGrowthThreshold,
   NUDGE_LOG_SHOWN,
@@ -76,6 +82,11 @@ export interface RenderOptions {
   planStatus?: 'ok' | 'empty' | 'failed';
   /** 本轮生效增长阈值（decide 出口；缺省回 effectiveGrowthThreshold 现算）。 */
   threshold?: number;
+  /**
+   * 检查点处置建议（P2 §5 L4）：status 工具以 deriveSuggestions 现算传入，
+   * renderStatus 在 relevant/all 块表后回显（none 不出）；缺省不出。
+   */
+  lifecycleSuggestions?: LifecycleSuggestions;
 }
 
 function finiteNumber(v: number | undefined): number | undefined {
@@ -181,9 +192,36 @@ function compositionLabel(range: CandidateRange, otherTemplate: string): string 
 }
 
 /**
+ * 检查点处置建议行（P2 §5 L2）：retire 聚合一行（前 3 + overflow 收尾，含
+ * 拆分指令的双路径缓解）+ rewrite 一行。建议集为空时返回空数组（逐字不变）。
+ * 仅供 plan 在场时调用——failed 路径（plan 缺失）结构上不出。
+ */
+function suggestionLines(s: LifecycleSuggestions | undefined, n: NudgeTexts, zh: boolean): string[] {
+  if (s === undefined || (s.retire.length === 0 && s.rewrite.length === 0)) return [];
+  const lines: string[] = [];
+  if (s.retire.length > 0) {
+    let items = s.retire
+      .map((x) => `${x.blockId} (${x.tokens} ${n.tokensUnit})`)
+      .join(zh ? '、' : ', ');
+    if (s.retireOverflow > 0) {
+      items += ` ${n.checkpointRetireOverflow.replace('{n}', String(s.retireOverflow))}`;
+    }
+    lines.push(` ${n.checkpointRetireHint.replace('{items}', items)}`);
+  }
+  const rewrite = s.rewrite[0];
+  if (rewrite !== undefined) {
+    lines.push(` ${n.checkpointRewriteHint
+      .replace('{block}', rewrite.blockId)
+      .replace('{tokens}', String(rewrite.tokens))}`);
+  }
+  return lines;
+}
+
+/**
  * nudge 文案（P1 §7.2 恒有行契约）：标题行（增长/阈值）→ intent 首行
  * → 压力行（紧急档带窗口占比）→ 候选头 → 候选行 → 排除行 →
- * 摘要下限行（逐候选合计）→ effectiveHint → 纪律尾句（仅 advisory）。
+ * 摘要下限行（逐候选合计）→ 检查点处置建议行（P2 §5 L2，有建议时）→
+ * effectiveHint → 纪律尾句（仅 advisory）。
  * 无候选时按 planStatus 三源分述（真无/全低于下限/评估失败）。plan 缺省即
  * 评估失败降级（fail-open：decide 照旧发提醒，渲染不抛错）。
  */
@@ -300,6 +338,9 @@ export function renderNudgeList(
   } else {
     lines.push(n.noCandidatesNone);
   }
+  // 检查点处置建议行（P2 §5 L2）：三源分支之后、effectiveHint 之前；
+  // ok/empty/emergency 均可出，failed（plan 缺失）结构上不出。
+  if (plan !== undefined) lines.push(...suggestionLines(plan.lifecycleSuggestions, n, zh));
   lines.push(n.effectiveHint);
   if (intent === 'advisory') lines.push(n.adviceLine);
   return lines.join('\n');
@@ -318,6 +359,7 @@ export function renderStatus(
 ): string {
   const texts = getPromptTexts(opts.locale ?? 'en');
   const s = texts.status;
+  const zh = (opts.locale ?? 'en') === 'zh';
   const lines: string[] = [s.title];
 
   const stTotal = finiteNumber(snapshot.meter.calibrateTokens);
@@ -434,6 +476,8 @@ export function renderStatus(
         lines.push(` ${s.collapsedRetired.replace('{n}', String(retiredCheckpoints.length))}`);
       }
     }
+    // 检查点处置建议回显（P2 §5 L4）：紧随块表/折叠行之后；none 模式整段不出（本块内）。
+    lines.push(...suggestionLines(opts.lifecycleSuggestions, texts.nudge, zh));
   }
 
   // 工具调用计数（2026-12-12 可观测性改进）：恢复面三件恒在场——`context_retrieve 0`

@@ -170,3 +170,24 @@ describe('退休联动文案字段（P2 §7.2：excludedRetired/retiredMark/reti
     }
   });
 });
+
+/**
+ * P2 §5 L3：常驻面「何时压缩」段尾补 retire/rewrite 分工句（工具名层面，
+ * 参数规则仍只留在工具参数面）。子串锁定 + zh/en 成对，落在压缩段内。
+ */
+describe('常驻面检查点处置分工句（P2 §5 L3）', () => {
+  it('zh 在何时压缩段尾含分工句且含两工具名', () => {
+    const zh = getPromptTexts('zh').section;
+    const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';
+    expect(para).toContain('旧检查点攒多时用 context_retire 退休');
+    expect(para).toContain('最新检查点摘要过长可用 context_rewrite 缩短');
+  });
+
+  it('en 在 When to compress 段尾含对应分工句', () => {
+    const en = getPromptTexts('en').section;
+    const para = en.split('\n').find((l) => l.includes('Compress only what has been consumed')) ?? '';
+    expect(para).toContain('context_retire');
+    expect(para).toContain('context_rewrite');
+    expect(para).toContain('retire them with context_retire');
+  });
+});

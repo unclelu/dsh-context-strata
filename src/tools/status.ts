@@ -18,6 +18,8 @@
  * 非有限回退现行步进差行（heuristic 字节面不变）。
  */
 import { resolveGrowthMeasurement, type PluginConfig } from '../config.js';
+import { assessSurface } from '../core/assessment.js';
+import { deriveSuggestions } from '../core/candidates.js';
 import { renderStatus } from '../core/render.js';
 import { computeAnchorDelta, NUDGE_LOG_SHOWN } from '../core/scheduler.js';
 import type { HostAdapter } from '../host/adapter.js';
@@ -161,6 +163,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       return {
         text: renderStatus(snapshot, runtime, effectiveConfig, {
           locale,
+          // 检查点处置建议（P2 §5 L4）：与规划同一 deriveSuggestions 派生
+          // （status 已付一次 measure，百块级 assessSurface 成本可忽略）。
+          lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig),
           anchorGrowthOverride,
           blocks: resolveBlockMode(args),
           ...(resolveNudgeLog(args)
