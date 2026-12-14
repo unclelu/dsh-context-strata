@@ -25,6 +25,11 @@
  * 开关落盘到 workspace 根 `.dsh_context_strata/` 托管目录（文件名规则
  * 生成、原子替换、覆盖仅限自有副本）；回执 `results` 恒在逐项分列 +
  * 单 ref 兼容镜像；入参 schema 宽松（校验归 execute 层）。
+ * 更正（2026-12-14，真机 P3-A）：`toFile` 两处 schema **声明 `type:'boolean'`**，
+ * 原「无 type 由 execute 校验」不成立——真机 model 面参数文本按 schema 类型解码，
+ * 未声明 type 的属性到达 execute 恒为字符串 `"true"`，顶层布尔开关被自己的
+ * 校验拒（典型报错见 ACCEPTANCE §2.7 P3-A 行）。declare 后宿主按 schema 解析为
+ * 真布尔；execute 层 `typeof === 'boolean'` 校验保留（PTC/直调/宿主未声明面的兜底）。
  *
  * 错误通道（§4.1 硬规则 3；Task 9 定案，下表登记供设计 §8.5 回填，与既有
  * 21 码（13 门码 + 8 编排/构建码）无冲突、无重复）：
@@ -505,7 +510,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
               offset: { type: 'integer' },
               limit: { type: 'integer' },
               mode: { type: 'string', enum: ['head', 'tail', 'window'] },
-              toFile: { description: 'boolean switch; same rules as the top-level toFile parameter (window and destination are per item); no type on purpose: execute validates' },
+              toFile: { type: 'boolean', description: 'boolean switch; same rules as the top-level toFile parameter (window and destination are per item)' },
             },
             additionalProperties: false,
           },
@@ -513,7 +518,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
         offset: { type: 'integer' },
         limit: { type: 'integer' },
         mode: { type: 'string', enum: ['head', 'tail', 'window'] },
-        toFile: { description: 'boolean switch; true writes the text to a generated file under .dsh_context_strata/ in the workspace root instead of returning it inline. There is no path parameter: the plugin generates the file name, an explicit window writes that window, and repeating an export overwrites only the plugin\'s own copy (no type on purpose: execute validates)' },
+        toFile: { type: 'boolean', description: 'boolean switch; true writes the text to a generated file under .dsh_context_strata/ in the workspace root instead of returning it inline. There is no path parameter: the plugin generates the file name, an explicit window writes that window, and repeating an export overwrites only the plugin\'s own copy' },
       },
       additionalProperties: false,
     },

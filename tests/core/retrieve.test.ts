@@ -981,15 +981,18 @@ describe('P3 并发分流与声明面（spec §4.4/§5.1）', () => {
     expect(fn(3)).toBe(true);
   });
 
-  it('schema 宽松形态与输出字段、描述语义关键词', async () => {
+  it('schema 形态（宽松项 + toFile 布尔声明）与输出字段、描述语义关键词', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool } = makeRetrieveP3(adapter);
     const params = tool.parameters as any;
     expect(params.required).toBeUndefined();
     expect(params.properties.items.items.required).toBeUndefined();
-    expect(params.properties.items.items.properties.toFile.type).toBeUndefined();
-    expect(params.properties.toFile.type).toBeUndefined();
+    // 更正（2026-12-14 真机 P3-A）：toFile 必须声明 type:'boolean'——真机 model
+    // 面参数按 schema 类型解码，未声明 type 的属性到达 execute 恒为字符串 "true"，
+    // 顶层布尔开关会被 execute 自身的 typeof 校验拒（ACCEPTANCE §2.7 P3-A 行）。
+    expect(params.properties.items.items.properties.toFile.type).toBe('boolean');
+    expect(params.properties.toFile.type).toBe('boolean');
     const out = (tool.output.schema.properties ?? {}) as Record<string, any>;
     expect(out.results?.type).toBe('array');
     expect(out.destination?.type).toBe('string');

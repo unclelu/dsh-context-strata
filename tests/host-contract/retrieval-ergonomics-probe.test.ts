@@ -7,6 +7,12 @@
  *   （直查三态 + 真 dispatch 双调用不重叠观察）。
  * - schema：宽松 schema（无 required、toFile 无 type）下三类非法形态是否
  *   到达 execute（项缺 ref / toFile 传字符串 / ref 传数字）。
+ *   更正（2026-12-14）：本条是以 JSON 传入的工具调用流（`toolCallStream`），
+ *   只覆盖「模型侧 JSON 参数」这一支；真机 model 面走的是参数文本、由宿主按
+ *   schema 类型解码，未声明 type 的属性会到 execute 成字符串——故本探针通过
+ *   并不证明真机布尔开关可用（真机缺陷与修法见 ACCEPTANCE §2.7 P3-A 行、
+ *   `src/tools/retrieve.ts` 头注 2026-12-14 更正）。真机面改为声明的 type 锁在
+ *   `tests/core/retrieve.test.ts` 的 schema 形态用例。
  * - 基解析：native 与 ptc 两栈形态下 `workingDirectory` 服务在场性、
  *   `get(session)` 值与 `session.header.cwd` 的对照（此为 harness 栈形态事实，
  *   非真实 web 会话取样；resume/fork/subagent 形态 harness 不可合成，skip 登记）。
