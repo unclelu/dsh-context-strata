@@ -4,7 +4,7 @@
  * 纯函数：`CoreEvent[]`（append 序）→ `ProjectionState`（plain JSON，无全文文本）。
  * `applyCoreEvent` 为单事件增量步（投影 unit 的 `apply` 消费它），
  * `reduceEvents` 是其全量循环。双视图同源累加：
- * - history 视图只增：每个 surface 节点事件按 append 序进 `historyNodes`，永不删除；
+ * - history 视图只增：每个 surface 节点事件按 append 序进 history 视图（`historyChunks` 分组存储），永不删除；
  * - surface 视图随 replace 折叠：`replace` 按 span 起始下标 splice（位置连续 span，
  *   §5.2；seq 经历史 replace 后非单调，不可按数值区间反推，S7/S11）。
  *
@@ -97,10 +97,10 @@ export interface ProjectionState {
   openTurn: number | null;
   /** 事务锁 fold 结果（§8.5 G4；口径见 deriveLock）。 */
   lock: LockState;
-  /** 当前 surface 节点（surface 序，首个 system 除外，其后 system 以 unknown 计）。 */
-  surfaceNodes: ProjectionNode[];
-  /** append-origin 节点（append 序，只增不改，首个 system 除外）。 */
-  historyNodes: ProjectionNode[];
+  /** 当前 surface 节点（分块表，chunk 拼接序 = surface 序；首个 system 除外，其后 system 以 unknown 计）。 */
+  surfaceChunks: ProjectionNode[][];
+  /** append-origin 节点（分块表，append 序只增不改，首个 system 除外）。 */
+  historyChunks: ProjectionNode[][];
   /** 已被 shadow 的 surface 节点 seq（首次出现序，去重）。 */
   shadowedSeqs: number[];
   /** 检查点节点 seq → 其 `sourceEventSeqs` 副本（tier 派生依据，§5.4）。 */
@@ -141,6 +141,9 @@ export interface ProjectionState {
 
 /** 成功事务台账保留上限（status 只读最近数，§8.2；防状态无限增长）。 */
 export const MAX_RETAINED_TRANSACTIONS = 50;
+
+/** 节点分块表 chunk 上限（clone 分块结构根治设计 D1：写死 256，无配置项）。 */
+export const CHUNK_MAX = 256;
 
 /** 本插件压缩事务 id 前缀（origin 判别依据，见文件头登记）。 */
 export const STRATA_COMPACTION_ID_PREFIX = 'strata:';
@@ -185,8 +188,8 @@ export function emptyProjectionState(): ProjectionState {
     generation: 0,
     openTurn: null,
     lock: {},
-    surfaceNodes: [],
-    historyNodes: [],
+    surfaceChunks: [],
+    historyChunks: [],
     shadowedSeqs: [],
     checkpointSources: {},
     seenNodeEvent: false,
@@ -318,32 +321,18 @@ export function foldLock(events: readonly CoreEvent[]): LockState {
   return deriveLock(pending);
 }
 
-/** 状态浅克隆（applyCoreEvent 的草稿纪律：抛错时原状态不受污染）。 */
-function cloneState(state: ProjectionState): ProjectionState {
-  const checkpointSources: Record<string, number[]> = {};
-  for (const [k, v] of Object.entries(state.checkpointSources)) checkpointSources[k] = [...v];
-  const pendingSummaries: Record<string, PendingSummary> = {};
-  for (const [k, v] of Object.entries(state.pendingSummaries)) {
-    pendingSummaries[k] = {
-      shadowedSeqs: [...v.shadowedSeqs],
-      ...(v.shadowedTokenCount !== undefined ? { shadowedTokenCount: v.shadowedTokenCount } : {}),
-    };
+/**
+ * 分块表尾追加（COW）：末 chunk 未满则复制末 chunk 后 push（目录 slice 替换同槽位），
+ * 满则新 chunk 作末位（旧末 chunk 封口、共享引用）。节点对象永不原地改。
+ */
+function appendToChunks(chunks: ProjectionNode[][], node: ProjectionNode): ProjectionNode[][] {
+  const lastIdx = chunks.length - 1;
+  if (lastIdx >= 0 && chunks[lastIdx].length < CHUNK_MAX) {
+    const next = chunks.slice();
+    next[lastIdx] = [...chunks[lastIdx], node];
+    return next;
   }
-  return {
-    ...state,
-    surfaceNodes: [...state.surfaceNodes],
-    historyNodes: [...state.historyNodes],
-    shadowedSeqs: [...state.shadowedSeqs],
-    checkpointSources,
-    pendingStarts: state.pendingStarts.map((p) => ({ ...p })),
-    pendingSummaries,
-    toolCalls: { ...state.toolCalls },
-    compressTransactions: state.compressTransactions.map((t) => ({
-      ...t,
-      shadowedSeqs: [...t.shadowedSeqs],
-    })),
-    retiredCheckpointSeqs: [...state.retiredCheckpointSeqs],
-  };
+  return [...chunks, [node]];
 }
 
 /** 事件是否可能改变投影状态（unit apply 未关心事件返回同引用的判别点）。 */
@@ -369,14 +358,24 @@ function isConcerned(e: CoreEvent): boolean {
  */
 export function applyCoreEvent(state: ProjectionState, e: CoreEvent): ProjectionState {
   if (!isConcerned(e)) return state;
-  const draft = cloneState(state);
-  const shadowedSet = new Set(draft.shadowedSeqs);
+  // COW 草稿（设计 §6.7）：浅拷状态对象，各容器字段写入前复制、未触字段同引用共享。
+  const draft: ProjectionState = { ...state };
+  // 懒 shadowedSeqs 收集（设计 §6.4）：判重 Set 首次新增时自旧数组建、复用至收尾；
+  // 收尾缓冲非空才一次 COW 拼接，全重复（或无新增）保留旧数组同引用、不建 Set。
+  let shadowedBuffer: number[] | null = null;
+  let shadowedSet: Set<number> | null = null;
   const markShadowed = (seqs: readonly number[]): void => {
     for (const s of seqs) {
+      if (shadowedSet === null) shadowedSet = new Set(draft.shadowedSeqs);
       if (!shadowedSet.has(s)) {
         shadowedSet.add(s);
-        draft.shadowedSeqs.push(s);
+        (shadowedBuffer ??= []).push(s);
       }
+    }
+  };
+  const flushShadowed = (): void => {
+    if (shadowedBuffer !== null && shadowedBuffer.length > 0) {
+      draft.shadowedSeqs = [...draft.shadowedSeqs, ...shadowedBuffer];
     }
   };
 
@@ -396,35 +395,46 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
 
   // 事务结算：summary 暂存，error-free end 且有暂存才计数+记台账
   if (e.type === 'compaction/summary' && e.compactionId !== undefined) {
-    draft.pendingSummaries[e.compactionId] = {
-      shadowedSeqs: e.shadowedSeqs !== undefined ? [...e.shadowedSeqs] : [],
-      ...(typeof e.shadowedTokenCount === 'number' && Number.isFinite(e.shadowedTokenCount)
-        ? { shadowedTokenCount: e.shadowedTokenCount }
-        : {}),
+    // 记录 COW（设计 §6.3）：写入前复制 map（值记录建后不可变）。
+    draft.pendingSummaries = {
+      ...draft.pendingSummaries,
+      [e.compactionId]: {
+        shadowedSeqs: e.shadowedSeqs !== undefined ? [...e.shadowedSeqs] : [],
+        ...(typeof e.shadowedTokenCount === 'number' && Number.isFinite(e.shadowedTokenCount)
+          ? { shadowedTokenCount: e.shadowedTokenCount }
+          : {}),
+      },
     };
   } else if (e.type === 'compaction/end' && e.compactionId !== undefined) {
     const pending = draft.pendingSummaries[e.compactionId];
-    delete draft.pendingSummaries[e.compactionId];
+    if (pending !== undefined) {
+      // 记录 COW：删键须在副本上（无暂存时原 map 同引用不动）。
+      const nextSummaries = { ...draft.pendingSummaries };
+      delete nextSummaries[e.compactionId];
+      draft.pendingSummaries = nextSummaries;
+    }
     if (e.error !== true && pending !== undefined) {
       const origin = classifyCompactionOrigin(e.compactionId);
       if (origin === 'plugin') draft.compressCompleted += 1;
       else draft.nativeCompressCompleted += 1;
-      draft.compressTransactions.push({
-        compactionId: e.compactionId,
-        origin,
-        // P2 §9.2：种类入台账（原生 id 由 classifyStrataKind 落 compress，靠 origin 区分）
-        kind: classifyStrataKind(e.compactionId),
-        shadowedSeqs: [...pending.shadowedSeqs],
-        ...(pending.shadowedTokenCount !== undefined
-          ? { shadowedTokenCount: pending.shadowedTokenCount }
-          : {}),
-        endSeq: e.seq,
-      });
-      if (draft.compressTransactions.length > MAX_RETAINED_TRANSACTIONS) {
-        draft.compressTransactions = draft.compressTransactions.slice(
-          draft.compressTransactions.length - MAX_RETAINED_TRANSACTIONS,
-        );
-      }
+      const txList = [
+        ...draft.compressTransactions,
+        {
+          compactionId: e.compactionId,
+          origin,
+          // P2 §9.2：种类入台账（原生 id 由 classifyStrataKind 落 compress，靠 origin 区分）
+          kind: classifyStrataKind(e.compactionId),
+          shadowedSeqs: [...pending.shadowedSeqs],
+          ...(pending.shadowedTokenCount !== undefined
+            ? { shadowedTokenCount: pending.shadowedTokenCount }
+            : {}),
+          endSeq: e.seq,
+        },
+      ];
+      draft.compressTransactions =
+        txList.length > MAX_RETAINED_TRANSACTIONS
+          ? txList.slice(txList.length - MAX_RETAINED_TRANSACTIONS)
+          : txList;
     }
   } else if (e.type === 'session/end-seed') {
     // 锁底截断：未结算 summary 一并作废（fork/seed 继承的旧事务不计完成）
@@ -432,6 +442,9 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   }
 
   // 锁与 open-turn 增量维护（与全量 fold 同源）
+  // pendingStarts 例外口径（设计 §6.6）：元素建后被原地改（stepPendingStarts 翻标记），
+  // 故每关心事件先整数组浅拷副本再就地改副本——全状态唯一建后原地改者。
+  draft.pendingStarts = draft.pendingStarts.map((p) => ({ ...p }));
   stepPendingStarts(draft.pendingStarts, e);
   draft.lock = deriveLock(draft.pendingStarts);
   if (e.type === 'turn/start' && typeof e.turn === 'number') {
@@ -441,7 +454,10 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   }
 
   const kind = e.nodeKind;
-  if (kind === undefined) return draft;
+  if (kind === undefined) {
+    flushShadowed();
+    return draft;
+  }
   const isFirstNodeEvent = !draft.seenNodeEvent;
   draft.seenNodeEvent = true;
   const op = e.surfaceOp;
@@ -451,6 +467,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   // 处理而非抛锚点错误：新头仍豁免，账本 seq 随之更新。
   if (kind === 'system' && isFirstNodeEvent) {
     draft.headSystemSeq = e.seq;
+    flushShadowed();
     return draft;
   }
   if (
@@ -461,6 +478,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     op.endSeq === draft.headSystemSeq
   ) {
     draft.headSystemSeq = e.seq;
+    flushShadowed();
     return draft;
   }
   const nodeKind: CoreNodeKind = kind === 'system' ? 'unknown' : kind;
@@ -477,16 +495,21 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     ...(nodeKind === 'standing' && e.standingKey !== undefined ? { standingKey: e.standingKey } : {}),
     ...(e.sourceKind !== undefined ? { sourceKind: e.sourceKind } : {}),
   };
-  draft.historyNodes.push(node);
+  // 分块表尾追加（COW，设计 §6.2）；history 只增不改。
+  draft.historyChunks = appendToChunks(draft.historyChunks, node);
   if (kind === 'checkpoint') {
-    draft.checkpointSources[String(e.seq)] = e.sourceEventSeqs ? [...e.sourceEventSeqs] : [];
+    // 记录 COW（设计 §6.3）：写入前复制 map；值数组建后不可变。
+    draft.checkpointSources = {
+      ...draft.checkpointSources,
+      [String(e.seq)]: e.sourceEventSeqs ? [...e.sourceEventSeqs] : [],
+    };
     // P2 §6.1：retire 检查点入退休集合（去重保 append 序；后续 replace 移除时出集）
     if (
       e.compactionId !== undefined &&
       classifyStrataKind(e.compactionId) === 'retire' &&
       !draft.retiredCheckpointSeqs.includes(e.seq)
     ) {
-      draft.retiredCheckpointSeqs.push(e.seq);
+      draft.retiredCheckpointSeqs = [...draft.retiredCheckpointSeqs, e.seq];
     }
   }
 
@@ -502,22 +525,58 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       const gone = new Set(seqs);
       draft.retiredCheckpointSeqs = draft.retiredCheckpointSeqs.filter((s) => !gone.has(s));
     };
+    const chunks = draft.surfaceChunks;
     if (startsAtHead && op.endSeq === headSeq) {
-      draft.surfaceNodes.splice(0, 0, node);
-      markShadowed([headSeq]);
-      trimRetired([headSeq]);
+      // 纯插入路径（头刷新，设计 §6.5 i）：新节点插到 surface 头部；满首 chunk 头插入
+      // 后 257 个节点切分为两个 chunk（首 256 + 余段），不合并。
+      if (chunks.length === 0) {
+        draft.surfaceChunks = [[node]];
+      } else {
+        const c0 = [...chunks[0]];
+        c0.splice(0, 0, node);
+        draft.surfaceChunks =
+          c0.length > CHUNK_MAX ? [c0.slice(0, CHUNK_MAX), c0.slice(CHUNK_MAX), ...chunks.slice(1)] : [c0, ...chunks.slice(1)];
+      }
+      markShadowed([headSeq!]);
+      trimRetired([headSeq!]);
       draft.headSystemSeq = null;
       draft.generation += 1;
     } else {
-      const startIdx = startsAtHead ? 0 : draft.surfaceNodes.findIndex((n) => n.seq === op.startSeq);
-      const endIdx = draft.surfaceNodes.findIndex((n) => n.seq === op.endSeq);
-      if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
-        // M1 裁决：锚点缺失显性抛错，不回退、不产错误块表
+      // span 路径（设计 §6.5 ii/iii）：按 (chunk, offset) 定位双端点；chunk 内 findIndex 线性扫。
+      const locateOnSurface = (seq: number): { chunk: number; offset: number } | null => {
+        for (let ci = 0; ci < chunks.length; ci++) {
+          const off = chunks[ci].findIndex((n) => n.seq === seq);
+          if (off !== -1) return { chunk: ci, offset: off };
+        }
+        return null;
+      };
+      const s = startsAtHead ? { chunk: 0, offset: 0 } : locateOnSurface(op.startSeq);
+      const ePos = locateOnSurface(op.endSeq);
+      if (s === null || ePos === null || ePos.chunk < s.chunk || (ePos.chunk === s.chunk && ePos.offset < s.offset)) {
+        // M1 裁决：锚点缺失显性抛错，不回退、不产错误块表（倒序 span 亦抛锚）。
         throw new ProjectionAnchorError(e.seq, op.startSeq, op.endSeq);
       }
-      const removed = draft.surfaceNodes.splice(startIdx, endIdx - startIdx + 1, node);
-      markShadowed(removed.map((n) => n.seq));
-      trimRetired(removed.map((n) => n.seq));
+      const { chunk: cs, offset: os } = s;
+      const { chunk: ce, offset: oe } = ePos;
+      const sc = [...chunks[cs]];
+      let removedSeqs: number[];
+      let tailChunk: ProjectionNode[] | null = null;
+      if (ce === cs) {
+        removedSeqs = sc.splice(os, oe - os + 1, node).map((n) => n.seq);
+      } else {
+        removedSeqs = sc.splice(os, sc.length - os, node).map((n) => n.seq);
+        for (let ci = cs + 1; ci < ce; ci++) {
+          for (const n of chunks[ci]) removedSeqs.push(n.seq);
+        }
+        const ec = [...chunks[ce]];
+        removedSeqs.push(...ec.splice(0, oe + 1).map((n) => n.seq));
+        if (ec.length > 0) tailChunk = ec;
+      }
+      const prefix = chunks.slice(0, cs);
+      const suffix = chunks.slice(ce + 1);
+      draft.surfaceChunks = tailChunk !== null ? [...prefix, sc, tailChunk, ...suffix] : [...prefix, sc, ...suffix];
+      markShadowed(removedSeqs);
+      trimRetired(removedSeqs);
       if (startsAtHead) {
         markShadowed([op.startSeq]);
         trimRetired([op.startSeq]);
@@ -526,8 +585,9 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       draft.generation += 1;
     }
   } else {
-    draft.surfaceNodes.push(node);
+    draft.surfaceChunks = appendToChunks(draft.surfaceChunks, node);
   }
+  flushShadowed();
   return draft;
 }
 
@@ -580,8 +640,13 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
   }
 }
 
+/** 分块表统一展平入口（clone 分块根治设计 D3）：逐 chunk 按序产出节点，两视图共用单源。 */
+export function* iterChunks(chunks: readonly ProjectionNode[][]): Iterable<ProjectionNode> {
+  for (const chunk of chunks) yield* chunk;
+}
+
 /** §5.1 分段规则（确定性、写死，两视图同一实现）。 */
-export function segmentNodes(nodes: readonly ProjectionNode[]): SegmentedBlock[] {
+export function segmentNodes(nodes: Iterable<ProjectionNode>): SegmentedBlock[] {
   const blocks: SegmentedBlock[] = [];
   for (const node of nodes) {
     if (node.kind === 'tool-result') {
@@ -626,7 +691,7 @@ export function buildSideMap(
   const state = reduceEvents(events);
   const seqTexts = buildSeqTextMap(events);
   const map = new Map<HistoryBlockId, string>();
-  segmentNodes(state.historyNodes).forEach((seg, i) => {
+  segmentNodes(iterChunks(state.historyChunks)).forEach((seg, i) => {
     map.set(`h${i}` as HistoryBlockId, seg.nodes.map((n) => seqTexts[n.seq] ?? '').join(''));
   });
   return map;

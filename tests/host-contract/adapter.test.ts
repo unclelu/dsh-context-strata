@@ -803,6 +803,98 @@ describe('restart count parity (serialization round trip hydrate)', () => {
       await dispose();
     }
   });
+
+  it('旧 ver 行与 v7 形状行被跳种子走 init：恢复值与全量重折等值且不抛', async () => {
+    const host: HostBundle = await loadHost();
+    const { ctx, dispose } = await createMeterStack(host);
+    try {
+      const { session } = await createProbeSession('t6-restart-v7-seed');
+      const { session: fullSession } = await createProbeSession('t6-restart-v7-full-refold');
+      const seedTranscript = (s: typeof session, h: HostBundle) => {
+        appendSystem(s);
+        appendRequestHeader(s);
+        append1(s, ['turn/start', { turn: 0 }]);
+        appendExchange(s, h, {
+          turn: 0, step: 1, userText: 'restart v7 probe user one', assistantText: 'restart v7 probe reply one',
+        });
+        const middle = appendExchange(s, h, {
+          turn: 0, step: 2, userText: 'restart v7 probe user two', assistantText: 'restart v7 probe reply two',
+        });
+        appendExchange(s, h, {
+          turn: 0, step: 3, userText: 'restart v7 probe user three', assistantText: 'restart v7 probe reply three',
+        });
+        append1(s, ['turn/end', { turn: 0 }]);
+        return middle;
+      };
+      const ex2 = seedTranscript(session, host);
+      seedTranscript(fullSession, host);
+
+      const adapter = new HostAdapter(ctx);
+      await adapter.registerProjectionUnit();
+
+      const events = session.snapshotEvents();
+      const coreEvents = events.map((e: any) => translateSessionEvent(e));
+      const expectedState = reduceEvents(coreEvents);
+      const preCounts = expectedState.modelStepsCompleted;
+      expect(preCounts).toBe(3);
+
+      // 期望值来自未播种的真实适配器全量重折（独立会话，避免被首行缓存遮蔽）。
+      const unseededSnap = asSnap(adapter.getSnapshot(fullSession));
+      expect(unseededSnap.counts.modelStepsCompleted).toBe(preCounts);
+      const expectedCounts = {
+        modelStepsCompleted: expectedState.modelStepsCompleted,
+        compressCompleted: expectedState.compressCompleted,
+        nativeCompressCompleted: expectedState.nativeCompressCompleted,
+        toolCalls: { ...expectedState.toolCalls },
+      };
+      const expectedSurfaceSeqs = unseededSnap.surfaceBlocks.map((b) => [...b.seqs]);
+      expect(unseededSnap.counts).toEqual(expectedCounts);
+
+      const midIdx = events.findIndex((e: any) => e.seq === ex2.assistantSeq);
+      expect(midIdx).toBeGreaterThan(0);
+      const midState = deserializeProjectionState(
+        serializeProjectionState(reduceEvents(coreEvents.slice(0, midIdx + 1))),
+      );
+      expect(midState.modelStepsCompleted).toBe(2);
+
+      // v7 形状样本（豁免 grep 清零）：旧键手工重塑为 flat 节点、删 chunks 键，模拟升级前的持久化行。
+      // @ts-ignore -- structuredClone 运行时存在，项目 lib 无 DOM/Node 类型面
+      const v7Val: any = structuredClone(midState);
+      v7Val.surfaceNodes = (v7Val.surfaceChunks as unknown[]).flat(); // v7 形状样本（豁免 grep 清零）
+      v7Val.historyNodes = (v7Val.historyChunks as unknown[]).flat(); // v7 形状样本（豁免 grep 清零）
+      delete v7Val.surfaceChunks;
+      delete v7Val.historyChunks;
+
+      const seedAndSnap = (ver: number): Snapshot => {
+        (ctx as any).sessionData.states.restoreFromCheckpoint(session, {
+          [PROJECTION_UNIT_KEY]: {
+            ver,
+            seq: events[midIdx].seq,
+            val: v7Val,
+          },
+        });
+        return asSnap(adapter.getSnapshot(session));
+      };
+
+      // 行 A：旧 ver 7（字面）行被框架按 ver 不符跳种子，首触走 init 全量重折。
+      const rowA = seedAndSnap(7);
+      expect(rowA.counts).toEqual(expectedCounts);
+      expect(rowA.counts.modelStepsCompleted).toBe(preCounts);
+      expect(rowA.surfaceBlocks.map((b) => [...b.seqs])).toEqual(expectedSurfaceSeqs);
+
+      // 行 B：现行 ver 但 v7 形状 val 被插件 schema 拒收而跳种子，不得抛错。
+      const rowB = seedAndSnap(PROJECTION_STATE_VERSION);
+      expect(rowB.counts).toEqual(expectedCounts);
+      expect(rowB.counts.modelStepsCompleted).toBe(preCounts);
+      expect(rowB.surfaceBlocks.map((b) => [...b.seqs])).toEqual(expectedSurfaceSeqs);
+
+      probeLog('[T-CL3] v7 seed parity: pre=', preCounts,
+        'rowA=', rowA.counts.modelStepsCompleted, 'rowB=', rowB.counts.modelStepsCompleted);
+      await adapter.dispose();
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe('tool visibility (Important-1)', () => {
@@ -1426,7 +1518,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     // 期望取自拆分前 #computeStepTokens 行为：表面节点 tokens 和 +
     // estimateToolsTokens(header)（header 无 tools/读取抛错 → 0）。
     const handleWith = (nodes: { seq: number; kind: 'user' | 'assistant'; tokens: number }[]) => ({
-      stateOf: () => ({ ...emptyProjectionState(), surfaceNodes: nodes, historyNodes: nodes }),
+      stateOf: () => ({ ...emptyProjectionState(), surfaceChunks: [nodes], historyChunks: [nodes] }),
     }) as never;
     const nodes = [
       { seq: 1, kind: 'user' as const, tokens: 100 },

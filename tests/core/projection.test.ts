@@ -6,6 +6,7 @@ import {
   buildSeqTextMap,
   classifyStrataKind,
   estimateNodeTokens,
+  iterChunks,
   reduceEvents,
   segmentNodes,
 } from '../../src/core/projection.js';
@@ -43,8 +44,8 @@ describe('node0 exemption (§5.1)', () => {
       makeAssistant(2, 'a1'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 2]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([1, 2]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([1, 2]);
   });
 
   it('system head refresh (replace span=headSeq) stays exempt and re-keys the head ledger', () => {
@@ -61,8 +62,8 @@ describe('node0 exemption (§5.1)', () => {
       refresh(131, 128, 'sys-v3!!!'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([8, 9, 130]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([8, 9, 130]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([8, 9, 130]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([8, 9, 130]);
     expect(state.headSystemSeq).toBe(131);
     expect(state.generation).toBe(0);
     expect(state.shadowedSeqs).toEqual([]);
@@ -76,8 +77,8 @@ describe('node0 exemption (§5.1)', () => {
       makeReplaceCheckpoint(3, 'c1', [0, 1], 'sum!'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3, 2]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([3, 2]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([1, 2, 3]);
     expect(state.headSystemSeq).toBeNull();
     expect(state.shadowedSeqs).toEqual(expect.arrayContaining([0, 1]));
     expect(state.generation).toBe(1);
@@ -91,7 +92,7 @@ describe('node0 exemption (§5.1)', () => {
       makeReplaceCheckpoint(3, 'c1', [0], 'sum!'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3, 1, 2]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([3, 1, 2]);
     expect(state.headSystemSeq).toBeNull();
     expect(state.shadowedSeqs).toEqual([0]);
   });
@@ -103,10 +104,12 @@ describe('node0 exemption (§5.1)', () => {
       makeAssistant(3, 'a1'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3]);
-    expect(state.surfaceNodes[1]).toMatchObject({ seq: 2, kind: 'unknown' });
-    expect(state.historyNodes[1]).toMatchObject({ seq: 2, kind: 'unknown' });
+    const surface = [...iterChunks(state.surfaceChunks)];
+    const history = [...iterChunks(state.historyChunks)];
+    expect(surface.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect(history.map((n) => n.seq)).toEqual([1, 2, 3]);
+    expect(surface[1]).toMatchObject({ seq: 2, kind: 'unknown' });
+    expect(history[1]).toMatchObject({ seq: 2, kind: 'unknown' });
   });
 });
 
@@ -117,7 +120,7 @@ describe('nodeKind is the sole segmentation authority (§5.1, Task 1 LESSONS 2)'
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1'), ck]);
 
-    expect(state.surfaceNodes.map((n) => [n.seq, n.kind])).toEqual([
+    expect([...iterChunks(state.surfaceChunks)].map((n) => [n.seq, n.kind])).toEqual([
       [1, 'user'],
       [2, 'assistant'],
       [3, 'checkpoint'],
@@ -136,8 +139,8 @@ describe('dual-view accumulation: surface folds on replace, history only grows',
       makeReplaceCheckpoint(5, 'c1', [2, 3], 'summary!'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 5, 4]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([1, 5, 4]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(state.shadowedSeqs).toEqual(expect.arrayContaining([2, 3]));
     expect(state.shadowedSeqs).toEqual(expect.not.arrayContaining([1, 4, 5]));
     expect(state.generation).toBe(1);
@@ -157,8 +160,8 @@ describe('dual-view accumulation: surface folds on replace, history only grows',
       makeReplaceCheckpoint(6, 'c2', [5, 4], 'sum-two!'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 6]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([1, 6]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(state.shadowedSeqs).toEqual(expect.arrayContaining([2, 3, 5, 4]));
     expect(state.generation).toBe(2);
   });
@@ -192,8 +195,8 @@ describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall b
       generation: 0,
       openTurn: null,
       lock: {},
-      surfaceNodes: [],
-      historyNodes: [],
+      surfaceChunks: [],
+      historyChunks: [],
       shadowedSeqs: [],
       checkpointSources: {},
       seenNodeEvent: false,
@@ -357,7 +360,7 @@ describe('plain-JSON persistent state & volatile side-map (§10)', () => {
     const state = reduceEvents(events);
     const sideMap = buildSeqTextMap(events);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([3]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([3]);
     expect(sideMap[0]).toBe('sys-text');
     expect(sideMap[1]).toBe('orig-u1');
     expect(sideMap[2]).toBe('orig-a1');
@@ -378,12 +381,12 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    // v7（2026-12-14，P2 §6.1）：增补退休检查点集合 retiredCheckpointSeqs + 台账 kind；恢复按持久化形状重建，
-    // 不升版则退休指针在重启后静默复活为普通检查点（v6 沿革见 projection-unit.ts）
-    expect(PROJECTION_STATE_VERSION).toBe(7);
+    // v8（2026-12-15，clone 分块结构根治）：两视图节点表改为 chunks 分组形状（surfaceChunks/historyChunks），
+    // 消费与恢复统一走 iterChunks 展平；不升版则旧形状行不会被判为过期（沿革见 projection-unit.ts）
+    expect(PROJECTION_STATE_VERSION).toBe(8);
     expect(projectionUnitDefinition()).toEqual({
       key: 'context-strata:blocks',
-      stateVersion: 7,
+      stateVersion: 8,
     });
 
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
@@ -397,9 +400,9 @@ describe('checkpoint sources & token estimate', () => {
     expect(() => deserializeProjectionState(JSON.stringify(wrongType))).toThrow(
       /generation.*wrong type/,
     );
-    const wrongArray = { ...state, surfaceNodes: {} };
+    const wrongArray = { ...state, surfaceChunks: {} };
     expect(() => deserializeProjectionState(JSON.stringify(wrongArray))).toThrow(
-      /surfaceNodes.*wrong type/,
+      /surfaceChunks.*wrong type/,
     );
   });
 
@@ -423,9 +426,11 @@ describe('standing key 进入投影节点（§4.3）', () => {
       makeStanding(1, 'snap-1', 'runtime-context:snapshot'),
       makeStanding(2, 'legacy-no-key'),
     ]);
-    expect(state.surfaceNodes[0].standingKey).toBe('runtime-context:snapshot');
-    expect('standingKey' in state.surfaceNodes[1]).toBe(false);
-    expect(state.historyNodes[0].standingKey).toBe('runtime-context:snapshot');
+    const surface = [...iterChunks(state.surfaceChunks)];
+    const history = [...iterChunks(state.historyChunks)];
+    expect(surface[0].standingKey).toBe('runtime-context:snapshot');
+    expect('standingKey' in surface[1]).toBe(false);
+    expect(history[0].standingKey).toBe('runtime-context:snapshot');
   });
 
   it('增量 apply 与全量重折产出一致（key 不因恢复路径丢失）', () => {
@@ -436,7 +441,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
     ];
     const folded = reduceEvents(events);
     const viaApply = events.reduce((state, e) => applyCoreEvent(state, e), reduceEvents([]));
-    expect(viaApply.surfaceNodes).toEqual(folded.surfaceNodes);
+    expect([...iterChunks(viaApply.surfaceChunks)]).toEqual([...iterChunks(folded.surfaceChunks)]);
     expect(serializeProjectionState(viaApply)).toBe(serializeProjectionState(folded));
   });
 
@@ -463,7 +468,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
       makeReplaceCheckpoint(6, 'c1', [1, 2, 3], 'summary!!'),
       makeStanding(7, 's4', 'runtime-context:snapshot'),
     ]);
-    const standingSeqs = state.surfaceNodes.filter((n) => n.kind === 'standing').map((n) => n.seq);
+    const standingSeqs = [...iterChunks(state.surfaceChunks)].filter((n) => n.kind === 'standing').map((n) => n.seq);
     // replace 吞掉 seq1..3 后：checkpoint(6) 落在头部，存活 standing 为 5，再接 append 的 7
     expect(standingSeqs).toEqual([5, 7]);
     expect(standingSeqs).toEqual([...standingSeqs].sort((a, b) => a - b));
@@ -476,7 +481,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
       makeUser(4, 'u2'),
       makeStanding(5, 's3', 'runtime-context:snapshot'),
     ]);
-    const seqs = before.surfaceNodes.filter((n) => n.kind === 'standing').map((n) => n.seq);
+    const seqs = [...iterChunks(before.surfaceChunks)].filter((n) => n.kind === 'standing').map((n) => n.seq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
   });
 
@@ -486,8 +491,9 @@ describe('standing key 进入投影节点（§4.3）', () => {
       makeStanding(2, 'legacy-no-key'),
     ]);
     const restored = deserializeProjectionState(serializeProjectionState(state));
-    expect(restored.surfaceNodes[0].standingKey).toBe('runtime-context:snapshot');
-    expect('standingKey' in restored.surfaceNodes[1]).toBe(false);
+    const restoredSurface = [...iterChunks(restored.surfaceChunks)];
+    expect(restoredSurface[0].standingKey).toBe('runtime-context:snapshot');
+    expect('standingKey' in restoredSurface[1]).toBe(false);
   });
 });
 
@@ -529,8 +535,8 @@ describe('tool call accounting (§8.2 可见性)', () => {
       makeAssistant(3, 'a1'),
     ]);
 
-    expect(state.surfaceNodes.map((n) => n.seq)).toEqual([1, 3]);
-    expect(state.historyNodes.map((n) => n.seq)).toEqual([1, 3]);
+    expect([...iterChunks(state.surfaceChunks)].map((n) => n.seq)).toEqual([1, 3]);
+    expect([...iterChunks(state.historyChunks)].map((n) => n.seq)).toEqual([1, 3]);
     expect(state.modelStepsCompleted).toBe(1);
   });
 });
@@ -569,7 +575,7 @@ describe('P2 retired checkpoint set & ledger kind (§6.1)', () => {
       makeReplaceCheckpoint(5, 'strata:retire:t1-rand', [2], 'retired checkpoint pointer'),
     ]);
     expect(retired.retiredCheckpointSeqs).toEqual([5]);
-    expect(retired.surfaceNodes.map((n) => n.seq)).toEqual([1, 5]);
+    expect([...iterChunks(retired.surfaceChunks)].map((n) => n.seq)).toEqual([1, 5]);
 
     for (const id of ['strata:rewrite:t1-rand', 'strata:restore:t1-rand', 'strata:t1-rand', 'native-1']) {
       const state = reduceEvents([

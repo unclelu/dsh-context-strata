@@ -6,6 +6,7 @@
  * 尾区保护标记不在此派生——按 brief 由 scheduler/gates 消费快照另行计算。
  */
 import {
+  iterChunks,
   segmentNodes,
   type ProjectionState,
   type SegmentedBlock,
@@ -123,7 +124,7 @@ export function buildSnapshot(
   meter: MeterSnapshot,
   route?: SnapshotRoute,
 ): Snapshot {
-  const historySegments = segmentNodes(state.historyNodes);
+  const historySegments = segmentNodes(iterChunks(state.historyChunks));
   const shadowedSet = new Set(state.shadowedSeqs);
 
   // history tier 按 append 序推进：seq→tier 表供检查点块与后续块引用
@@ -152,7 +153,7 @@ export function buildSnapshot(
     historyBlocks.map((hb, i) => [hb.id, i]),
   );
 
-  const surfaceSegments = segmentNodes(state.surfaceNodes);
+  const surfaceSegments = segmentNodes(iterChunks(state.surfaceChunks));
   const retiredSet = new Set(state.retiredCheckpointSeqs);
   const surfaceBlocks: SurfaceBlock[] = surfaceSegments.map((seg, i) => {
     const node = seg.nodes[0];

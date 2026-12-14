@@ -1,0 +1,157 @@
+{
+  "digest": {
+    "generation": 2,
+    "openTurn": null,
+    "lock": {},
+    "surface": [
+      {
+        "seq": 10,
+        "kind": "checkpoint",
+        "tokens": 4
+      },
+      {
+        "seq": 15,
+        "kind": "checkpoint",
+        "tokens": 3
+      },
+      {
+        "seq": 12,
+        "kind": "standing",
+        "tokens": 4,
+        "standingKey": "env:key"
+      },
+      {
+        "seq": 17,
+        "kind": "unknown",
+        "tokens": 2
+      },
+      {
+        "seq": 18,
+        "kind": "developer",
+        "tokens": 2
+      }
+    ],
+    "history": [
+      {
+        "seq": 2,
+        "kind": "user",
+        "tokens": 2
+      },
+      {
+        "seq": 3,
+        "kind": "assistant",
+        "tokens": 2
+      },
+      {
+        "seq": 4,
+        "kind": "tool-result",
+        "tokens": 2
+      },
+      {
+        "seq": 10,
+        "kind": "checkpoint",
+        "tokens": 4
+      },
+      {
+        "seq": 12,
+        "kind": "standing",
+        "tokens": 4,
+        "standingKey": "env:key"
+      },
+      {
+        "seq": 15,
+        "kind": "checkpoint",
+        "tokens": 3
+      },
+      {
+        "seq": 17,
+        "kind": "unknown",
+        "tokens": 2
+      },
+      {
+        "seq": 18,
+        "kind": "developer",
+        "tokens": 2
+      }
+    ],
+    "shadowedSeqs": [
+      2,
+      3,
+      4
+    ],
+    "checkpointSources": {
+      "10": [
+        2,
+        3
+      ],
+      "15": [
+        4,
+        13
+      ]
+    },
+    "headSystemSeq": 1,
+    "counters": {
+      "modelStepsCompleted": 1,
+      "compressCompleted": 1,
+      "nativeCompressCompleted": 1
+    },
+    "compressTransactions": [
+      {
+        "compactionId": "strata:compress:abc",
+        "origin": "plugin",
+        "kind": "compress",
+        "shadowedSeqs": [
+          2,
+          3
+        ],
+        "endSeq": 11
+      },
+      {
+        "compactionId": "native-1",
+        "origin": "native",
+        "kind": "compress",
+        "shadowedSeqs": [
+          4
+        ],
+        "endSeq": 16
+      }
+    ],
+    "toolCalls": {
+      "context_compress": 1
+    },
+    "retiredCheckpointSeqs": [],
+    "segments": [
+      {
+        "kind": "checkpoint",
+        "seqs": [
+          10
+        ]
+      },
+      {
+        "kind": "checkpoint",
+        "seqs": [
+          15
+        ]
+      },
+      {
+        "kind": "standing",
+        "seqs": [
+          12
+        ]
+      },
+      {
+        "kind": "unknown",
+        "seqs": [
+          17
+        ]
+      },
+      {
+        "kind": "developer",
+        "seqs": [
+          18
+        ]
+      }
+    ]
+  },
+  "sha256": "8aff2bafbc64d7bdaaf470065bfeabaa2a2d9fab12a3f0af6f267857b97d1914"
+}

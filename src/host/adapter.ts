@@ -64,6 +64,7 @@ import {
   STRATA_COMPACTION_ID_PREFIX,
   applyCoreEvent,
   emptyProjectionState,
+  iterChunks,
   type ProjectionState,
 } from '../core/projection.js';
 import { buildSnapshot } from '../core/snapshot.js';
@@ -330,8 +331,8 @@ export function projectionStateSchema() {
       active: lockRef.optional(),
       orphanStart: lockRef.optional(),
     }).strict(),
-    surfaceNodes: z.array(node),
-    historyNodes: z.array(node),
+    surfaceChunks: z.array(z.array(node)),
+    historyChunks: z.array(z.array(node)),
     shadowedSeqs: z.array(z.number()),
     checkpointSources: z.record(z.string(), z.array(z.number())),
     seenNodeEvent: z.boolean(),
@@ -507,7 +508,7 @@ export class HostAdapter {
    * 两意图共用，`getSnapshot` 恒定携带 `stepTokens`（品牌铸造点，adapter 唯一）。
    */
   #computeStepTokens(state: ProjectionState, session: Session): StepTokens {
-    const surfaceTokens = state.surfaceNodes.reduce((sum, n) => sum + n.tokens, 0);
+    const surfaceTokens = [...iterChunks(state.surfaceChunks)].reduce((sum, n) => sum + n.tokens, 0);
     return mintStepTokens(surfaceTokens + this.#toolsTokens(session));
   }
 
@@ -668,8 +669,8 @@ export class HostAdapter {
    * 前缀——覆盖不足时释放当前注册并以同 unit 定义重注册：框架对新注册
    * 在首次 `stateOf` 全量重折日志（buildCell），apply 覆盖整日志后捕获
    * 完整，后续调用走覆盖命中快路径。覆盖判定与既有消费口径一致：当前
-   * 状态 historyNodes 每条 seq 均在捕获 Map 中（history 块 seq 并集 ≡
-   * historyNodes seqs）。heal 失败（含同步面/注册面不可达）fail-closed
+   * 状态 history 视图（historyChunks 经 iterChunks 展平）每条 seq 均在捕获
+   * Map 中（history 块 seq 并集 ≡ history 视图 seqs）。heal 失败（含同步面/注册面不可达）fail-closed
    * 回 undefined，消费方回 INDEX_REBUILDING，永不残缺（§10）。
    */
   async getOriginTexts(session: Session): Promise<ReadonlyMap<number, string> | undefined> {
@@ -690,8 +691,12 @@ export class HostAdapter {
         return undefined;
       }
     };
-    const covered = (r: { state: ProjectionState; texts: Map<number, string> | undefined }): boolean =>
-      r.state.historyNodes.every((n) => r.texts?.has(n.seq) === true);
+    const covered = (r: { state: ProjectionState; texts: Map<number, string> | undefined }): boolean => {
+      for (const n of iterChunks(r.state.historyChunks)) {
+        if (r.texts?.has(n.seq) !== true) return false;
+      }
+      return true;
+    };
     let current = read();
     if (current === undefined) return undefined;
     if (covered(current)) return current.texts ?? EMPTY_ORIGIN_TEXTS;

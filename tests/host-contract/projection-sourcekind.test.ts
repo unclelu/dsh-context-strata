@@ -44,8 +44,8 @@ describe('adapter 透传 sourceKind', () => {
 });
 
 describe('投影/快照透传与升版不变性（A3）', () => {
-  it('PROJECTION_STATE_VERSION = 7（P2 §6.1：退休集合与台账 kind）', () => {
-    expect(PROJECTION_STATE_VERSION).toBe(7);
+  it('PROJECTION_STATE_VERSION = 8（clone 分块：两视图节点表改为 chunks 形状）', () => {
+    expect(PROJECTION_STATE_VERSION).toBe(8);
   });
 
   it('reduceEvents → buildSnapshot：nudge 节点块带 sourceKind，块边界/kind 与无 sourceKind 时逐位相同', () => {
@@ -71,8 +71,8 @@ describe('投影/快照透传与升版不变性（A3）', () => {
       generation: 0,
       openTurn: null,
       lock: {},
-      surfaceNodes: [{ seq: 1, kind: 'user', tokens: 2, sourceKind: 'strata-nudge' }],
-      historyNodes: [{ seq: 1, kind: 'user', tokens: 2, sourceKind: 'strata-nudge' }],
+      surfaceChunks: [[{ seq: 1, kind: 'user', tokens: 2, sourceKind: 'strata-nudge' }]],
+      historyChunks: [[{ seq: 1, kind: 'user', tokens: 2, sourceKind: 'strata-nudge' }]],
       shadowedSeqs: [],
       checkpointSources: {},
       seenNodeEvent: true,
@@ -89,7 +89,7 @@ describe('投影/快照透传与升版不变性（A3）', () => {
     expect(() => schema.parse(base)).not.toThrow();
     expect(() => schema.parse({
       ...base,
-      surfaceNodes: [{ seq: 1, kind: 'user', tokens: 2, bogus: 1 }],
+      surfaceChunks: [[{ seq: 1, kind: 'user', tokens: 2, bogus: 1 }]],
     })).toThrow();
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { reduceEvents } from '../../src/core/projection.js';
+import { iterChunks, reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot, expandOriginHistoryIds } from '../../src/core/snapshot.js';
 import { mintStepTokens } from '../../src/core/types.js';
 import {
@@ -351,7 +351,7 @@ describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
       makeStanding(5, t('s4')),
     ]);
     const snap = buildSnapshot(state, { stepTokens: mintStepTokens(123) });
-    const foldKeys = state.surfaceNodes
+    const foldKeys = [...iterChunks(state.surfaceChunks)]
       .filter((n) => n.kind === 'standing')
       .map((n) => n.standingKey);
     const snapKeys = snap.surfaceBlocks
