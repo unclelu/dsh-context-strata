@@ -557,9 +557,9 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
   // CONFIG.deferThreshold 为默认值 3
   const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
   const EN_ESCALATED_3 =
-    "Ignored 3 nudges in a row: further ignoring hands compaction over to host-native auto-compaction, without this plugin's structured summaries or retrieval surface.";
+    'Ignored 3 nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher — waiting longer only means writing more summary in one go. Submit the consumed part now.';
   const ZH_ESCALATED_3 =
-    '已连续忽略提醒 3 次：继续忽略将由宿主原生自动压缩接管，且不经本插件的结构化摘要与取回面。';
+    '已连续忽略提醒 3 次：每次推迟都让候选多积一段、摘要下限跟着涨——再等下去，一次要写的摘要只会更多。现在先把已消费的部分提交掉。';
 
   it('(a) regular + streak=3（达阈值）→ 升级行在 intent 首行之后、压力行之后且 {streak} 已替换（P1 恒有行序）', () => {
     const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
