@@ -14,6 +14,8 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 | `context_compress` | 模型自写摘要批量压缩：一次调用提交全部区间（`bN` 寻址，可选 `expectSeq` 校验记忆中的块身份、可选 `force` 越过尾区软保护），每区间一个宿主四连事务；检查点末尾自动附原文定位行（`[originals: … · context_retrieve]`），回执带同源 `historyRefs` 精确集合与逐区间块身份（`compressed b0..b1(seq 1..3, 200 tokens, 2 blocks)`，2026-12-12） |
 | `context_retrieve` | 按稳定历史块号 `hN` 取回原文（被压区间逐字可达）：单条 `ref` 或批量 `items[]`（≤20，`ref`/`items` 互斥，逐项独立裁决、顶层 `results[]`、`ok` 仅当全成功、失败项不牵连他项）；字符窄窗分页（`offset`/`limit`/`mode`）；大块可 `toFile` 落盘到工作区根 `.dsh_context_strata/` 托管目录后按文件读（文件名由插件生成、重复导出只覆盖自有副本、原子替换，2026-12-14） |
 | `context_search` | 全局子串搜索原文块与摘要块，命中回执含 `hN` 与已压状态，精读用 `context_retrieve` |
+| `context_retire` | 把短小检查点折叠成一行指针（登记在案、原文仍按 `hN` 取回，可 `restore` 还原）：折叠阈值 300 tokens 以下的非最新检查点；nudge 与 `context_status` 在可退休块存在时给出建议（2026-12-14 决策点引导） |
+| `context_rewrite` | 把最新检查点摘要替换为更短的自写文本（新摘要须同时短于原文且不低于下限）：最新检查点达 500 tokens 且无更早可退休块时，nudge 与 `context_status` 给出建议（2026-12-14 决策点引导） |
 
 摘要作者权归工作模型：插件不生成、不编辑摘要正文；原文永存于 session log，随时可取回。
 
@@ -63,11 +65,22 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 
 Task 10 探针（2026-12-11）：对 rc.5 宿主安装面全量检索（`lib/index.js` + 类型声明共 2971 文件），无 egress-on surface / egress 会话形态（词边界命中 0；唯一子串命中为无关词 `regress`）。结论：**探针不通，按预案定案降级口径——若未来宿主引入 egress-on surface 且插件对其不可见，该类会话只发 nudge、不落事务**；rc.5 无此会话类型（现状真空安全），正常会话不受影响。注意：将来宿主引入 egress 会话时，须补代码分支 + 补探针验证方成立，降级口径不自动生效。证据存本地 `evidence/task10-egress-probe.log`。更正（2026-12-13）：基线升级 0.3.0-rc.1 后已复核核心面（`packages/core/{session,agent,agent-loop}/src`）仍无 egress 形态命中，本段结论与降级口径不变。 更正（2026-12-14）：基线跟进 0.3.0-rc.2 后复核，插件所用面源码与 rc.1 逐文件一致（仅 agent-loop 弃用配置字段 `agents` 由校验失败放宽为忽略），仍无 egress 形态，结论不变。
 
+## 已定案与已否决（勿重议）
+
+已决状态与否决项的唯一清单（结项叙事在 `docs/HISTORY.md`，未决项在 `HANDOVER.md`）。否决项保留在此直至重访条件出现，防止重新立项已回答的问题。
+
+| 事项 | 定案 | 重访条件 |
+|---|---|---|
+| 步进锚密度校准 | 已否决（2026-12-12，用户裁定关闭；两轮探针未过验收，证据 `docs/probes/2026-12-12-density-calibration-probe.md` 与研究报告 §6） | 新提案 + 不同估计器（官方锚定 nowcast）+ 先过离线探针；裸以无重置总量作差或微调 EWMA 参数直接重启不构成重访 |
+| 候选单项上限（修法 B） | 不立项（2026-12-14）：收益无实测（唯一膨胀样本的忽略理由是文案许可、非候选尺寸；修法 A 后无上限照旧仍 11/11 当场提交），代价实在（排空变慢、分片摘要总成本上升、复杂度增加） | 试用期观测到「候选大到被反复跳过」样本（单候选尺寸分布与自拆提交案例登记于 `HANDOVER.md` 议题索引） |
+| egress 会话降级口径 | 定案未实现（见「egress 会话结论」节） | 宿主引入 egress 会话形态时补代码分支 + 探针验证，不自动生效 |
+| 锚定门 1 统计封口口径 | 已封口（2026-12-14，用户裁定）：触发时真实增长 ≤60K、超调误差 ≤10K 即收；原「占比 ≥80% 落 50K±25%」判据与「离线回放器按步 5/5′ 重写后复测」前置作废（依据：现行代码 session-98ac26cc 的 11 次触发快速对账真实增长全 ≤60K、最大超调 9.88K） | 试用期出现触发时真实增长 >60K 的样本（超调 >10K） |
+
 ## 安装与运行
 
 环境要求：Node `^24.22.3 || >=26.13.1`（`package.json` 的 `engines.node`，与宿主 `@deepseek-ai/dsh` 0.3.0-rc.2 下限同口径）；首次运行前 `pnpm install`，再 `pnpm run build` 生成 `dist/`（`tsconfig.build.json` 将 `src/` 编译至 `dist/`，`dist/` 不入库）。宿主模块路径经 `scripts/gen-host-paths.mjs` 生成解析（`DSH_HOST_MODULES` 可覆盖，未生成时显式报错、不回落本机绝对路径）。
 
-**个人使用面（已定案，2026-12-11）**：以 link 方式将本目录装入个人 web profile。本包的安装面由 `package.json` 声明——`main`/`exports` 指向 `./dist/index.js`，`dsh.bundle.patch` 指向 `cordis.patch.yml`，该 patch 在宿主 bundle 中插入一行 `context-strata`（`config: {}`）；对等依赖的版本是宿主面定案（四个 `@deepseek-ai/dsh-*` peer 与 devDependencies 钉 `0.3.0-rc.2`，`@deepseek-ai/cordis` peer `^4.2.0` / dev `4.2.0`），运行时直接依赖仅 `zod`。实测结果：插件在 profile 中行 `active`、会话工具面可直调（2026-12-13 升级 0.3.0-rc.1 后复测仍 active，已实调 `context_status` 返回压力与块表）。更正（2026-12-14）：基线已跟进 0.3.0-rc.2，`src/` 零改动，`pnpm typecheck` 与全量测试（727 passed | 2 skipped）对 rc.2 复验通过、本会话工具面实调正常。开发期装配入口仍是 `src/index.ts` 的 `installStrata(ctx, config)`（可测装配面）与默认导出插件类 `ContextStrata`，契约/集成测试经此入口在真实宿主 agent 栈上验证。
+**个人使用面（已定案，2026-12-11）**：以 link 方式将本目录装入个人 web profile。本包的安装面由 `package.json` 声明——`main`/`exports` 指向 `./dist/index.js`，`dsh.bundle.patch` 指向 `cordis.patch.yml`，该 patch 在宿主 bundle 中插入一行 `context-strata`（`config: {}`）；对等依赖的版本是宿主面定案（四个 `@deepseek-ai/dsh-*` peer 与 devDependencies 钉 `0.3.0-rc.2`，`@deepseek-ai/cordis` peer `^4.2.0` / dev `4.2.0`），运行时直接依赖仅 `zod`。实测结果：插件在 profile 中行 `active`、会话工具面可直调（2026-12-13 升级 0.3.0-rc.1 后复测仍 active，已实调 `context_status` 返回压力与块表）。更正（2026-12-14）：基线已跟进 0.3.0-rc.2，`src/` 零改动，`pnpm typecheck` 与全量测试（727 passed | 2 skipped）对 rc.2 复验通过、本会话工具面实调正常。更正（2026-12-14，结构修复）：新增计量解析边界 `src/host/measurement.ts` 收紧宿主计量面脏值（`logRevision` 等），全量测试更新为 745 passed | 2 skipped。开发期装配入口仍是 `src/index.ts` 的 `installStrata(ctx, config)`（可测装配面）与默认导出插件类 `ContextStrata`，契约/集成测试经此入口在真实宿主 agent 栈上验证。
 
 **公开发布面（仍未决）**：面向他人的分发方式（npm/GitHub 对外发布、其他用户 profile 的安装路径）尚未定案，不得以个人 link 面定案冒充；推 GitHub 前随发布项一并处理（登记见设计 §16 安装面行）。
 

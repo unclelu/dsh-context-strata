@@ -25,6 +25,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import {
   emptyProjectionState,
+  estimateNodeTokens,
   ProjectionAnchorError,
   reduceEvents,
   STRATA_COMPACTION_ID_PREFIX,
@@ -914,6 +915,56 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
     }
   });
 
+  it('calibrate: measure totalTokens 脏值/返回 null → 快照省略校准数（体内抛错仍走失败面）', async () => {
+    const { host, adapter, meter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      const { session } = await createProbeSession('t2-calib-dirty');
+      appendSystem(session);
+      appendExchange(session, host, { turn: 0, step: 1, userText: 'calib dirty user', assistantText: 'calib dirty reply' });
+      (meter as any).measure = () => ({
+        totalTokens: Number.NaN, logRevision: 1,
+        baseline: { kind: 'estimated', tokens: 0 },
+        surfaceTokens: 0, surfaceDeltaTokens: 0, nodes: [],
+      });
+      const dirty = adapter.getSnapshot(session, undefined, 'calibrate');
+      expect(isFailure(dirty)).toBe(false);
+      expect(asSnap(dirty).meter.calibrateTokens).toBeUndefined();
+      (meter as any).measure = () => null;
+      const nulled = adapter.getSnapshot(session, undefined, 'calibrate');
+      expect(isFailure(nulled)).toBe(false);
+      expect(asSnap(nulled).meter.calibrateTokens).toBeUndefined();
+      (meter as any).measure = () => { throw new Error('measure boom'); };
+      const thrown = adapter.getSnapshot(session, undefined, 'calibrate');
+      expect(isFailure(thrown)).toBe(true);
+      expect((thrown as { code: string }).code).toBe('PROJECTION_READ_FAILED');
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('estimate 脏值链：estimateMessage 非有限 → 节点走占位价（非 0）', async () => {
+    const { host, adapter, meter, dispose } = await makeAdapterOnMeterStack();
+    try {
+      (meter as any).estimateMessage = () => Number.NaN;
+      const empty = await createProbeSession('t2-est-empty');
+      appendSystem(empty.session);
+      const base = Number(asSnap(adapter.getSnapshot(empty.session)).meter.stepTokens);
+      const full = await createProbeSession('t2-est-full');
+      appendSystem(full.session);
+      appendExchange(full.session, host, {
+        turn: 0, step: 1,
+        userText: 'placeholder probe user text',
+        assistantText: 'placeholder reply',
+      });
+      const withNodes = Number(asSnap(adapter.getSnapshot(full.session)).meter.stepTokens);
+      expect(withNodes - base).toBe(
+        estimateNodeTokens('placeholder probe user text') + estimateNodeTokens('placeholder reply'),
+      );
+    } finally {
+      await dispose();
+    }
+  });
+
   it('真实 meter 栈：compress 后 pressureTokens 样本未刷新，抑制窗三轮成立', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-caliber' });
@@ -1303,6 +1354,34 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     }
   });
 
+  it('sampleAnchor: logRevision 五形态脏值整样本回 null（解析边界收紧）', async () => {
+    // undefined/NaN/Infinity/null/字符串：现行裸 cast 会放行，现收紧为整样本 null。
+    const session = stubSession();
+    for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, null, '42']) {
+      const adapter = stubAdapter({
+        measure: () => usageMeasurement(
+          { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: 25 },
+          { logRevision: bad },
+        ),
+      });
+      expect(adapter.sampleAnchor(session)).toBeNull();
+    }
+  });
+
+  it('sampleAnchor: kind≠usage 时 usage 对象在场亦不建 prompt/rho（门①）', async () => {
+    const adapter = stubAdapter({
+      measure: () => ({
+        logRevision: 5,
+        baseline: { kind: 'estimated', tokens: 90, usage: { inputTokens: 10, outputTokens: 5 } },
+        surfaceDeltaTokens: 5, surfaceTokens: 95, totalTokens: 95, nodes: [],
+      }),
+    });
+    const sample = adapter.sampleAnchor(stubSession());
+    expect(sample?.kind).toBe('estimated');
+    expect(sample?.usagePromptTokens).toBeUndefined();
+    expect(sample?.rhoAnchor).toBeUndefined();
+  });
+
   it('sampleAnchor: estimated/none kinds carry no rho or prompt tokens', async () => {
     const estimated = stubAdapter({
       measure: () => ({
@@ -1330,6 +1409,17 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     expect(Number(s2?.total)).toBe(0);
     expect(s2?.rhoAnchor).toBeUndefined();
     expect(s2?.usagePromptTokens).toBeUndefined();
+  });
+
+  it('pressureRatio stub: 符号门保留（负压/非正窗回 undefined，有效样本给比值）', async () => {
+    const ratio = (pressureTokens: unknown, contextWindow: unknown) =>
+      stubAdapter({ contextPressure: () => ({ pressureTokens, contextWindow }) })
+        .pressureRatio(stubSession());
+    expect(ratio(-1, 100)).toBeUndefined();
+    expect(ratio(50, 0)).toBeUndefined();
+    expect(ratio(50, -100)).toBeUndefined();
+    expect(ratio(Number.NaN, 100)).toBeUndefined();
+    expect(ratio(50, 100)).toBe(0.5);
   });
 
   it('toolsTokens helper keeps stepTokens values identical after split', async () => {

@@ -259,8 +259,9 @@ export function acceptSnapshot(
   }
 
   // 条件 6：revision 弱守卫（只防外部截断；日志只增，正常路径恒真）。
+  // sample.logRevision 有限性由宿主计量解析边界保证（measurement.ts），核心层不再校验。
   if (seed.logRevision !== undefined && sample !== undefined && sample !== null) {
-    if (Number.isFinite(sample.logRevision) && seed.logRevision > sample.logRevision) return false;
+    if (seed.logRevision > sample.logRevision) return false;
   }
   return true;
 }

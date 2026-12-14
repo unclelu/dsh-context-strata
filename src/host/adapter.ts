@@ -71,7 +71,6 @@ import { isStandingSourceKindOf, standingKeyOf } from '../core/standing-policy.j
 import {
   mintCalibrateTokens,
   mintStepTokens,
-  type AnchorKind,
   type AnchorSample,
   type CalibrateTokens,
   type CoreEvent,
@@ -83,6 +82,12 @@ import {
   type StrataTransactionKind,
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
+import {
+  parseContextPressure,
+  parseContextWindow,
+  parseEstimateTokens,
+  parseTokenMeasurement,
+} from './measurement.js';
 import './sources.js';
 
 export type SurfaceEligibilityPredicate = (type: string) => boolean;
@@ -141,7 +146,8 @@ export interface HostSessionEventLike {
   sourceEventSeqs?: readonly unknown[];
 }
 
-type MessageEstimator = (message: unknown) => number;
+/** 节点计量器：宿主面经计量解析边界收窄（measurement.ts），非有限回 undefined 哨兵。 */
+type MessageEstimator = (message: unknown) => number | undefined;
 
 /** 宿主 `deriveEventMessage` 同口径的消息派生（surface.ts 实测形状）：空内容系统类消息 → null。 */
 function deriveHostMessage(
@@ -410,7 +416,7 @@ export class HostAdapter {
   get #estimator(): MessageEstimator | undefined {
     const meter = this.#tokenMeter;
     if (meter === undefined || typeof meter.estimateMessage !== 'function') return undefined;
-    return (message: unknown) => meter.estimateMessage(message) as number;
+    return (message: unknown) => parseEstimateTokens(meter.estimateMessage(message));
   }
 
   /** 初始化时注册投影 unit（host-only，无 wire）；重复调用返回既有 handle。 */
@@ -533,12 +539,7 @@ export class HostAdapter {
 
       let contextWindow: number | undefined;
       try {
-        const pressure = this.#tokenMeter?.contextPressure?.(session) as
-          | { contextWindow?: number }
-          | undefined;
-        if (pressure?.contextWindow !== undefined && Number.isFinite(pressure.contextWindow)) {
-          contextWindow = pressure.contextWindow;
-        }
+        contextWindow = parseContextWindow(this.#tokenMeter?.contextPressure?.(session));
       } catch {
         contextWindow = undefined;
       }
@@ -560,7 +561,10 @@ export class HostAdapter {
               retryable: true,
             };
           }
-          calibrateTokens = mintCalibrateTokens(this.#tokenMeter.measure(session).totalTokens as number);
+          const parsed = parseTokenMeasurement(this.#tokenMeter.measure(session));
+          calibrateTokens = parsed !== null
+            ? mintCalibrateTokens(parsed.totalTokens)
+            : undefined;
         }
       }
 
@@ -597,62 +601,29 @@ export class HostAdapter {
    * 三桶有限时）存 `usagePromptTokens`；`rhoAnchor` 仅 `kind='usage'` 且
    * 分母 > 0 时定义：usageTotal / ((surfaceTokens-surfaceDeltaTokens) +
    * toolsTokensNow)（与官方 guard 同配对，§5.3）。adapter 只给原始值，
-   * rho 净化/clamp 在核心层。不抛异常。
+   * rho 净化/clamp 在核心层。宿主面经计量解析边界（measurement.ts）收窄：
+   * `logRevision` 非有限/异型 → 整样本 `null`（脏值不再穿透核心层）。不抛异常。
    */
   sampleAnchor(session: Session): AnchorSample | null {
     try {
       const meter = this.#tokenMeter;
       if (typeof meter?.measure !== 'function') return null;
-      const measurement = meter.measure(session) as {
-        totalTokens?: unknown;
-        logRevision?: unknown;
-        baseline?: {
-          kind?: unknown;
-          usage?: {
-            inputTokens?: unknown;
-            outputTokens?: unknown;
-            cacheReadTokens?: unknown;
-            cacheWriteTokens?: unknown;
-          } | null;
-        } | null;
-        surfaceTokens?: unknown;
-        surfaceDeltaTokens?: unknown;
-      } | null | undefined;
-      const totalTokens = measurement?.totalTokens;
-      if (typeof totalTokens !== 'number' || !Number.isFinite(totalTokens)) return null;
-      const baseline = measurement?.baseline;
-      const rawKind = baseline?.kind;
-      const kind: AnchorKind = rawKind === 'usage'
-        ? 'usage'
-        : rawKind === 'estimated'
-          ? 'estimated'
-          : 'none';
+      const parsed = parseTokenMeasurement(meter.measure(session));
+      if (parsed === null || parsed.logRevision === undefined) return null;
       const sample: AnchorSample = {
-        total: mintCalibrateTokens(totalTokens),
-        kind,
-        logRevision: measurement?.logRevision as number,
+        total: mintCalibrateTokens(parsed.totalTokens),
+        kind: parsed.kind,
+        logRevision: parsed.logRevision,
       };
-      if (kind !== 'usage') return sample;
-      const usage = baseline?.usage;
-      if (usage === undefined || usage === null || typeof usage !== 'object') return sample;
-      const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-      const inputTokens = usage.inputTokens;
-      const outputTokens = usage.outputTokens;
-      const cacheReadTokens = usage.cacheReadTokens ?? 0;
-      const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
-      // prompt 侧三桶有限才建 usagePromptTokens（output 非有限不污染 prompt 侧）
-      if (finite(inputTokens) && finite(cacheReadTokens) && finite(cacheWriteTokens)) {
-        sample.usagePromptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+      if (parsed.kind !== 'usage') return sample;
+      if (parsed.usagePromptTokens !== undefined) {
+        sample.usagePromptTokens = parsed.usagePromptTokens;
       }
-      if (!finite(inputTokens) || !finite(cacheReadTokens) || !finite(cacheWriteTokens) || !finite(outputTokens)) {
-        return sample;
-      }
-      const surfaceTokens = measurement?.surfaceTokens;
-      const surfaceDeltaTokens = measurement?.surfaceDeltaTokens;
-      if (!finite(surfaceTokens) || !finite(surfaceDeltaTokens)) return sample;
-      const denominator = (surfaceTokens - surfaceDeltaTokens) + this.#toolsTokens(session);
+      if (parsed.usageTotalTokens === undefined || parsed.surface === undefined) return sample;
+      const denominator = (parsed.surface.surfaceTokens - parsed.surface.surfaceDeltaTokens)
+        + this.#toolsTokens(session);
       if (!Number.isFinite(denominator) || denominator <= 0) return sample;
-      sample.rhoAnchor = (inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens) / denominator;
+      sample.rhoAnchor = parsed.usageTotalTokens / denominator;
       return sample;
     } catch {
       return null;
@@ -669,15 +640,10 @@ export class HostAdapter {
     try {
       const meter = this.#tokenMeter;
       if (typeof meter?.contextPressure !== 'function') return undefined;
-      const pressure = meter.contextPressure(session) as
-        | { pressureTokens?: unknown; contextWindow?: unknown }
-        | undefined;
-      const pressureTokens = pressure?.pressureTokens;
-      const contextWindow = pressure?.contextWindow;
-      if (typeof pressureTokens !== 'number' || typeof contextWindow !== 'number') return undefined;
-      if (!Number.isFinite(pressureTokens) || !Number.isFinite(contextWindow)) return undefined;
-      if (pressureTokens < 0 || contextWindow <= 0) return undefined;
-      return pressureTokens / contextWindow;
+      const pressure = parseContextPressure(meter.contextPressure(session));
+      if (pressure === undefined) return undefined;
+      if (pressure.pressureTokens < 0 || pressure.contextWindow <= 0) return undefined;
+      return pressure.pressureTokens / pressure.contextWindow;
     } catch {
       return undefined;
     }

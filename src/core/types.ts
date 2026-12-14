@@ -154,7 +154,8 @@ export type AnchorKind = 'usage' | 'estimated' | 'none';
  * 传入 `decide`，核心层不读宿主面。`total` 复用既有 `CalibrateTokens` 品牌，
  * 不新增品牌；`rhoAnchor` 为无量纲派生量（B 兜底比率，§5.3），由 core 侧
  * 净化。`usagePromptTokens` 为 §8 变体在样本侧的预留字段（仅 kind=`usage`
- * 时出现），本期不参与判定。`logRevision` 为日志修订序，供连续性守卫（§5.5）。
+ * 时出现），本期不参与判定。`logRevision` 为日志修订序，供连续性守卫（§5.5）；
+ * 其有限性由宿主计量解析边界保证（src/host/measurement.ts），核心层不再校验。
  */
 export interface AnchorSample {
   total: CalibrateTokens;
