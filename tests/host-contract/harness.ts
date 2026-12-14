@@ -1,7 +1,7 @@
 /**
  * Host-contract probe harness (Task 2 S1–S6 / Task 3 S7–S12, M1 Spike).
  *
- * Loads the installed DSH 0.3.0-rc.1 host packages by absolute file URL (the
+ * Loads the installed DSH 0.3.0-rc.2 host packages by absolute file URL (the
  * project intentionally has no host dependencies in package.json) and
  * builds detached in-memory Sessions to exercise the real Session.append /
  * surface / compaction-engine surfaces. No real model is ever called:
