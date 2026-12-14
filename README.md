@@ -12,7 +12,7 @@ DSH-only 上下文压缩插件：模型自写摘要、增长驱动 nudge、分�
 |---|---|
 | `context_status` | 当前上下文状态：压力、块表、可压区间、已完成事务、锁状态；工具调用计数（`context_compress`/`context_retrieve`/`context_search` 三项恒在场，0 = 该路径从未使用）与已落地压缩数（plugin/native，调用数与事务数分列）。块表默认列出全部非检查点块 + 最新检查点并逐块标注保护级别（硬保护不可 force / 被取代可压 / 尾区可 force，2026-12-12 起 standing 块按 key 分级：`latest-only` 键只保表面最新一块，表外与未验证形态全保），可选参数 `blocks: relevant\|all\|none`（2026-12-12） |
 | `context_compress` | 模型自写摘要批量压缩：一次调用提交全部区间（`bN` 寻址，可选 `expectSeq` 校验记忆中的块身份、可选 `force` 越过尾区软保护），每区间一个宿主四连事务；检查点末尾自动附原文定位行（`[originals: … · context_retrieve]`），回执带同源 `historyRefs` 精确集合与逐区间块身份（`compressed b0..b1(seq 1..3, 200 tokens, 2 blocks)`，2026-12-12） |
-| `context_retrieve` | 按稳定历史块号 `hN` 取回原文（被压区间逐字可达） |
+| `context_retrieve` | 按稳定历史块号 `hN` 取回原文（被压区间逐字可达）：单条 `ref` 或批量 `items[]`（≤20，`ref`/`items` 互斥，逐项独立裁决、顶层 `results[]`、`ok` 仅当全成功、失败项不牵连他项）；字符窄窗分页（`offset`/`limit`/`mode`）；大块可 `toFile` 落盘到工作区根 `.dsh_context_strata/` 托管目录后按文件读（文件名由插件生成、重复导出只覆盖自有副本、原子替换，2026-12-14） |
 | `context_search` | 全局子串搜索原文块与摘要块，命中回执含 `hN` 与已压状态，精读用 `context_retrieve` |
 
 摘要作者权归工作模型：插件不生成、不编辑摘要正文；原文永存于 session log，随时可取回。

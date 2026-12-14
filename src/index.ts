@@ -117,8 +117,23 @@ export async function installStrata(
     if (typeof offRewrite === 'function') cleanups.push(offRewrite);
     // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同无条件出口注册，
     // 定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
+    //
+    // P3 Task 3：`toFile` 落盘的 workspace 基主来源（retrieval-ergonomics §4.2/
+    // 评审 I-2）——`workingDirectory` 是会话目录的单一所有者（相对路径解析根），
+    // 在场时注入其 `get(session)`；服务缺配（如精简栈）时不注入，工具内回退
+    // `session.header.cwd`（创建时可选 canonical 绝对目录），两者皆无则
+    // `TO_FILE_UNAVAILABLE` 结构化拒绝，绝不回退到进程 cwd。
+    const workingDirectory = (ctx as any).get?.('workingDirectory');
+    const resolveWorkspaceCwd = typeof workingDirectory?.get === 'function'
+      ? (target: unknown) => workingDirectory.get(target) as string
+      : undefined;
     const offRetrieve = toolsService.register(
-      createContextRetrieveTool({ adapter, store, config }),
+      createContextRetrieveTool({
+        adapter,
+        store,
+        config,
+        ...(resolveWorkspaceCwd !== undefined ? { resolveWorkspaceCwd } : {}),
+      }),
     );
     if (typeof offRetrieve === 'function') cleanups.push(offRetrieve);
     const offSearch = toolsService.register(

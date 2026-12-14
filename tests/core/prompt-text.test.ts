@@ -42,6 +42,43 @@ describe('恢复面索引行格式说明（zh/en）', () => {
   });
 });
 
+/**
+ * P3 §7 恢复面改写（retrieval-ergonomics 设计 §7 第 3 点）：把「只用 retrieve」
+ * 的定位语义改为 search-first 工作流，并点出大块出口（窄窗 / `toFile` 落盘）。
+ * 断言口径：三点齐备（search 先行、`hN` 取回、`toFile` 落盘）、旧句已不在、
+ * 无具体块号与数字阈值（常驻面纪律不变）。
+ */
+describe('恢复面工作流句（P3 §7 改写）', () => {
+  const firstRecoveryLine = (section: string, anchor: string): string => {
+    const line = section.split('\n').find((l) => l.includes(anchor));
+    if (line === undefined) throw new Error(`section has no recovery line containing ${anchor}`);
+    return line;
+  };
+
+  it('zh：search-first / 窄窗或落盘三点齐备，旧句已不在，无块号无数字', () => {
+    const line = firstRecoveryLine(getPromptTexts('zh').section, '被压原文不会消失');
+    expect(line).toContain('context_search');
+    expect(line).toContain('context_retrieve');
+    expect(line).toContain('hN');
+    expect(line).toContain('toFile');
+    // 旧句（只说「未知就先查」、无 search-first 路径）不得残留
+    expect(line).not.toContain('未知就先查，不要猜');
+    expect(line).not.toMatch(/h[0-9]/);
+    expect(line).not.toMatch(/\d/);
+  });
+
+  it('en：三点齐备、旧句已不在、无块号无数字', () => {
+    const line = firstRecoveryLine(getPromptTexts('en').section, 'Compressed originals are not gone');
+    expect(line).toContain('context_search');
+    expect(line).toContain('context_retrieve');
+    expect(line).toContain('hN');
+    expect(line).toContain('toFile');
+    expect(line).not.toContain('When unsure, look it up');
+    expect(line).not.toMatch(/h[0-9]/);
+    expect(line).not.toMatch(/\d/);
+  });
+});
+
 describe('status 增长行来源标识双语字段（锚定计量 §5.6）', () => {
   it('zh/en 成对存在且字面互异、与既有 status 字串风格一致（短标签无句号）', () => {
     const zh = getPromptTexts('zh').status.anchorSourceLabel;

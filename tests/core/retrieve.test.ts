@@ -24,6 +24,12 @@
  *   `SEARCH_INTERNAL_ERROR`（retryable=false，裸异常不越界，M-7 口径）。
  */
 import { describe, expect, it } from 'vitest';
+// @ts-ignore -- 项目 lib 无 Node 类型面，node:* 仅运行时存在（anchor-store.test 同口径）
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+// @ts-ignore
+import { tmpdir } from 'node:os';
+// @ts-ignore
+import { join } from 'node:path';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import {
   buildSeqTextMap,
@@ -43,8 +49,11 @@ import {
   CONTEXT_SEARCH_TOOL_NAME,
   DEFAULT_RETRIEVE_LIMIT_CHARS,
   HISTORY_BLOCK_NOT_FOUND_CODE,
+  RETRIEVE_MANAGED_DIR,
   createContextRetrieveTool,
   createContextSearchTool,
+  defaultRetrieveFileWriter,
+  retrieveFileName,
   type ContextRetrieveValue,
   type ContextSearchValue,
 } from '../../src/tools/retrieve.js';
@@ -689,5 +698,458 @@ describe('两工具共用防御面（session/内部错误，compress 口径）',
     expect(sv.ok).toBe(false);
     expect(sv.code).toBe('SEARCH_INTERNAL_ERROR');
     expect(sv.retryable).toBe(false);
+  });
+});
+
+// ── P3 Task 2：批量 / toFile / results / 并发（spec §4–§6）──────────────────
+
+const WS_BASE = 'C:\\ws-root';
+
+function makeRetrieveP3(
+  adapter: StubAdapter,
+  opts: {
+    writeImpl?: (path: string, content: string) => Promise<void>;
+    cwd?: string | undefined;
+    /** true = 不注入 stub 写入器，走生产默认写入器（真 fs 用例）。 */
+    realWriter?: boolean;
+  } = {},
+) {
+  const writeCalls: Array<{ path: string; content: string }> = [];
+  const store = new SessionRuntimeStore();
+  const tool = createContextRetrieveTool({
+    adapter: adapter as any,
+    store,
+    config: cfg(),
+    ...(opts.realWriter === true
+      ? {}
+      : {
+          writeFile: async (path: string, content: string) => {
+            writeCalls.push({ path, content });
+            await opts.writeImpl?.(path, content);
+          },
+        }),
+    resolveWorkspaceCwd: () => opts.cwd === undefined ? WS_BASE : opts.cwd,
+  } as any);
+  return { tool, store, writeCalls };
+}
+
+const execWithSession = (session: any) => ({ agent: { session }, session });
+
+describe('P3 批量结构层与部分成功（spec §5）', () => {
+  it('ref 与 items 同传 / 空 items / 超 20 项 / items 非数组 / 项非对象 → 整批 INVALID 且 results 空', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter);
+    const bad: unknown[] = [
+      { ref: 'h0', items: [{ ref: 'h0' }] },
+      { items: [] },
+      { items: Array.from({ length: 21 }, () => ({ ref: 'h0' })) },
+      { items: 'h0' },
+      { items: [null] },
+      { items: [{ ref: 'h0' }, 3] },
+    ];
+    for (const args of bad) {
+      const value = await runRetrieve(tool, args);
+      expect(value.ok, JSON.stringify(args)).toBe(false);
+      expect(value.code).toBe('INVALID_RETRIEVE_ARGS');
+      expect(value.retryable).toBe(true);
+      expect(value.results).toEqual([]);
+    }
+  });
+
+  it('批量混合结局逐项分列、部分成功不毒化、一份快照', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const before = adapter.snapshotCalls;
+    const value = await runRetrieve(tool, {
+      items: [
+        { ref: 'h0' },
+        { ref: 'h99' },
+        { ref: 'b9' },
+        { ref: 'h2', offset: 99999 },
+        { ref: 'h2', mode: 'tail', limit: 3 },
+      ],
+    });
+    expect(value.ok).toBe(false);
+    expect(value.code).toBeUndefined();
+    expect(value.results.map((r) => r.outcome)).toEqual(['ok', 'failed', 'failed', 'failed', 'ok']);
+    expect(value.results[0].content).toBe('ORIGINAL user alpha needle-123');
+    expect(value.results[0].destination).toBe('context');
+    expect(value.results[1].code).toBe('HISTORY_BLOCK_NOT_FOUND');
+    expect(value.results[1].resolvedRef).toBeUndefined();
+    expect(value.results[2].code).toBe('DUAL_NAMESPACE_REF');
+    expect(value.results[3].code).toBe('INVALID_RETRIEVE_ARGS');
+    expect(value.results[3].resolvedRef).toBe('h2');
+    expect(value.results[3].content).toBeUndefined();
+    expect(value.results[4].content).toBe('123');
+    expect(value.text).toContain('retryable=false');
+    expect(adapter.snapshotCalls - before).toBe(1);
+    expect(writeCalls).toEqual([]);
+    expect(adapter.appendCalls).toBe(0);
+  });
+
+  it('未知字段在 execute 层忽略（单与批）', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter);
+    const single = await runRetrieve(tool, { ref: 'h0', bogus: 1 });
+    expect(single.ok).toBe(true);
+    const batch = await runRetrieve(tool, { items: [{ ref: 'h0', bogus: 2 }] });
+    expect(batch.ok).toBe(true);
+    expect(batch.results[0].outcome).toBe('ok');
+  });
+});
+
+describe('P3 单 ref 兼容镜像与 B-1 三码（spec §6.1）', () => {
+  it('单 ref 成功：顶层旧字段不变 + destination/results 增量', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter);
+    const value = await runRetrieve(tool, { ref: 'h0' });
+    expect(value.ok).toBe(true);
+    expect(value.content).toBe('ORIGINAL user alpha needle-123');
+    expect(value.destination).toBe('context');
+    expect(value.results).toHaveLength(1);
+    expect(value.results[0].content).toBe(value.content);
+    expect(value.results[0].resolvedRef).toBe('h0');
+    expect(value.code).toBeUndefined();
+    expect(value.text).toContain('ORIGINAL user alpha needle-123');
+  });
+
+  it('B-1 单 ref 失败三例：顶层三码镜像 results[0] 且文本为 rejected 单行', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter, {
+      writeImpl: async () => { throw new Error('disk full'); },
+    });
+    const unknown = await runRetrieve(tool, { ref: 'h99' });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.code).toBe('HISTORY_BLOCK_NOT_FOUND');
+    expect(unknown.code).toBe(unknown.results[0].code);
+    expect(unknown.detail).toBe(unknown.results[0].detail);
+    expect(unknown.retryable).toBe(unknown.results[0].retryable);
+    expect(unknown.text).toContain('context_retrieve rejected: HISTORY_BLOCK_NOT_FOUND');
+    expect(unknown.results).toHaveLength(1);
+
+    const win = await runRetrieve(tool, { ref: 'h0', offset: 99999 });
+    expect(win.code).toBe('INVALID_RETRIEVE_ARGS');
+    expect(win.results[0].resolvedRef).toBe('h0');
+    expect(win.results[0].content).toBeUndefined();
+
+    const wf = await runRetrieve(tool, { ref: 'h0', toFile: true });
+    expect(wf.ok).toBe(false);
+    expect(wf.code).toBe('TO_FILE_WRITE_FAILED');
+    expect(wf.retryable).toBe(false);
+    expect(wf.content).toBeUndefined();
+    expect(wf.results[0].destination).toBeUndefined();
+    expect(wf.text).not.toContain('ORIGINAL user alpha');
+  });
+});
+
+describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
+  it('全文导出：文件名与落点、内容逐字、回执无 content', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const value = await runRetrieve(tool, { ref: 'h0', toFile: true });
+    expect(value.ok).toBe(true);
+    expect(value.destination).toBe('file');
+    expect(value.content).toBeUndefined();
+    expect(value.results[0].content).toBeUndefined();
+    expect(writeCalls).toHaveLength(1);
+    expect(writeCalls[0].path).toContain('.dsh_context_strata');
+    expect(writeCalls[0].path.endsWith('sess-1-h0.txt')).toBe(true);
+    expect(writeCalls[0].content).toBe('ORIGINAL user alpha needle-123');
+    expect(value.writtenTo).toBe(writeCalls[0].path);
+    expect(value.writtenChars).toBe('ORIGINAL user alpha needle-123'.length);
+    expect(value.totalChars).toBe(value.writtenChars);
+    expect(value.truncated).toBe(false);
+    expect(value.text).not.toContain('ORIGINAL user alpha');
+    expect(value.text).toContain(writeCalls[0].path);
+    expect(adapter.appendCalls).toBe(0);
+  });
+
+  it('显式窗只写窗且文件名带起止段；bN 入参取 resolvedRef 块号', async () => {
+    const adapter = new StubAdapter(snapOf(longEvents()), seqTextsOf(longEvents()));
+    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const win = await runRetrieve(tool, { ref: 'h0', offset: 10, limit: 5, toFile: true });
+    expect(win.ok).toBe(true);
+    expect(writeCalls[0].path.endsWith('sess-1-h0-10-15.txt')).toBe(true);
+    expect(writeCalls[0].content).toBe('01234');
+    expect(win.writtenChars).toBe(5);
+    expect(win.truncated).toBe(true);
+    expect(win.nextOffset).toBe(15);
+
+    const events = scenarioEvents();
+    const adapter2 = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const t2 = makeRetrieveP3(adapter2);
+    const byB = await runRetrieve(t2.tool, { ref: 'b1', toFile: true });
+    expect(byB.ok).toBe(true);
+    expect(t2.writeCalls[0].path.endsWith('sess-1-h2.txt')).toBe(true);
+    expect(t2.writeCalls[0].content).toBe('live user delta needle-123');
+  });
+
+  it('会话 ID 不合规 / 基为相对路径 → TO_FILE_UNAVAILABLE 且写入器零调用', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const badSession = { id: 'a/b', header: {} } as any;
+    const v1 = await runRetrieve(tool, { ref: 'h0', toFile: true }, execWithSession(badSession));
+    expect(v1.ok).toBe(false);
+    expect(v1.code).toBe('TO_FILE_UNAVAILABLE');
+    expect(v1.retryable).toBe(true);
+    const longSession = { id: 'x'.repeat(181), header: {} } as any;
+    const v2 = await runRetrieve(tool, { ref: 'h0', toFile: true }, execWithSession(longSession));
+    expect(v2.code).toBe('TO_FILE_UNAVAILABLE');
+    expect(writeCalls).toEqual([]);
+
+    const rel = makeRetrieveP3(new StubAdapter(snapOf(events), seqTextsOf(events)), { cwd: 'relative/path' });
+    const v3 = await runRetrieve(rel.tool, { ref: 'h0', toFile: true });
+    expect(v3.code).toBe('TO_FILE_UNAVAILABLE');
+    expect(rel.writeCalls).toEqual([]);
+  });
+
+  it('占键：同批同名后到拒、不占键者放行、写失败首项仍占键', async () => {
+    const events = scenarioEvents();
+    const mk = (writeImpl?: (p: string, c: string) => Promise<void>) =>
+      makeRetrieveP3(new StubAdapter(snapOf(events), seqTextsOf(events)), { writeImpl });
+
+    const dup = mk();
+    const v1 = await runRetrieve(dup.tool, { items: [{ ref: 'h0', toFile: true }, { ref: 'h0', toFile: true }] });
+    expect(v1.results.map((r) => r.outcome)).toEqual(['ok', 'failed']);
+    expect(v1.results[1].code).toBe('DUPLICATE_TO_FILE_PATH');
+    expect(dup.writeCalls).toHaveLength(1);
+
+    const diffWin = mk();
+    const v2 = await runRetrieve(diffWin.tool, {
+      items: [{ ref: 'h0', toFile: true }, { ref: 'h0', toFile: true, limit: 5 }],
+    });
+    expect(v2.ok).toBe(true);
+    expect(diffWin.writeCalls).toHaveLength(2);
+    expect(diffWin.writeCalls[0].path).not.toBe(diffWin.writeCalls[1].path);
+
+    const firstFailsWindow = mk();
+    const v3 = await runRetrieve(firstFailsWindow.tool, {
+      items: [{ ref: 'h0', toFile: true, offset: 99999 }, { ref: 'h0', toFile: true }],
+    });
+    expect(v3.results.map((r) => r.outcome)).toEqual(['failed', 'ok']);
+    expect(firstFailsWindow.writeCalls).toHaveLength(1);
+
+    const firstFailsWrite = mk(async () => { throw new Error('no space'); });
+    const v4 = await runRetrieve(firstFailsWrite.tool, {
+      items: [{ ref: 'h0', toFile: true }, { ref: 'h0', toFile: true }],
+    });
+    expect(v4.results[0].code).toBe('TO_FILE_WRITE_FAILED');
+    expect(v4.results[1].code).toBe('DUPLICATE_TO_FILE_PATH');
+    expect(firstFailsWrite.writeCalls).toHaveLength(1);
+
+    const alias = mk();
+    const v5 = await runRetrieve(alias.tool, {
+      items: [{ ref: 'b1', toFile: true }, { ref: 'h2', toFile: true }],
+    });
+    expect(v5.results[1].code).toBe('DUPLICATE_TO_FILE_PATH');
+    expect(alias.writeCalls).toHaveLength(1);
+  });
+
+  it('toFile 非布尔逐项拒；inline 项不调用写入器', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const bad = await runRetrieve(tool, { ref: 'h0', toFile: 'x.txt' });
+    expect(bad.ok).toBe(false);
+    expect(bad.code).toBe('INVALID_RETRIEVE_ARGS');
+    const batch = await runRetrieve(tool, { items: [{ ref: 'h0' }, { ref: 'h2', toFile: true }] });
+    expect(batch.ok).toBe(true);
+    expect(writeCalls).toHaveLength(1);
+  });
+});
+
+describe('P3 并发分流与声明面（spec §4.4/§5.1）', () => {
+  it('isConcurrencySafe 函数形：含真值 toFile 为 false，畸形 args 为 true 不抛', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter);
+    const fn = (tool as any).isConcurrencySafe as (a: unknown) => boolean;
+    expect(typeof fn).toBe('function');
+    expect(fn({})).toBe(true);
+    expect(fn({ ref: 'h0' })).toBe(true);
+    expect(fn({ ref: 'h0', toFile: true })).toBe(false);
+    expect(fn({ items: [{ ref: 'h0' }, { ref: 'h1', toFile: true }] })).toBe(false);
+    expect(fn(null)).toBe(true);
+    expect(fn({ items: 'x' })).toBe(true);
+    expect(fn(3)).toBe(true);
+  });
+
+  it('schema 宽松形态与输出字段、描述语义关键词', async () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const { tool } = makeRetrieveP3(adapter);
+    const params = tool.parameters as any;
+    expect(params.required).toBeUndefined();
+    expect(params.properties.items.items.required).toBeUndefined();
+    expect(params.properties.items.items.properties.toFile.type).toBeUndefined();
+    expect(params.properties.toFile.type).toBeUndefined();
+    const out = (tool.output.schema.properties ?? {}) as Record<string, any>;
+    expect(out.results?.type).toBe('array');
+    expect(out.destination?.type).toBe('string');
+    expect(out.writtenTo?.type).toBe('string');
+    expect(out.writtenChars?.type).toBe('number');
+    expect(tool.description).toContain('items');
+    expect(tool.description).toContain('.dsh_context_strata');
+    expect(tool.description).toContain('context_search');
+  });
+});
+
+/**
+ * P3 Task 4 文案终稿（spec §7 落点三分工）：事实句在工具描述、参数规则在参数
+ * 所属面只出现一次。断言为终稿字面子串（较 Task 2 的关键词断言收紧，不放宽）。
+ */
+describe('P3 Task 4 文案终稿（spec §7）', () => {
+  const mk = () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    return makeRetrieveP3(adapter);
+  };
+
+  it('retrieve 描述三事实句齐备：先搜后取、批量逐项、ok=false 看 results', () => {
+    const { tool } = mk();
+    const d = tool.description as string;
+    expect(d).toContain('When you do not know the hN, use context_search to locate it first');
+    expect(d).toContain('Batch form: pass items[]');
+    expect(d).toContain('each item is judged independently and reported in results');
+    expect(d).toContain('on ok=false read results per item');
+  });
+
+  it('toFile 规则句只在参数面单现（描述只给去向，不复述规则）', () => {
+    const { tool } = mk();
+    const d = tool.description as string;
+    const params = tool.parameters as any;
+    const topParam = String(params.properties.toFile.description ?? '');
+    const itemParam = String(params.properties.items.items.properties.toFile.description ?? '');
+
+    // 规则要点只在参数面出现：布尔开关、托管目录、无路径参数、显式窗写窗、覆盖自有副本
+    expect(topParam).toContain('boolean switch');
+    expect(topParam).toContain('.dsh_context_strata');
+    expect(topParam).toContain('no path parameter');
+    expect(topParam).toContain('explicit window writes that window');
+    expect(topParam).toContain('overwrites only the plugin');
+    // 描述侧不复述规则：不得出现参数级措辞
+    expect(d).not.toContain('no path parameter');
+    expect(d).not.toContain('overwrites only the plugin');
+    // 参数面只出现一次（项级指向顶层，不重复整段规则）
+    expect(itemParam).toContain('same rules as the top-level toFile parameter');
+    expect(itemParam).not.toContain('no path parameter');
+  });
+
+  it('search 尾句扩为窄窗或落盘指向，且不复述 toFile 参数细节', () => {
+    const events = scenarioEvents();
+    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+    const tool = createContextSearchTool({
+      adapter: adapter as any,
+      store: new SessionRuntimeStore(),
+      config: cfg(),
+    } as any);
+    const d = tool.description as string;
+    expect(d).toContain('context_retrieve on an hN for exact text');
+    expect(d).toContain('narrow window or toFile');
+    expect(d).not.toContain('.dsh_context_strata');
+    expect(d).not.toContain('no path parameter');
+  });
+});
+
+// ── P3 Task 3：默认写入器真 fs（原子替换 / 覆盖 / 托管目录零越界）────────────
+
+const isPosix = (): boolean => (globalThis as any).process?.platform !== 'win32';
+
+/** 临时根：系统 tmp 下唯一目录，用例内外均清理（AGENTS.md：临时测试用完即删）。 */
+async function withTempRoot(fn: (root: string) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), 'p3-retrieve-')) as string;
+  try {
+    await fn(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+describe('P3 Task 3 真 fs：默认写入器（spec §4.2 原子替换）', () => {
+  it('全文导出：托管目录递归创建、内容逐字、无 .tmp 残留、根下零新增', async () => {
+    await withTempRoot(async (root) => {
+      const name = retrieveFileName('sess-1', 'h0', null) as string;
+      const managed = join(root, RETRIEVE_MANAGED_DIR);
+      const target = join(managed, name);
+      await defaultRetrieveFileWriter(target, 'VERBATIM-CONTENT');
+
+      expect(await readFile(target, 'utf8')).toBe('VERBATIM-CONTENT');
+      // 根下除托管目录外零新增；托管目录内除目标文件外无 .tmp 残留
+      expect(await readdir(root)).toEqual([RETRIEVE_MANAGED_DIR]);
+      expect(await readdir(managed)).toEqual([name]);
+      if (isPosix()) {
+        expect((await stat(managed)).mode & 0o777).toBe(0o700);
+        expect((await stat(target)).mode & 0o777).toBe(0o600);
+      }
+    });
+  });
+
+  it('同块同范围二次写更短内容：覆盖（截断）且无旧内容残余', async () => {
+    await withTempRoot(async (root) => {
+      const name = retrieveFileName('sess-1', 'h0', { start: 0, end: 20 }) as string;
+      const managed = join(root, RETRIEVE_MANAGED_DIR);
+      const target = join(managed, name);
+      await defaultRetrieveFileWriter(target, 'AAAAAAAAAAAAAAAAAAAA');
+      await defaultRetrieveFileWriter(target, 'BBBB');
+
+      expect(await readFile(target, 'utf8')).toBe('BBBB');
+      expect(await readdir(managed)).toEqual([name]);
+    });
+  });
+
+  it('同块不同范围：两文件并存且互不覆盖', async () => {
+    await withTempRoot(async (root) => {
+      const a = retrieveFileName('sess-1', 'h0', { start: 0, end: 5 }) as string;
+      const b = retrieveFileName('sess-1', 'h0', { start: 5, end: 10 }) as string;
+      expect(a).not.toBe(b);
+      const managed = join(root, RETRIEVE_MANAGED_DIR);
+      await defaultRetrieveFileWriter(join(managed, a), '01234');
+      await defaultRetrieveFileWriter(join(managed, b), '56789');
+
+      expect(await readFile(join(managed, a), 'utf8')).toBe('01234');
+      expect(await readFile(join(managed, b), 'utf8')).toBe('56789');
+      expect((await readdir(managed)).sort()).toEqual([a, b].sort());
+    });
+  });
+
+  it('rename 失败（目标为非空同名目录）：抛错、既有目标完好、无 .tmp 残留', async () => {
+    await withTempRoot(async (root) => {
+      const name = retrieveFileName('sess-1', 'h0', null) as string;
+      const managed = join(root, RETRIEVE_MANAGED_DIR);
+      const target = join(managed, name);
+      // 故障注入：目标路径被非空目录占据 → rename(临时文件 → 目录) 必失败
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, 'keep.txt'), 'KEEP');
+
+      await expect(defaultRetrieveFileWriter(target, 'NEW')).rejects.toThrow();
+
+      // 既有目标内容不被破坏，且临时文件已清理（托管目录内只剩原目标目录）
+      expect(await readFile(join(target, 'keep.txt'), 'utf8')).toBe('KEEP');
+      expect(await readdir(managed)).toEqual([name]);
+    });
+  });
+
+  it('工具面真 fs：toFile 落盘到临时根托管目录，回执 writtenTo 指向该路径且无正文', async () => {
+    await withTempRoot(async (root) => {
+      const events = scenarioEvents();
+      const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
+      const { tool } = makeRetrieveP3(adapter, { cwd: root, realWriter: true });
+      const value = await runRetrieve(tool, { ref: 'h0', toFile: true });
+
+      const expected = join(root, RETRIEVE_MANAGED_DIR, 'sess-1-h0.txt');
+      expect(value.ok).toBe(true);
+      expect(value.writtenTo).toBe(expected);
+      expect(await readFile(expected, 'utf8')).toBe('ORIGINAL user alpha needle-123');
+      expect(await readdir(root)).toEqual([RETRIEVE_MANAGED_DIR]);
+      expect(await readdir(join(root, RETRIEVE_MANAGED_DIR))).toEqual(['sess-1-h0.txt']);
+      expect(value.text).not.toContain('ORIGINAL user alpha');
+    });
   });
 });
