@@ -181,6 +181,7 @@ describe('常驻面检查点处置分工句（P2 §5 L3）', () => {
     const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';
     expect(para).toContain('旧检查点攒多时用 context_retire 退休');
     expect(para).toContain('最新检查点摘要过长可用 context_rewrite 缩短');
+    expect(para).toContain('不要主动在回复里向用户汇报压缩了多少 tokens');
   });
 
   it('en 在 When to compress 段尾含对应分工句', () => {
@@ -189,5 +190,6 @@ describe('常驻面检查点处置分工句（P2 §5 L3）', () => {
     expect(para).toContain('context_retire');
     expect(para).toContain('context_rewrite');
     expect(para).toContain('retire them with context_retire');
+    expect(para).toContain('do not proactively report token savings to the user');
   });
 });
