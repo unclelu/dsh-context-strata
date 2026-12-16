@@ -311,6 +311,8 @@ describe('unconditional registration (subagent included after structural fix)', 
       const text = nudges.map((e) => JSON.stringify(e.data?.content ?? '')).join('\n');
       // P1 §7.2 新提醒形态不含工具名（纪律归常驻 section）：以标题标记验投递
       expect(text).toContain('Context growth reminder');
+      // P1（2026-12-16）：真实子会话（origin='subagent'）的提醒必带续接事实行
+      expect(text).toContain('This session is a subagent session a parent can resume');
       probeLog('[T9-fix] subagent nudge delivered into real sub session surface, count=', nudges.length);
       await subHandle.dispose?.();
       await inst.dispose();

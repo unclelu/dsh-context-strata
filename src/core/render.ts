@@ -77,6 +77,12 @@ export interface RenderOptions {
   plan?: CandidatePlan;
   /** 提醒口吻（P1 §6.4）：缺省 advisory。 */
   intent?: NudgeIntent;
+  /**
+   * 子会话标志（P1，2026-12-16）：接线层按 header.origin==='subagent' 传入；
+   * 在场（true）时每次提醒在意图行后追加续接事实行，不分档；
+   * 缺省/false 时逐字不变（普通会话与旧调用方）。
+   */
+  subagentChild?: boolean;
   /** turn 阶段（P1 §6.4）：吃 pre-step payload 的 messages 判定；缺省不渲染该行。 */
   /** 候选评估状态（与 plan 冗余一致，缺省时由 plan 派生）。 */
   planStatus?: 'ok' | 'empty' | 'failed';
@@ -258,6 +264,9 @@ export function renderNudgeList(
   }
 
   lines.push(intent === 'directive' ? n.intentDirective : n.intentAdvisory);
+  if (opts.subagentChild === true) {
+    lines.push(n.subagentResumeLine);
+  }
   lines.push(pressureText(snapshot, {
     label: n.pressureLabel,
     windowLabel: n.windowLabel,

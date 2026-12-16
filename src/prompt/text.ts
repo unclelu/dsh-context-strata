@@ -49,6 +49,8 @@ export interface NudgeTexts {
   intentAdvisory: string;
   /** 指令口吻首行（directive）。 */
   intentDirective: string;
+  /** 子会话续接事实行（P1，2026-12-16）：仅子会话每次提醒渲染（subagentChild），不分档。 */
+  subagentResumeLine: string;
   /** 无候选三源①：真无候选。 */
   noCandidatesNone: string;
   /** 无候选三源②：全低于单区间下限（{tokens} = 可压总量真值）。 */
@@ -149,6 +151,7 @@ const ZH_SECTION = [
   '',
   '### 纪律',
   '提醒是建议不是命令：不必等任务做完，已消费的旧块现在就压。推迟有代价——提醒间隔不因忽略而改变，但每推迟一次，候选就多积一段，下一条要你提交的区间更大、摘要下限更高。',
+  '会话跨轮保留：当前任务结束（发出最终报告）不等于会话销毁——父级或用户随时可能在本会话续派新任务，未压缩的内容会在续接首轮再次计费。所以不要以「本轮快结束了」为由推迟已消费内容的压缩。',
   '只压已消费的旧块：提醒清单已排除尾区与受保护块；不要为「完成压缩」去压仍在使用的内容。',
   '整段折叠优于碎片：优先覆盖整段讨论；不要为凑数拆小片，也不要把互不相干的块硬拼成一个区间。',
   '每回合最多一批：折叠会让该点之后的前缀缓存失效，压一次就够，不要每轮都压。',
@@ -170,6 +173,7 @@ const EN_SECTION = [
   '',
   '### Discipline',
   'Reminders are advice, not commands: you do not have to finish the task first — compress consumed old blocks now. Deferral has a price: the interval does not change when you ignore a reminder, but every deferral leaves more candidates to accumulate, so the next reminder asks for larger ranges and a higher summary floor.',
+  'Sessions survive across turns: finishing the current task (sending the final report) does not destroy the session — a parent or the user may assign a follow-up task here at any time, and uncompressed content will be billed again on the first request of that follow-up. Do not defer compressing consumed content on the grounds that "this round is almost over".',
   'Compress only consumed old blocks: the reminder list already excludes the tail and protected blocks; do not compress content still in use just to "get compression done".',
   'Whole-range folding beats fragments: prefer covering a whole discussion stretch; do not split into crumbs to hit a number, and do not force unrelated blocks into one range.',
   'At most one batch per round: folding invalidates the prefix cache after that point — once is enough, do not compress every round.',
@@ -204,6 +208,7 @@ const ZH: PromptTexts = {
     candidateCapNote: '另有 {n} 个候选未列出（按 surface 序取前 {cap} 个）',
     intentAdvisory: '建议处理下列候选：已排除尾区与受保护块，可整段提交，不必一次清完——先提交已消费的那部分；推迟只会让下一次的候选更多、摘要更长。',
     intentDirective: '请优先处理：增长已达提醒线，建议先提交下列候选区间。',
+    subagentResumeLine: '本会话是可被父级续接的子会话：发出最终报告后会话并不销毁，后续任务可能继续在本会话进行。现在跳过的压缩，成本会转移到续接后的首轮请求。',
     noCandidatesNone: '当前无可压候选，出现新的已消费内容时再提醒。',
     noCandidatesBelowFloor: '候选均低于单区间下限（可压总量约 {tokens} tokens），当前无可压候选，出现新的已消费内容时再提醒。',
     noCandidatesPlanFailed: '候选评估失败，当前无可压候选，出现新的已消费内容时再提醒。',
@@ -282,6 +287,7 @@ const EN: PromptTexts = {
     candidateCapNote: 'plus {n} more candidates not listed (first {cap} in surface order)',
     intentAdvisory: 'Handle the candidates below: tail and protected blocks are already excluded and whole ranges can be submitted — you do not have to clear the list at once; submit the consumed part first. Deferring only makes the next reminder larger and its summary longer.',
     intentDirective: 'Please handle this first: growth has reached the reminder line — submit the candidate ranges below.',
+    subagentResumeLine: 'This session is a subagent session a parent can resume: sending the final report does not end it, and follow-up tasks may continue here. Compression skipped now shifts its cost to the first request after resumption.',
     noCandidatesNone: 'No compressible candidates right now; a reminder will come once there is newly consumed content.',
     noCandidatesBelowFloor: 'All candidates are below the per-range floor (compressible total about {tokens} tokens); no compressible candidates right now — a reminder will come once there is newly consumed content.',
     noCandidatesPlanFailed: 'Candidate planning failed; no compressible candidates right now — a reminder will come once there is newly consumed content.',

@@ -1258,3 +1258,42 @@ describe('P2 退休联动：status 块表与概要', () => {
     expect(enNone).not.toContain('retired pointers');
   });
 });
+
+/**
+ * P1（2026-12-16 用户修正版）：子会话（header.origin='subagent'，接线层以
+ * subagentChild 传入）每次提醒都带续接事实行——advisory/directive/emergency
+ * 三档全带，第一次提醒就带；普通会话不带。
+ */
+describe('renderNudgeList 子会话续接行（P1）', () => {
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+  const zhLineStart = '本会话是可被父级续接的子会话';
+  const enLineStart = 'This session is a subagent session a parent can resume';
+
+  it('zh advisory 档（第一次提醒）即带续接行（full 句尾成本转移短语在场）', () => {
+    const text = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh', subagentChild: true });
+    expect(text).toContain(zhLineStart);
+    expect(text).toContain('成本会转移到续接后的首轮请求');
+  });
+
+  it('en directive 档同样带续接行', () => {
+    const text = renderNudgeList(snap, CONFIG, {
+      decision: 'regular', locale: 'en', intent: 'directive', subagentChild: true,
+    });
+    expect(text).toContain(enLineStart);
+    expect(text).toContain('shifts its cost to the first request after resumption');
+  });
+
+  it('en emergency 档同样带续接行（不分档）', () => {
+    const text = renderNudgeList(snap, CONFIG, { decision: 'emergency', locale: 'en', subagentChild: true });
+    expect(text).toContain(enLineStart);
+  });
+
+  it('普通会话（无标志 / 标志为 false）不带续接行', () => {
+    const absent = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'en' });
+    expect(absent).not.toContain(enLineStart);
+    const explicit = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'en', subagentChild: false });
+    expect(explicit).not.toContain(enLineStart);
+    const zhAbsent = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh' });
+    expect(zhAbsent).not.toContain(zhLineStart);
+  });
+});

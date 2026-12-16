@@ -329,12 +329,15 @@ export async function installStrata(
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
       // 标题读 decide 触发值出口（§5.6 同源）：显示 max(0,·) 纪律沿现行预算式；
       // undefined（计量缺失/校准早返回轮）经 render 既有回退落无数字标题。
+      // P1 接线：仅 header.origin==='subagent' 的子会话带续接事实行（fork/普通会话 fail-open 不带）
+      const subagentChild = (session as any)?.header?.origin === 'subagent';
       const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, {
         decision,
         locale,
         streak: newRuntime.defer.streak,
         growthTokens: triggerGrowth !== undefined ? Math.max(0, triggerGrowth) : undefined,
         plan,
+        ...(subagentChild ? { subagentChild: true } : {}),
         ...(intent !== undefined ? { intent } : {}),
         ...(planStatus !== undefined ? { planStatus } : {}),
         ...(threshold !== undefined ? { threshold } : {}),

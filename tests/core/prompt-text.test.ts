@@ -193,3 +193,24 @@ describe('常驻面检查点处置分工句（P2 §5 L3）', () => {
     expect(para).toContain('do not proactively report token savings to the user');
   });
 });
+
+/**
+ * P0（2026-12-16 用户拍板试行）：常驻面补「会话跨轮保留」事实句——当前任务
+ * 结束（发出最终报告）不等于会话销毁；未压缩内容会在续接首轮再次计费，
+ * 不得以「本轮快结束了」为由推迟。子串锁定，zh/en 成对。
+ */
+describe('常驻面会话跨轮保留句（P0）', () => {
+  it('zh 纪律段含跨轮保留句三要素', () => {
+    const zh = getPromptTexts('zh').section;
+    expect(zh).toContain('会话跨轮保留：当前任务结束（发出最终报告）不等于会话销毁');
+    expect(zh).toContain('未压缩的内容会在续接首轮再次计费');
+    expect(zh).toContain('不要以「本轮快结束了」为由推迟已消费内容的压缩');
+  });
+
+  it('en contains the cross-turn survival sentence', () => {
+    const en = getPromptTexts('en').section;
+    expect(en).toContain('Sessions survive across turns');
+    expect(en).toContain('does not destroy the session');
+    expect(en).toContain('will be billed again on the first request');
+  });
+});
