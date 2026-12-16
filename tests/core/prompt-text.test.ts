@@ -214,3 +214,26 @@ describe('常驻面会话跨轮保留句（P0）', () => {
     expect(en).toContain('will be billed again on the first request');
   });
 });
+
+/**
+ * 禁宣告压缩动作（2026-12-16 补漏）：2026-12-15 修复只禁向用户汇报节省量
+ * 数字，模型仍会在回复里宣告「压缩完成」「先提交压缩」等动作本身。子串
+ * 锁定补齐至动作层，落在「何时压缩」段尾（与既有数字禁令同段）。
+ */
+describe('常驻面禁止宣告压缩动作（补漏）', () => {
+  it('zh 何时压缩段尾含禁宣告句且举例出声', () => {
+    const zh = getPromptTexts('zh').section;
+    const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';
+    expect(para).toContain('不要主动在回复里向用户汇报压缩了多少 tokens');
+    expect(para).toContain('也不要宣告压缩动作本身');
+    expect(para).toContain('压缩完成');
+  });
+
+  it('en When to compress paragraph bans announcing the compression itself', () => {
+    const en = getPromptTexts('en').section;
+    const para = en.split('\n').find((l) => l.includes('Compress only what has been consumed')) ?? '';
+    expect(para).toContain('do not proactively report token savings to the user');
+    expect(para).toContain('do not announce the compression itself');
+    expect(para).toContain('compression done');
+  });
+});

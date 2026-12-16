@@ -182,6 +182,11 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
     expect(typeof tool.execute).toBe('function');
   });
 
+  it('工具描述含静默提交句：调用前后都不得向用户宣告压缩（2026-12-16 补漏）', () => {
+    const { tool } = makeTool(new FakeAdapter());
+    expect(tool.description).toContain('do not announce this compression');
+  });
+
   it('工具描述含 G6 公式句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(summaryFloorCharsFromGates).toBe(summaryFloorCharsFromTypes);

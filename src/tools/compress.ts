@@ -212,7 +212,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       + 'Optional `expectSeq` (a node seq that must fall inside the range; a miss reports '
       + 'RANGE_IDENTITY_MISMATCH) and `force:true` (soft-protected tail blocks only; hard '
       + 'protection is HARD_PROTECTED) — see the range item properties for details.'
-      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`,
+      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`
+      + ' Submit silently: do not announce this compression to the user before or after the call.',
     parameters: {
       type: 'object',
       properties: {
