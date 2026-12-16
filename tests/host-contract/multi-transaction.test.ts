@@ -1,7 +1,7 @@
 /**
- * S11 (M1 Spike, multi-transaction): descending batch persistence +
+ * Multi-transaction descending batch: descending batch persistence +
  * foldSurface replay parity, ascending counter-case, and the typed
- * core-path check (Task 3 constraint: at least one typed call through
+ * core-path check (constraint: at least one typed call through
  * buildFourConnected/appendAndFold + src/core/types translation).
  *
  * Given three closed exchanges, When two transactions (span ex1, span
@@ -35,7 +35,7 @@ async function seedThree(label: string) {
   appendRequestHeader(session);
   append1(session, ['turn/start', { turn: 0 }]);
   const ex1 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT, assistantText: LONG_TEXT });
-  const ex2 = appendExchange(session, host, { turn: 0, step: 2, userText: 's11 keep user', assistantText: 's11 keep assistant' });
+  const ex2 = appendExchange(session, host, { turn: 0, step: 2, userText: 'multi keep user', assistantText: 'multi keep assistant' });
   const ex3 = appendExchange(session, host, { turn: 0, step: 3, userText: LONG_TEXT, assistantText: LONG_TEXT });
   append1(session, ['turn/end', { turn: 0 }]);
   return { ...probe, ex1, ex2, ex3 };
@@ -47,25 +47,25 @@ function checkpointEvents(session: any) {
     .filter((e: any) => e.type === 'user/message' && (e.data?.source?.kind === 'compact-checkpoint' || e.surfaceOp?.op === 'replace'));
 }
 
-describe('S11 multi-transaction descending batch + replay parity + typed core path', () => {
+describe('Multi-transaction descending batch + replay parity + typed core path', () => {
   it('descending batch lands both transactions; foldSurface replay equals live surface', async () => {
-    const { host, session, ex1, ex2, ex3 } = await seedThree('s11-desc');
+    const { host, session, ex1, ex2, ex3 } = await seedThree('multi-desc');
     const base = session.seq as number;
     const txA = buildFourConnected({
       host,
-      compactionId: 's11-a',
+      compactionId: 'multi-a',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       baseSeq: base + 4,
       turn: null,
-      summaryText: 's11 summary A',
+      summaryText: 'multi summary A',
     });
     const txB = buildFourConnected({
       host,
-      compactionId: 's11-b',
+      compactionId: 'multi-b',
       shadowedSeqs: [ex3.userSeq, ex3.assistantSeq],
       baseSeq: base,
       turn: null,
-      summaryText: 's11 summary B',
+      summaryText: 'multi summary B',
     });
     // Descending: later span (B, appended first) then earlier span (A).
     appendAndFold(session, host, [...txB, ...txA] as AppendInput[]);
@@ -76,55 +76,55 @@ describe('S11 multi-transaction descending batch + replay parity + typed core pa
     const ckB = base + 2; // B: start, summary, user(replace)
     const ckA = base + 6;
     expect(liveSeqs).toEqual([0, ckA, ex2.userSeq, ex2.assistantSeq, ckB]);
-    probeLog('[S11] descending live surface:', liveSeqs.join(','), 'folded identical');
+    probeLog('[multi-tx] descending live surface:', liveSeqs.join(','), 'folded identical');
 
     const ckpts = checkpointEvents(session);
     expect(ckpts).toHaveLength(2);
     const bySeq = new Map(ckpts.map((e: any) => [e.seq, e]));
     expect((bySeq.get(ckB) as any)?.sourceEventSeqs).toEqual([base, base + 1, ex3.userSeq, ex3.assistantSeq]);
     expect((bySeq.get(ckA) as any)?.sourceEventSeqs).toEqual([base + 4, base + 5, ex1.userSeq, ex1.assistantSeq]);
-    probeLog('[S11] checkpoint sourceEventSeqs native spelling verified both spans');
+    probeLog('[multi-tx] checkpoint sourceEventSeqs native spelling verified both spans');
   });
 
   it('ascending counter-case: pins host behavior with flipped transaction order', async () => {
-    const { host, session, ex1, ex2, ex3 } = await seedThree('s11-asc');
+    const { host, session, ex1, ex2, ex3 } = await seedThree('multi-asc');
     const base = session.seq as number;
     const txA = buildFourConnected({
       host,
-      compactionId: 's11-asc-a',
+      compactionId: 'multi-asc-a',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       baseSeq: base,
       turn: null,
-      summaryText: 's11 asc summary A',
+      summaryText: 'multi asc summary A',
     });
     const txB = buildFourConnected({
       host,
-      compactionId: 's11-asc-b',
+      compactionId: 'multi-asc-b',
       shadowedSeqs: [ex3.userSeq, ex3.assistantSeq],
       baseSeq: base + 4,
       turn: null,
-      summaryText: 's11 asc summary B',
+      summaryText: 'multi asc summary B',
     });
-    // M-3 locked branch: ascending batches are ACCEPTED by the host
-    // (design §8.1 note). A rejection here throws and fails the test —
+    // Locked branch: ascending batches are ACCEPTED by the host.
+    // A rejection here throws and fails the test —
     // no dual-outcome branch to stay green either way.
     appendAndFold(session, host, [...txA, ...txB] as AppendInput[]);
-    probeLog('[S11] ascending batch outcome: accepted (locked)');
+    probeLog('[multi-tx] ascending batch outcome: accepted (locked)');
     const liveSeqs = [...(session.surface.nodes as readonly number[])];
     expect(liveSeqs).toEqual([0, base + 2, ex2.userSeq, ex2.assistantSeq, base + 6]);
   });
 
   it('typed core path: FourConnectedOptions -> buildFourConnected -> appendAndFold + CoreEvent translation', async () => {
-    const { host, session, ex2 } = await seedThree('s11-typed');
+    const { host, session, ex2 } = await seedThree('multi-typed');
     // Readonly shadowed seqs through the typed options (compile-time evidence).
     const shadowed = [ex2.userSeq, ex2.assistantSeq] as const;
     const opts: FourConnectedOptions = {
       host,
-      compactionId: 's11-typed',
+      compactionId: 'multi-typed',
       shadowedSeqs: shadowed,
       baseSeq: session.seq,
       turn: null,
-      summaryText: 's11 typed summary',
+      summaryText: 'multi typed summary',
     };
     const inputs: AppendInput[] = buildFourConnected(opts);
     const committed = appendAndFold(session, host, inputs);
@@ -149,7 +149,7 @@ describe('S11 multi-transaction descending batch + replay parity + typed core pa
       turn: null,
       shadowedSeqs: [...shadowed],
     };
-    expect(coreEvent.text).toBe('s11 typed summary');
+    expect(coreEvent.text).toBe('multi typed summary');
     expect(coreEvent.surfaceOp).toEqual({ op: 'replace', startSeq: ex2.userSeq, endSeq: ex2.assistantSeq });
 
     const block: SurfaceBlock = {
@@ -160,6 +160,6 @@ describe('S11 multi-transaction descending batch + replay parity + typed core pa
       tier: 1,
     };
     expect(block.seqs).toEqual([coreEvent.seq]);
-    probeLog('[S11] typed core path ok; CoreEvent/SurfaceBlock translation compiles and lands');
+    probeLog('[multi-tx] typed core path ok; CoreEvent/SurfaceBlock translation compiles and lands');
   });
 });

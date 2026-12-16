@@ -20,7 +20,7 @@ import {
 } from '../fixtures/fake-events.js';
 
 /**
- * T-CL2 纯度矩阵（R-CL2 主锁）：深冻结入参中段状态 → applyCoreEvent，
+ * 纯度（主锁）：深冻结入参中段状态 → applyCoreEvent，
  * 不得原地写入（不抛 TypeError），结果与未冻结对照语义等值；
  * 未关心事件同引用、关心事件新对象、未触字段同引用、坏锚抛锚且入参不变。
  */

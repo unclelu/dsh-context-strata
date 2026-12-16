@@ -1,11 +1,11 @@
 /**
- * Task 6 红测 — 纯渲染（设计 §6.2 nudge 两档文案、§8.2 context_status 全字段）。
+ * 红测 — 纯渲染（nudge 两档文案、context_status 全字段）。
  *
  * renderNudgeList(snapshot, config, opts)：
  * - 常规档须含：当前压力、可压块区间清单（surface 块号 + 每块 token 量 + 保护标记）、
  *   「用一次 context_compress 批量提交」要点；
  * - 紧急档须含：触顶警示行 + 收益最大区间前置（出现在清单之前）+ 全量清单。
- * renderStatus(snapshot, runtime, config, opts)：§8.2 全字段——压力/窗口、距下次
+ * renderStatus(snapshot, runtime, config, opts)：全字段——压力/窗口、距下次
  * nudge 增长量（阈值恒为基数，无倍数显示）、defer 计数、块表概要、最近压缩事务、锁状态；
  * 缺失标 `unknown`，含 orphan 显示。
  *
@@ -29,7 +29,7 @@ import {
   type SurfaceBlockId,
 } from '../../src/core/types.js';
 
-/** P1：nudge 渲染用例统一经真实规划器取 plan（与 index 接线同源）。 */
+/** nudge 渲染用例统一经真实规划器取 plan（与 index 接线同源）。 */
 const planOf = (snap: Snapshot, cfg: PluginConfig) => planCandidates(assessSurface(snap, cfg), cfg);
 import {
   makeAssistant,
@@ -73,7 +73,7 @@ const asEv = (e: unknown): Ev => e as Ev;
 /**
  * 标准五块面：system 豁免后 b0=user(seq1)，b1=assistant+tool-result(seq2,3)，
  * b2=user(seq4)，压后检查点 b2'=checkpoint(seq5)，b3=user(seq6)。
- * tokens 为 ceil(len/4) 占位口径（核心单测层不接宿主计量，M4 在 adapter 层）。
+ * tokens 为 ceil(len/4) 占位口径（核心单测层不接宿主计量，宿主口径在 adapter 层）。
  */
 function standardSnapshot(meter: { tokens: number; contextWindow?: number }) {
   // 旧单数夹具等价翻译：同一数同时作 step 与 calibrate 双口径（保义，原断言数值不变）。
@@ -107,7 +107,7 @@ function runtimeWith(
   };
 }
 
-/** 双检查点面（B1 折叠用例）：c1 压 seq1..2、c2 压 seq4..5，尾块 user(seq7)。 */
+/** 双检查点面（折叠用例）：c1 压 seq1..2、c2 压 seq4..5，尾块 user(seq7)。 */
 function twoCheckpointSnapshot() {
   const state = reduceEvents([
     makeSystem(0, 'sys!'),
@@ -122,7 +122,7 @@ function twoCheckpointSnapshot() {
   return buildSnapshot(state, { stepTokens: mintStepTokens(5000), calibrateTokens: mintCalibrateTokens(5000) });
 }
 
-describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)', () => {
+describe('computeProtectedBlocks (尾区保护派生，render/status 共用)', () => {
   it('保护最近 preserveRecentBlocks 个非检查点块 + 最新检查点块', () => {
     const snap = standardSnapshot({ tokens: 5000 });
     // surface: b0 checkpoint(seq5), b1 user(seq4), b2 user(seq6)
@@ -163,7 +163,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
     expect(none.has('b2')).toBe(false);
   });
 
-  it('矩阵 14：被取代块在 status 块表标「已取代·可压」、同键最新块标硬保护（块级标记归 status，P1）', () => {
+  it('被取代块在 status 块表标「已取代·可压」、同键最新块标硬保护（块级标记归 status）', () => {
     const snap = buildSnapshot(
       reduceEvents([
         makeSystem(0, 'sys!'),
@@ -203,7 +203,7 @@ describe('computeProtectedBlocks (G5 尾区保护派生，render/status 共用)'
   });
 });
 
-describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
+describe('renderNudgeList regular tier (常规档要点)', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const text = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, { decision: 'regular', locale: 'en' });
 
@@ -226,7 +226,7 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
     expect(text).not.toContain('of window');
   });
 
-  it('候选形态：未保护块成候选行、硬/软保护块只进排除汇总（块库存归 status，P1 §7.2）', () => {
+  it('候选形态：未保护块成候选行、硬/软保护块只进排除汇总（块库存归 status）', () => {
     // b1 = user(seq4) 12 tokens，未保护 → 候选；b2 尾区软保护、b0 检查点硬保护 → 排除行
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
@@ -257,7 +257,7 @@ describe('renderNudgeList regular tier (§6.2 常规档要点)', () => {
   });
 });
 
-describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
+describe('renderNudgeList emergency tier (紧急档)', () => {
   it('触顶警示首行 + 候选清单（含最大段全段区间）+ 生效提示收尾', () => {
     // b0 小、b1 巨大(user 长文本)、b2 中；preserve=0 不保护尾区以便 b1 成最大收益
     const state = reduceEvents([
@@ -287,7 +287,7 @@ describe('renderNudgeList emergency tier (§6.2 紧急档)', () => {
   });
 });
 
-describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块行加不可压标注)', () => {
+describe('nudge unknown 块呈现一致性 (区间不含 unknown、块行加不可压标注)', () => {
   /** 块序 [assistant 大块, unknown 块, assistant 块]；preserve=0 无保护尾区干扰。 */
   function unknownMiddleSnapshot() {
     const state = reduceEvents([
@@ -323,7 +323,7 @@ describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块�
   it.each([
     ['zh', '不可压'],
     ['en', 'uncompressible'],
-  ] as const)('renderStatus %s: unknown 块行含不可压标注、相邻普通块行不含（块行标注归 status，P1 §10.1）', (locale, mark) => {
+  ] as const)('renderStatus %s: unknown 块行含不可压标注、相邻普通块行不含（块行标注归 status）', (locale, mark) => {
     const snap = unknownMiddleSnapshot();
     const cfg = { ...CONFIG, preserveRecentBlocks: 0 };
     const text = renderStatus(snap, runtimeWith({}), cfg, { locale });
@@ -340,7 +340,7 @@ describe('nudge unknown 块呈现一致性 (§5.5：区间不含 unknown、块�
   });
 });
 
-describe('renderStatus (§8.2 全字段表)', () => {
+describe('renderStatus (全字段表)', () => {
   function txSnapshot(meter: { tokens: number; contextWindow?: number }) {
     const dualMeter = {
       stepTokens: mintStepTokens(meter.tokens),
@@ -462,7 +462,7 @@ describe('renderStatus (§8.2 全字段表)', () => {
   });
 });
 
-describe('展示同口径（结构修复 §3.4：增长行走 stepTokens − stepBaseline，压力行读 calibrateTokens）', () => {
+describe('展示同口径（结构修复：增长行走 stepTokens − stepBaseline，压力行读 calibrateTokens）', () => {
   function divergentSnapshot(meter: {
     stepTokens: number;
     calibrateTokens?: number;
@@ -498,7 +498,7 @@ describe('展示同口径（结构修复 §3.4：增长行走 stepTokens − ste
   });
 });
 
-describe('renderNudgeList 恒有行契约（P1 §7.2：顺序与集合逐行锁定）', () => {
+describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
 
@@ -552,7 +552,7 @@ describe('renderNudgeList 恒有行契约（P1 §7.2：顺序与集合逐行锁�
   });
 });
 
-describe('renderNudgeList 检查点处置建议行（P2 §5 L2）', () => {
+describe('renderNudgeList 检查点处置建议行', () => {
   /** 长摘要检查点面：summaryLens 为各检查点摘要字符数（tokens≈len/4），检查点间夹 user 块。 */
   function longCheckpointSnapshot(summaryLens: number[]) {
     const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
@@ -651,7 +651,7 @@ describe('renderNudgeList 检查点处置建议行（P2 §5 L2）', () => {
   });
 });
 
-describe('renderStatus 检查点处置建议回显（P2 §5 L4）', () => {
+describe('renderStatus 检查点处置建议回显', () => {
   function longCpSnapshot(summaryLens: number[]) {
     const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
     let seq = 1;
@@ -718,7 +718,7 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
   const ZH_ESCALATED_3 =
     '已连续忽略提醒 3 次：每次推迟都让候选多积一段、摘要下限跟着涨——再等下去，一次要写的摘要只会更多。现在先把已消费的部分提交掉。';
 
-  it('(a) regular + streak=3（达阈值）→ 升级行在 intent 首行之后、压力行之后且 {streak} 已替换（P1 恒有行序）', () => {
+  it('(a) regular + streak=3（达阈值）→ 升级行在 intent 首行之后、压力行之后且 {streak} 已替换（恒有行序）', () => {
     const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
     const lines = text.split('\n');
     expect(text).toContain(EN_ESCALATED_3);
@@ -791,7 +791,7 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与部分区
   });
 });
 
-describe('renderNudgeList 摘要下限行（G6 契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
+describe('renderNudgeList 摘要下限行（契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
   it('候选行后出逐候选下限行（数字与 summaryFloorChars 同源）；位置在生效提示前', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
@@ -863,7 +863,7 @@ describe('renderStatus 可压总量排除 unknown 块（与 nudge 不可压口�
   });
 });
 
-describe('renderStatus anchorGrowthOverride（Task 4 §5.6：anchor 模式只读现算值出口）', () => {
+describe('renderStatus anchorGrowthOverride（anchor 模式只读现算值出口）', () => {
   // stepTokens=6000、基线 5000、阈值 1000（本文件 CONFIG）：现行增长行 = 1000/1000/0。
   const snap = standardSnapshot({ tokens: 6000, contextWindow: 200000 });
   const rt = runtimeWith({ stepBaselineTokens: 5000 });
@@ -916,7 +916,7 @@ describe('renderStatus anchorGrowthOverride（Task 4 §5.6：anchor 模式只读
   });
 });
 
-describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身份）', () => {
+describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）', () => {
   const rt = runtimeWith({});
 
   it('缺省 relevant：列全部非检查点块 + 最新检查点，更早检查点折叠为计数', () => {
@@ -956,7 +956,7 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(line(tail!.id)).toContain('tail, force-able');
   });
 
-  it('矩阵 13：四态共现——protect-all 全保 / latest-only 最新硬保 / 被取代可压 / 尾区软保', () => {
+  it('四态共现——protect-all 全保 / latest-only 最新硬保 / 被取代可压 / 尾区软保', () => {
     // 面：b0 指令族(全保) b1 旧快照(被取代) b2/b3 user b4 最新快照 b5 user b6 最新检查点
     const snap = buildSnapshot(
       reduceEvents([
@@ -982,7 +982,7 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(line('b5')).toContain('tail, force-able'); // 软保护尾块
   });
 
-  it('矩阵 13（zh）：被取代块标 `已取代·可压`，与硬/软两标记互斥', () => {
+  it('（zh）被取代块标 `已取代·可压`，与硬/软两标记互斥', () => {
     const snap = buildSnapshot(
       reduceEvents([
         makeStanding(1, 'runtime-snapshot-old', 'runtime-context:snapshot'),
@@ -1019,7 +1019,7 @@ describe('renderStatus 块表（B1：bN 位置坐标漂移，压前先核对身�
     expect(text.split('\n').find((l) => l.trimStart().startsWith(`${tail?.id} [`)) ?? '').toContain('尾区·可 force');
   });
 
-  it('nudge 不出块表标题：保护级别只经排除汇总行呈现（块行归 status，P1）', () => {
+  it('nudge 不出块表标题：保护级别只经排除汇总行呈现（块行归 status）', () => {
     const snap = standardSnapshot({ tokens: 5000 });
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const nudge = renderNudgeList(snap, cfg1, { locale: 'en', plan: planOf(snap, cfg1) });
@@ -1084,7 +1084,7 @@ describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出�
 });
 
 // ---------------------------------------------------------------------------
-// P2 §7.2 退休联动：块表标记优先序、relevant 行序、概要口径、事务 kind 标签。
+// 退休联动：块表标记优先序、relevant 行序、概要口径、事务 kind 标签。
 // ---------------------------------------------------------------------------
 
 interface RetiredSpec {
@@ -1132,7 +1132,7 @@ function retiredSixSnap(): Snapshot {
 const blockLineIdx = (lines: string[], id: string): number =>
   lines.findIndex((l) => l.startsWith(` ${id} [`));
 
-describe('P2 退休联动：status 块表与概要', () => {
+describe('退休联动：status 块表与概要', () => {
   const rt = runtimeWith({});
   const cfg0: PluginConfig = { ...CONFIG, preserveRecentBlocks: 0 };
 
@@ -1238,11 +1238,11 @@ describe('P2 退休联动：status 块表与概要', () => {
 });
 
 /**
- * P1（2026-12-16 用户修正版）：子会话（header.origin='subagent'，接线层以
+ * 子会话（header.origin='subagent'，接线层以
  * subagentChild 传入）每次提醒都带续接事实行——advisory/directive/emergency
  * 三档全带，第一次提醒就带；普通会话不带。
  */
-describe('renderNudgeList 子会话续接行（P1）', () => {
+describe('renderNudgeList 子会话续接行', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const zhLineStart = '本会话是可被父级续接的子会话';
   const enLineStart = 'This session is a subagent session a parent can resume';

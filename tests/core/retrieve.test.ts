@@ -1,6 +1,6 @@
 /**
- * Task 9 红测 — `context_retrieve` / `context_search` 工具编排 + `buildSideMap`
- * 纯构建（设计 §8.3/§8.4/§8.5、§10；Task 9 M4 出口）。
+ * 红测 — `context_retrieve` / `context_search` 工具编排 + `buildSideMap`
+ * 纯构建。
  *
  * 锁定：
  * - `buildSideMap(events): Map<hN, string>` 纯构建：逐块原文与日志原文逐字一致
@@ -9,19 +9,19 @@
  *   既有 seq→text 索引改名 `buildSeqTextMap` 行为不变（含 node0 system）。
  * - retrieve：hN 直取逐字原文（含已压/shadowed 块）；bN 仅当存活且 bridge 唯一
  *   映射时受理并标注实际 hN，否则 `DUAL_NAMESPACE_REF` 结构化拒绝指引改用 hN；
- *   未知 hN → `HISTORY_BLOCK_NOT_FOUND`（retrieve 侧码，与 G9 `UNKNOWN_BLOCK` 分立）；
+ *   未知 hN → `HISTORY_BLOCK_NOT_FOUND`（retrieve 侧码，与未知节点门的 `UNKNOWN_BLOCK` 分立）；
  *   回执带截断标志/总长/nextOffset；入参非法 → `INVALID_RETRIEVE_ARGS`。
  * - search：子串扫全部原文块 + 摘要块；回执含 hN、片段（上下文截断）、shadowed
  *   状态、`bN|null`（逆 bridge）、occurrences；超限截断并标注；空查询 →
  *   `INVALID_SEARCH_ARGS`。
- * - 重建期（§10）：adapter 原文面缺失/覆盖不全且 runtime 无就绪索引 →
+ * - 重建期：adapter 原文面缺失/覆盖不全且 runtime 无就绪索引 →
  *   `INDEX_REBUILDING`（retryable=true），永不返回残缺结果；adapter 就绪时
  *   写通 runtime 索引，后续 adapter 面缺失可由已就绪索引服务。
- * - 并发声明（§8 首段）：两工具 parallel-safe（`isConcurrencySafe: true`，
+ * - 并发声明：两工具 parallel-safe（`isConcurrencySafe: true`，
  *   与 compress exclusive 刻意不声明成对）；只读永不落盘（stub appendBatch
  *   计数锁定）；NO_SESSION 复用 compress 口径、subagent 标记走正常路径
  *   （结构修复翻面）；快照失败按码透传；编排意外 → `RETRIEVE_INTERNAL_ERROR` /
- *   `SEARCH_INTERNAL_ERROR`（retryable=false，裸异常不越界，M-7 口径）。
+ *   `SEARCH_INTERNAL_ERROR`（retryable=false，裸异常不越界，入口兜底口径）。
  */
 import { describe, expect, it } from 'vitest';
 // @ts-ignore -- 项目 lib 无 Node 类型面，node:* 仅运行时存在（anchor-store.test 同口径）
@@ -166,7 +166,7 @@ const runSearch = (
   ex: unknown = exec,
 ): Promise<ContextSearchValue> => tool.execute(args, ex) as Promise<ContextSearchValue>;
 
-describe('buildSideMap 纯构建（Map<hN, 原文>，§8.3/§10）', () => {
+describe('buildSideMap 纯构建（Map<hN, 原文>）', () => {
   it('逐块逐字原文：多节点块直连拼接，检查点块可取，system 头不入块号', () => {
     const events = scenarioEvents();
     const map = buildSideMap(events);
@@ -224,7 +224,7 @@ describe('buildSideMap 纯构建（Map<hN, 原文>，§8.3/§10）', () => {
   });
 });
 
-describe('工具声明（§8 并发口径 + 注册面）', () => {
+describe('工具声明（并发口径 + 注册面）', () => {
   it('两工具均 parallel-safe（isConcurrencySafe 函数恒真），声明齐全，与 compress exclusive 成对', () => {
     const adapter = new StubAdapter(snapOf(scenarioEvents()), seqTextsOf(scenarioEvents()));
     const { tool: retrieve } = makeRetrieve(adapter);
@@ -251,7 +251,7 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
     const { tool: retrieve } = makeRetrieve(adapter);
     const { tool: search } = makeSearch(adapter);
 
-    // Critical-1：宿主 dispatch 对回执值逐值校验（pipeline），null 对单类型 number 必违规；
+    // 宿主 dispatch 对回执值逐值校验（pipeline），null 对单类型 number 必违规；
     // type 数组注册期即被拒——合法联合写法为 exact-one oneOf（≥2 分支）
     expect(HISTORY_BLOCK_NOT_FOUND_CODE).toBe('HISTORY_BLOCK_NOT_FOUND');
     const rProps = (retrieve.output.schema.properties ?? {}) as Record<string, unknown>;
@@ -264,7 +264,7 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
   });
 });
 
-describe('context_retrieve 取回（§8.3）', () => {
+describe('context_retrieve 取回', () => {
   it('hN 直取已压块逐字原文：回执带 shadowed 标记、总长、未截断', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
@@ -300,7 +300,7 @@ describe('context_retrieve 取回（§8.3）', () => {
     expect(value.text).toContain('h2');
   });
 
-  it('Minor-1：b0（检查点表面块）唯一映射摘要 hN 时受理并标注', async () => {
+  it('b0（检查点表面块）唯一映射摘要 hN 时受理并标注', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool } = makeRetrieve(adapter);
@@ -342,7 +342,7 @@ describe('context_retrieve 取回（§8.3）', () => {
     expect(value.detail).toContain('h2');
   });
 
-  it('未知 hN → HISTORY_BLOCK_NOT_FOUND（retryable=false，与 G9 UNKNOWN_BLOCK 分立）；畸形/缺失 ref → INVALID_RETRIEVE_ARGS', async () => {
+  it('未知 hN → HISTORY_BLOCK_NOT_FOUND（retryable=false，与未知节点门 UNKNOWN_BLOCK 分立）；畸形/缺失 ref → INVALID_RETRIEVE_ARGS', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool } = makeRetrieve(adapter);
@@ -378,7 +378,7 @@ describe('context_retrieve 取回（§8.3）', () => {
   });
 });
 
-describe('context_retrieve 分页（§8.3 offset/limit 与 mode head|tail|window）', () => {
+describe('context_retrieve 分页（offset/limit 与 mode head|tail|window）', () => {
   function longSetup() {
     const events = longEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
@@ -464,7 +464,7 @@ describe('context_retrieve 分页（§8.3 offset/limit 与 mode head|tail|window
   });
 });
 
-describe('重建期回执与 runtime 索引持有（§10）', () => {
+describe('重建期回执与 runtime 索引持有', () => {
   it('adapter 原文面缺失且 runtime 无索引 → INDEX_REBUILDING（retryable=true，永不残缺）', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), undefined);
@@ -538,7 +538,7 @@ describe('重建期回执与 runtime 索引持有（§10）', () => {
   });
 });
 
-describe('context_search（§8.4）', () => {
+describe('context_search', () => {
   it('命中已压原文块：标注 shadowed=true、surfaceRef=null、kind 与片段', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
@@ -601,7 +601,7 @@ describe('context_search（§8.4）', () => {
     expect(some.hits?.[0].occurrences).toBe(2);
   });
 
-  it('Minor-2：occurrences 为非重叠计数（split 语义：aaaa/aa → 2 而非重叠 3）', async () => {
+  it('occurrences 为非重叠计数（split 语义：aaaa/aa → 2 而非重叠 3）', async () => {
     const events = [
       makeSystem(0, 'SYS'),
       makeUser(1, 'aaaa'),
@@ -701,11 +701,11 @@ describe('两工具共用防御面（session/内部错误，compress 口径）',
   });
 });
 
-// ── P3 Task 2：批量 / toFile / results / 并发（spec §4–§6）──────────────────
+// ── 取回工效：批量 / toFile / results / 并发──────────────────
 
 const WS_BASE = 'C:\\ws-root';
 
-function makeRetrieveP3(
+function makeRetrieveTool(
   adapter: StubAdapter,
   opts: {
     writeImpl?: (path: string, content: string) => Promise<void>;
@@ -735,11 +735,11 @@ function makeRetrieveP3(
 
 const execWithSession = (session: any) => ({ agent: { session }, session });
 
-describe('P3 批量结构层与部分成功（spec §5）', () => {
+describe('批量结构层与部分成功', () => {
   it('ref 与 items 同传 / 空 items / 超 20 项 / items 非数组 / 项非对象 → 整批 INVALID 且 results 空', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter);
+    const { tool } = makeRetrieveTool(adapter);
     const bad: unknown[] = [
       { ref: 'h0', items: [{ ref: 'h0' }] },
       { items: [] },
@@ -760,7 +760,7 @@ describe('P3 批量结构层与部分成功（spec §5）', () => {
   it('批量混合结局逐项分列、部分成功不毒化、一份快照', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const { tool, writeCalls } = makeRetrieveTool(adapter);
     const before = adapter.snapshotCalls;
     const value = await runRetrieve(tool, {
       items: [
@@ -792,7 +792,7 @@ describe('P3 批量结构层与部分成功（spec §5）', () => {
   it('未知字段在 execute 层忽略（单与批）', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter);
+    const { tool } = makeRetrieveTool(adapter);
     const single = await runRetrieve(tool, { ref: 'h0', bogus: 1 });
     expect(single.ok).toBe(true);
     const batch = await runRetrieve(tool, { items: [{ ref: 'h0', bogus: 2 }] });
@@ -801,11 +801,11 @@ describe('P3 批量结构层与部分成功（spec §5）', () => {
   });
 });
 
-describe('P3 单 ref 兼容镜像与 B-1 三码（spec §6.1）', () => {
+describe('单 ref 兼容镜像与三码', () => {
   it('单 ref 成功：顶层旧字段不变 + destination/results 增量', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter);
+    const { tool } = makeRetrieveTool(adapter);
     const value = await runRetrieve(tool, { ref: 'h0' });
     expect(value.ok).toBe(true);
     expect(value.content).toBe('ORIGINAL user alpha needle-123');
@@ -817,10 +817,10 @@ describe('P3 单 ref 兼容镜像与 B-1 三码（spec §6.1）', () => {
     expect(value.text).toContain('ORIGINAL user alpha needle-123');
   });
 
-  it('B-1 单 ref 失败三例：顶层三码镜像 results[0] 且文本为 rejected 单行', async () => {
+  it('单 ref 失败三例：顶层三码镜像 results[0] 且文本为 rejected 单行', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter, {
+    const { tool } = makeRetrieveTool(adapter, {
       writeImpl: async () => { throw new Error('disk full'); },
     });
     const unknown = await runRetrieve(tool, { ref: 'h99' });
@@ -847,11 +847,11 @@ describe('P3 单 ref 兼容镜像与 B-1 三码（spec §6.1）', () => {
   });
 });
 
-describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
+describe('toFile 落盘（stub 写入器面）', () => {
   it('全文导出：文件名与落点、内容逐字、回执无 content', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const { tool, writeCalls } = makeRetrieveTool(adapter);
     const value = await runRetrieve(tool, { ref: 'h0', toFile: true });
     expect(value.ok).toBe(true);
     expect(value.destination).toBe('file');
@@ -872,7 +872,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
 
   it('显式窗只写窗且文件名带起止段；bN 入参取 resolvedRef 块号', async () => {
     const adapter = new StubAdapter(snapOf(longEvents()), seqTextsOf(longEvents()));
-    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const { tool, writeCalls } = makeRetrieveTool(adapter);
     const win = await runRetrieve(tool, { ref: 'h0', offset: 10, limit: 5, toFile: true });
     expect(win.ok).toBe(true);
     expect(writeCalls[0].path.endsWith('sess-1-h0-10-15.txt')).toBe(true);
@@ -883,7 +883,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
 
     const events = scenarioEvents();
     const adapter2 = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const t2 = makeRetrieveP3(adapter2);
+    const t2 = makeRetrieveTool(adapter2);
     const byB = await runRetrieve(t2.tool, { ref: 'b1', toFile: true });
     expect(byB.ok).toBe(true);
     expect(t2.writeCalls[0].path.endsWith('sess-1-h2.txt')).toBe(true);
@@ -893,7 +893,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
   it('会话 ID 不合规 / 基为相对路径 → TO_FILE_UNAVAILABLE 且写入器零调用', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const { tool, writeCalls } = makeRetrieveTool(adapter);
     const badSession = { id: 'a/b', header: {} } as any;
     const v1 = await runRetrieve(tool, { ref: 'h0', toFile: true }, execWithSession(badSession));
     expect(v1.ok).toBe(false);
@@ -904,7 +904,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
     expect(v2.code).toBe('TO_FILE_UNAVAILABLE');
     expect(writeCalls).toEqual([]);
 
-    const rel = makeRetrieveP3(new StubAdapter(snapOf(events), seqTextsOf(events)), { cwd: 'relative/path' });
+    const rel = makeRetrieveTool(new StubAdapter(snapOf(events), seqTextsOf(events)), { cwd: 'relative/path' });
     const v3 = await runRetrieve(rel.tool, { ref: 'h0', toFile: true });
     expect(v3.code).toBe('TO_FILE_UNAVAILABLE');
     expect(rel.writeCalls).toEqual([]);
@@ -913,7 +913,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
   it('占键：同批同名后到拒、不占键者放行、写失败首项仍占键', async () => {
     const events = scenarioEvents();
     const mk = (writeImpl?: (p: string, c: string) => Promise<void>) =>
-      makeRetrieveP3(new StubAdapter(snapOf(events), seqTextsOf(events)), { writeImpl });
+      makeRetrieveTool(new StubAdapter(snapOf(events), seqTextsOf(events)), { writeImpl });
 
     const dup = mk();
     const v1 = await runRetrieve(dup.tool, { items: [{ ref: 'h0', toFile: true }, { ref: 'h0', toFile: true }] });
@@ -955,7 +955,7 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
   it('toFile 非布尔逐项拒；inline 项不调用写入器', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool, writeCalls } = makeRetrieveP3(adapter);
+    const { tool, writeCalls } = makeRetrieveTool(adapter);
     const bad = await runRetrieve(tool, { ref: 'h0', toFile: 'x.txt' });
     expect(bad.ok).toBe(false);
     expect(bad.code).toBe('INVALID_RETRIEVE_ARGS');
@@ -965,11 +965,11 @@ describe('P3 toFile 落盘（spec §4，stub 写入器面）', () => {
   });
 });
 
-describe('P3 并发分流与声明面（spec §4.4/§5.1）', () => {
+describe('并发分流与声明面', () => {
   it('isConcurrencySafe 函数形：含真值 toFile 为 false，畸形 args 为 true 不抛', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter);
+    const { tool } = makeRetrieveTool(adapter);
     const fn = (tool as any).isConcurrencySafe as (a: unknown) => boolean;
     expect(typeof fn).toBe('function');
     expect(fn({})).toBe(true);
@@ -984,13 +984,13 @@ describe('P3 并发分流与声明面（spec §4.4/§5.1）', () => {
   it('schema 形态（宽松项 + toFile 布尔声明）与输出字段、描述语义关键词', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveP3(adapter);
+    const { tool } = makeRetrieveTool(adapter);
     const params = tool.parameters as any;
     expect(params.required).toBeUndefined();
     expect(params.properties.items.items.required).toBeUndefined();
-    // 更正（2026-12-14 真机 P3-A）：toFile 必须声明 type:'boolean'——真机 model
+    // 更正（2026-12-14 真机验证）：toFile 必须声明 type:'boolean'——真机 model
     // 面参数按 schema 类型解码，未声明 type 的属性到达 execute 恒为字符串 "true"，
-    // 顶层布尔开关会被 execute 自身的 typeof 校验拒（ACCEPTANCE §2.7 P3-A 行）。
+    // 顶层布尔开关会被 execute 自身的 typeof 校验拒。
     expect(params.properties.items.items.properties.toFile.type).toBe('boolean');
     expect(params.properties.toFile.type).toBe('boolean');
     const out = (tool.output.schema.properties ?? {}) as Record<string, any>;
@@ -1005,14 +1005,14 @@ describe('P3 并发分流与声明面（spec §4.4/§5.1）', () => {
 });
 
 /**
- * P3 Task 4 文案终稿（spec §7 落点三分工）：事实句在工具描述、参数规则在参数
- * 所属面只出现一次。断言为终稿字面子串（较 Task 2 的关键词断言收紧，不放宽）。
+ * 文案终稿（落点三分工）：事实句在工具描述、参数规则在参数
+ * 所属面只出现一次。断言为终稿字面子串（较此前关键词断言收紧，不放宽）。
  */
-describe('P3 Task 4 文案终稿（spec §7）', () => {
+describe('取回文案终稿', () => {
   const mk = () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    return makeRetrieveP3(adapter);
+    return makeRetrieveTool(adapter);
   };
 
   it('retrieve 描述三事实句齐备：先搜后取、批量逐项、ok=false 看 results', () => {
@@ -1061,13 +1061,13 @@ describe('P3 Task 4 文案终稿（spec §7）', () => {
   });
 });
 
-// ── P3 Task 3：默认写入器真 fs（原子替换 / 覆盖 / 托管目录零越界）────────────
+// ── 取回工效：默认写入器真 fs（原子替换 / 覆盖 / 托管目录零越界）────────────
 
 const isPosix = (): boolean => (globalThis as any).process?.platform !== 'win32';
 
 /** 临时根：系统 tmp 下唯一目录，用例内外均清理（AGENTS.md：临时测试用完即删）。 */
 async function withTempRoot(fn: (root: string) => Promise<void>): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), 'p3-retrieve-')) as string;
+  const root = await mkdtemp(join(tmpdir(), 'retrieve-')) as string;
   try {
     await fn(root);
   } finally {
@@ -1075,7 +1075,7 @@ async function withTempRoot(fn: (root: string) => Promise<void>): Promise<void> 
   }
 }
 
-describe('P3 Task 3 真 fs：默认写入器（spec §4.2 原子替换）', () => {
+describe('真 fs 默认写入器（原子替换）', () => {
   it('全文导出：托管目录递归创建、内容逐字、无 .tmp 残留、根下零新增', async () => {
     await withTempRoot(async (root) => {
       const name = retrieveFileName('sess-1', 'h0', null) as string;
@@ -1143,7 +1143,7 @@ describe('P3 Task 3 真 fs：默认写入器（spec §4.2 原子替换）', () =
     await withTempRoot(async (root) => {
       const events = scenarioEvents();
       const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-      const { tool } = makeRetrieveP3(adapter, { cwd: root, realWriter: true });
+      const { tool } = makeRetrieveTool(adapter, { cwd: root, realWriter: true });
       const value = await runRetrieve(tool, { ref: 'h0', toFile: true });
 
       const expected = join(root, RETRIEVE_MANAGED_DIR, 'sess-1-h0.txt');

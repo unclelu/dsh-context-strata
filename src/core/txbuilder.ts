@@ -1,21 +1,21 @@
 /**
- * 纯事务构建器（设计 §4.2/§5.2/§5.3/§8.1/§9；Task 8）。
+ * 纯事务构建器。
  *
- * 职责边界（§4.2 定案）：由不可变快照与已通过校验门（G1–G9）的区间构建
+ * 职责边界（定案）：由不可变快照与已通过校验门管线（见 gates.ts 文件头九门列举）的区间构建
  * 四连载荷，落盘动作只在编排层调用 adapter。本文件零宿主 import、零熵、
  * 无副作用：compactionId 经注入工厂获得（唯一铸造出口是 adapter
  * `mintStrataCompactionId()`，编排层绑定注入，纯层不铸 id），工厂按
  * **落盘序（surface 位置倒序）**调用，故后区间 id 先铸——回执按 rangeIndex
  * 升序重排不受影响。
  *
- * 定案登记（设计未逐字写死、本任务定死并由测试锁定）：
- * - `sourceEventSeqs` 用 **shadowed-only** 拼法（= span 全节点 seq，§5.2/§9.3
- *   字面口径）：纯构建没有宿主 base-seq 面可预测批内未落盘事件的 seq，
+ * 定案登记（未逐字写死、本模块定死并由测试锁定）：
+ * - `sourceEventSeqs` 用 **shadowed-only** 拼法（= span 全节点 seq）：
+ *   纯构建没有宿主 base-seq 面可预测批内未落盘事件的 seq，
  *   原生拼法 `[startSeq, summarySeq, ...shadowed]` 不可构造；shadowed-only
- *   经 S1/S11 探针验证宿主接受，且 tier 派生（§5.4）对不存在 seq 本就忽略。
+ *   经直接写事务通道探针与多事务下降序批量探针验证宿主接受，且 tier 派生对不存在 seq 本就忽略。
  * - topic 标题行：`topic` trim 后非空时，摘要文本 = `# {topic.trim()}\n\n{summary}`
  *   （单 text 块）；空白/缺省 topic 不加行；summary 原文不 trim。
- * - 取回定位索引（retrieval-index 设计 §5.1，双文本分流）：纯模型摘要只入
+ * - 取回定位索引（双文本分流）：纯模型摘要只入
  *   `compaction/summary` 事件；检查点 content = 纯摘要 + 插件索引行后缀
  *   `\n\n[originals: <显示文本> · context_retrieve]`（显示文本按连续段分组）；
  *   两份文本各一份独立拷贝（宿主 `createUserMessage` 深冻结其 content，
@@ -23,14 +23,14 @@
  *   tests/host-contract/retrieval-index-contract.test.ts 探针证实。
  *   `historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确集合）；
  *   桥无条目 → 空集 → 不附索引行、事务照常落盘（fail-open 于索引）。
- * - 计量（§5.3）：`shadowedTokenCount` = span 块 tokens 和（gross 口径）；
+ * - 计量：`shadowedTokenCount` = span 块 tokens 和（gross 口径）；
  *   `summaryTokens` = 核心 `estimateNodeTokens(检查点实际文本)`（含索引行，
- *   ceil(len/4) 占位口径，真宿主计量在 adapter 侧，纯层不可得，实现局限登记报告；
- *   G6 门只判模型入参摘要，与计量刻意不同源）；`net = gross − summaryTokens`
+ *   ceil(len/4) 占位口径，真宿主计量在 adapter 侧，纯层不可得，实现局限登记；
+ *   摘要成色门只判模型入参摘要，与计量刻意不同源）；`net = gross − summaryTokens`
  *   不钳位（摘要长于源时为负，如实呈现膨胀量）。
  * - 前置条件：本函数不重跑门（编排层保证已过门）；区间不可解析/inverted/空 span
  *   抛 `TxBuildError{INVALID_RANGE, retryable:true}`；route 缺失（快照无 route 或
- *   provider/model 空白）抛 `TxBuildError{NO_ROUTE, retryable:false}`（§9 取值链
+ *   provider/model 空白）抛 `TxBuildError{NO_ROUTE, retryable:false}`（取值链
  *   双缺失整批拒、禁止伪造路由）；两者都在任何工厂调用之前检出。
  */
 import { estimateNodeTokens } from './projection.js';
@@ -43,19 +43,19 @@ import type {
   SurfaceBlockId,
 } from './types.js';
 
-/** 纯文本内容块（四连载荷的文本单元；宿主消息组装在入口层，§4.2 M-8）。 */
+/** 纯文本内容块（四连载荷的文本单元；宿主消息组装在入口层，宿主类型只在入口/适配边界构造）。 */
 export interface TextContentBlock {
   type: 'text';
   text: string;
 }
 
-/** `compaction/start` 载荷（turn = 当前 open turn，两轮间 null，§9）。 */
+/** `compaction/start` 载荷（turn = 当前 open turn，两轮间 null）。 */
 export interface CompactionStartPayload {
   compactionId: string;
   turn: number | null;
 }
 
-/** `compaction/summary` 载荷（§9 第 2 项；无 rawOutput/llmStreamCall） */
+/** `compaction/summary` 载荷（无 rawOutput/llmStreamCall） */
 export interface CompactionSummaryPayload {
   compactionId: string;
   summary: TextContentBlock[];
@@ -73,7 +73,7 @@ export interface CheckpointPayload {
   surfaceOp: { op: 'replace'; startSeq: number; endSeq: number };
 }
 
-/** `compaction/end` 载荷（turn 与 start 同源同值，§9 第 4 项）。 */
+/** `compaction/end` 载荷（turn 与 start 同源同值）。 */
 export interface CompactionEndPayload {
   compactionId: string;
   turn: number | null;
@@ -116,7 +116,7 @@ export interface TxBuildOptions {
 }
 
 /**
- * 纯构建失败（结构化越界，§4.1 规则 3）：`code`/`retryable` 由编排层原样映射
+ * 纯构建失败（结构化越界）：`code`/`retryable` 由编排层原样映射
  * 进工具回执，不吞成内部错误。`NO_ROUTE` retryable=false（快照路由面缺失须
  * 先修复会话头/agent 配置）；`INVALID_RANGE` retryable=true（重取快照后重提）。
  */
@@ -133,9 +133,9 @@ export class TxBuildError extends Error {
 }
 
 /**
- * 摘要文本组装（§8.1 topic 标题行定案，见文件头）：topic trim 非空时以
+ * 摘要文本组装（topic 标题行定案，见文件头）：topic trim 非空时以
  * `# {topic}\n\n` 冠于摘要头部；summary 原样保留（不 trim）。
- * 非字符串入参（运行时脏数据）按缺省/空处理——成色归 G6，组装只做安全降级。
+ * 非字符串入参（运行时脏数据）按缺省/空处理——成色归摘要成色门，组装只做安全降级。
  */
 export function assembleSummaryText(range: CompressRangeInput): string {
   const summary = typeof range.summary === 'string' ? range.summary : '';
@@ -150,7 +150,7 @@ function historyNumber(id: HistoryBlockId): number {
 }
 
 /**
- * 索引行拼装单源（P2 §5.1）:refsText 非空时在文本尾附 `\n\n[originals: … · context_retrieve]`，
+ * 索引行拼装单源：refsText 非空时在文本尾附 `\n\n[originals: … · context_retrieve]`，
  * 空集原样返回（fail-open 于索引口径不变）。compress 与 lifecycle 双路共用此一拼法。
  */
 function appendRetrievalIndex(text: string, refsText: string): string {
@@ -164,7 +164,7 @@ function appendRetrievalIndex(text: string, refsText: string): string {
 const RETRIEVAL_INDEX_SUFFIX = /\n\n\[originals: [^\]]* · context_retrieve\]$/;
 
 /**
- * 剥除尾部恰一段取回索引行（P2 §5.1 单源：compress 落盘拼装的逆操作，restore
+ * 剥除尾部恰一段取回索引行（单源：compress 落盘拼装的逆操作，restore
  * 取回原文时据此去行）。无 `\n\n` 前缀命中、索引形态不在尾部、或无后缀时原样返回；
  * 正文以 `[originals: …]` 形态结尾但无 `\n\n` 前缀者不剥（拼装恒带双换行前缀）。
  */
@@ -173,7 +173,7 @@ export function stripRetrievalIndexSuffix(text: string): string {
 }
 
 /**
- * 被压 span 命中的 history 块精确集合（retrieval-index 设计 §5.1）：对 span 内
+ * 被压 span 命中的 history 块精确集合：对 span 内
  * 每块取快照桥条目并集，按 `historyBlocks` 下标排序去重。桥无条目的块跳过
  * （空桥 → 空集，调用方据此降级不附索引行）；桥中出现但 historyBlocks 里找不到
  * 的 id 置于末尾按数值序（防御口径，生产快照不应出现）。
@@ -200,7 +200,7 @@ export function historyIdsForSpan(
 }
 
 /**
- * 集合显示文本（retrieval-index 设计 §5.1）：排序后按连续段分组——单块写 `hN`、
+ * 集合显示文本：排序后按连续段分组——单块写 `hN`、
  * 连续段（≥2）写 `hX..hY`、多段以 `, ` 连接；空集合返回空串。范围记法只允许
  * 表示精确连续集合，绝不吞入间隔块。非 `hN` 形态的 id 原样附在末尾（防御）。
  */
@@ -255,7 +255,7 @@ function resolveRange(snapshot: Snapshot, range: CompressRangeInput, rangeIndex:
 }
 
 /**
- * 双缺失 route 拒绝（§9 取值链）：快照 route 缺失或 provider/model 空白 → NO_ROUTE。
+ * 双缺失 route 拒绝：快照 route 缺失或 provider/model 空白 → NO_ROUTE。
  * 编排层正常路径下快照 route 与 adapter `getRoute` 同源（定义即 `getSnapshot().route`）。
  */
 function requireRoute(snapshot: Snapshot): { provider: string; model: string } {
@@ -301,7 +301,7 @@ function mintCompactionIdOrThrow(
 
 /**
  * 构建全部区间四连载荷（**落盘序倒序**：后区间先落盘，前区间 replace 不移位
- * 后区间 span，§8.1 第 3 项插件纪律）。
+ * 后区间 span）。
  *
  * 前置：ranges 已过 `runGates`（本函数不重跑门）；`snapshot.route` 须在（否则
  * NO_ROUTE）。入参不被改写；返回载荷的数组均为拷贝，与快照块 seqs 无别名。
@@ -372,7 +372,7 @@ export function buildTransactions(
 }
 
 /**
- * 单块生命周期事项（P2 §5.2）：规划层（Task 4）产出、构建层消费的最小形状。
+ * 单块生命周期事项：规划层产出、构建层消费的最小形状。
  * `summaryText` 为 summary 事件纯文本，`checkpointText` 为检查点实文（已含
  * 调用方拼好的索引行后缀，构建器不重拼）；`historyBlockIds` 为该块命中的
  * history 精确集合（回执原文定位同源真值）。`action` 仅作编排标注，构建器

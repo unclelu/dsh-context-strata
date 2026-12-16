@@ -1,10 +1,10 @@
 /**
- * 文案资源（设计 §7）：宿主无 i18n 通道面，静态 section 与 nudge/status
+ * 文案资源：宿主无 i18n 通道面，静态 section 与 nudge/status
  * 两版文案（zh/en）由本文件提供，`promptLocale` 配置选择
  * （`auto` 读进程 locale，读不到回退 en）。
  *
  * 本文件只放纯字符串资源（无宿主 import），渲染拼装在 core/render.ts。
- * §7 纪律：常驻 section 只放四类不变文本（哲学/工具用法/摘要规范/恢复面），
+ * 纪律：常驻 section 只放四类不变文本（哲学/工具用法/摘要规范/恢复面），
  * 动态数字一律不进 system prompt。
  */
 import type { PluginConfig } from '../config.js';
@@ -20,7 +20,7 @@ export interface NudgeTexts {
   pressureLabel: string;
   windowLabel: string;
   percentLabel: string;
-  /** 候选头行（P1 §7.2）：整段语义与「勿与相邻候选合并」同行。 */
+  /** 候选头行：整段语义与「勿与相邻候选合并」同行。 */
   candidateHeader: string;
   /** 候选行模板：{i}/{range}/{blocks}/{tokens}/{composition}/{notes}。 */
   candidateLine: string;
@@ -35,7 +35,7 @@ export interface NudgeTexts {
   excludedHard: string;
   excludedSoft: string;
   excludedUnknown: string;
-  /** 退休指针排除分句（P2 §7.2，{blocks}/{tokens}）：retired 桶 >0 时出现在排除行。 */
+  /** 退休指针排除分句（{blocks}/{tokens}）：retired 桶 >0 时出现在排除行。 */
   excludedRetired: string;
   excludedSmall: string;
   excludedTerminal: string;
@@ -49,7 +49,7 @@ export interface NudgeTexts {
   intentAdvisory: string;
   /** 指令口吻首行（directive）。 */
   intentDirective: string;
-  /** 子会话续接事实行（P1，2026-12-16）：仅子会话每次提醒渲染（subagentChild），不分档。 */
+  /** 子会话续接事实行（2026-12-16）：仅子会话每次提醒渲染（subagentChild），不分档。 */
   subagentResumeLine: string;
   /** 无候选三源①：真无候选。 */
   noCandidatesNone: string;
@@ -61,13 +61,13 @@ export interface NudgeTexts {
   summaryFloorHint: string;
   /** 逐候选摘要下限项（{i}/{chars}）。 */
   summaryFloorItem: string;
-  /** 检查点退休建议行（P2 §5 L2，{items} = 建议块列表串）。 */
+  /** 检查点退休建议行（{items} = 建议块列表串）。 */
   checkpointRetireHint: string;
   /** 退休建议溢出收尾（{n} = 未列出个数）。 */
   checkpointRetireOverflow: string;
-  /** 最新检查点重写建议行（P2 §5 L2，{block}/{tokens}）。 */
+  /** 最新检查点重写建议行（{block}/{tokens}）。 */
   checkpointRewriteHint: string;
-  /** 纪律尾句（仅 advisory 档，§7.2 恒有行）。 */
+  /** 纪律尾句（仅 advisory 档；恒有行）。 */
   adviceLine: string;
   effectiveHint: string;
   tokensUnit: string;
@@ -87,26 +87,26 @@ export interface StatusTexts {
   blocksLabel: string;
   compressibleLabel: string;
   protectedTailLabel: string;
-  /** 块表小节标题（B1：status 直接列出块表并标注保护级别）。 */
+  /** 块表小节标题（status 直接列出块表并标注保护级别）。 */
   blockTableLabel: string;
   /** 硬保护标记（standing / 最新检查点，不可 force）。 */
   hardProtectedMark: string;
   /** 软保护标记（尾区最近 K 块，可 force）。 */
   softProtectedMark: string;
   /**
-   * 被取代标记（`latest-only` 键的旧 standing 块，standing 分级设计 §4.5）：
+   * 被取代标记（`latest-only` 键的旧 standing 块，standing 分级）：
    * 可压、无任何保护，但语义上是「已被同组新块取代」而非普通块。
    */
   supersededMark: string;
-  /** 退休检查点标记（P2 §7.2，块表行优先序最高，高于 tier 标记）。 */
+  /** 退休检查点标记（块表行优先序最高，高于 tier 标记）。 */
   retiredMark: string;
-  /** 不可压标记（unknown 块行尾；P1 起归 status 块表单源）。 */
+  /** 不可压标记（unknown 块行尾；归 status 块表单源）。 */
   uncompressibleMark: string;
-  /** 检查点 tier 标签（`tier=N`；P1 起归 status 块表单源）。 */
+  /** 检查点 tier 标签（`tier=N`；归 status 块表单源）。 */
   tierLabel: string;
   /** 更早检查点折叠行（{n} = 折叠个数）。 */
   collapsedCheckpoints: string;
-  /** 退休指针单列分句（{n} = 退休指针数；relevant 档表尾单列时出现，P2 §7.2）。 */
+  /** 退休指针单列分句（{n} = 退休指针数；relevant 档表尾单列时出现）。 */
   collapsedRetired: string;
   /** 状态摘要区退休行（{blocks}/{tokens}：块数与指针 tokens 合计，>0 时出现）。 */
   retiredSummary: string;
@@ -121,11 +121,11 @@ export interface StatusTexts {
   lockFree: string;
   lockActive: string;
   lockOrphan: string;
-  /** nudge 判定日志段标题（P1 §6.5，B7；`nudgeLog:true` 时渲染最近数条）。 */
+  /** nudge 判定日志段标题（`nudgeLog:true` 时渲染最近数条）。 */
   nudgeLogLabel: string;
 }
 
-/** 字段缺失标记（§8.2）：两语言同字面 `unknown`，不编造数值。 */
+/** 字段缺失标记：两语言同字面 `unknown`，不编造数值。 */
 export const UNKNOWN_TEXT = 'unknown';
 
 export interface PromptTexts {
@@ -340,7 +340,7 @@ const EN: PromptTexts = {
 export const PROMPT_TEXTS: Record<PromptLocale, PromptTexts> = { zh: ZH, en: EN };
 
 /**
- * 解析 locale 设置（§7）：显式 zh/en 直选；`auto` 读进程 locale
+ * 解析 locale 设置：显式 zh/en 直选；`auto` 读进程 locale
  * （LANG/LC_ALL/LANGUAGE 或 Intl），zh* → zh，其余/读不到 → en。
  * 纯读全局环境，不 import 宿主；读失败 fail-safe 到 en。
  */

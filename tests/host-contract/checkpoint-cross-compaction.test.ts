@@ -1,6 +1,6 @@
 /**
- * S3 — our checkpoint under native cross-compaction.
- * §13.2 Then: a checkpoint written by our direct-write transaction is
+ * Our checkpoint under native cross-compaction.
+ * Then: a checkpoint written by our direct-write transaction is
  * successfully shadowed by native BasicCompactionEngine.compactRegion
  * (stubbed summarizer — zero real model calls).
  */
@@ -19,16 +19,16 @@ import {
   seqOf,
 } from './harness.js';
 
-describe('S3 native compactRegion across our checkpoint', () => {
+describe('Native compactRegion across our checkpoint', () => {
   it('shadows our checkpoint node and records a native transaction', async () => {
-    const { host, session } = await createProbeSession('s3-cross');
+    const { host, session } = await createProbeSession('cross-compact');
     appendSystem(session);
     appendRequestHeader(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex1 = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
 
     const ours = appendOurTransaction(session, host, {
-      compactionId: 'probe-s3-ours',
+      compactionId: 'probe-ours',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       turn: 0,
       summaryText: 'our strata summary',
@@ -36,7 +36,7 @@ describe('S3 native compactRegion across our checkpoint', () => {
     const ourCheckpointSeq = seqOf(ours[2]);
     expect(host.isCompactCheckpointSource(ours[2].data.source)).toBe(true);
 
-    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' A2' });
+    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' assistant-two' });
     const seqBeforeNative = session.seq;
     expect([...session.surface.nodes]).toEqual([0, ourCheckpointSeq, ex2.userSeq, ex2.assistantSeq]);
 
@@ -54,7 +54,7 @@ describe('S3 native compactRegion across our checkpoint', () => {
     expect(result.shadowedSeqs).toContain(ex2.userSeq);
     expect(result.shadowedRange).toEqual({ start: ourCheckpointSeq, end: ex2.assistantSeq });
     expect(String(result.compactionId)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-    expect(String(result.compactionId)).not.toBe('probe-s3-ours');
+    expect(String(result.compactionId)).not.toBe('probe-ours');
 
     // exactly one native transaction appended after our transaction, contiguous
     const appended = session.snapshotEvents().slice(seqBeforeNative);

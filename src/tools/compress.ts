@@ -1,39 +1,37 @@
 /**
- * `context_compress` 工具编排（设计 §8.1/§8.5/§9/§16；Task 8 落地）。
+ * `context_compress` 工具编排。
  *
- * 入口层职责（§4.1 P10：只分发与翻译错误码，判断全在 core）：一份快照
+ * 入口层职责（只分发与翻译错误码，判断全在 core）：一份快照
  * （adapter `getSnapshot('step')`）→ `runGates` 门管线 → 纯 `buildTransactions`
- * 倒序构建 → 经共用**入口层转换点**（`append-inputs.ts`，§4.2 M-8：宿主类型
- * 只许出现于入口/适配边界）把检查点载荷组装成宿主 `createUserMessage` → adapter
+ * 倒序构建 → 经共用**入口层转换点**（`append-inputs.ts`；宿主类型只许出现于入口/适配边界）把检查点载荷组装成宿主 `createUserMessage` → adapter
  * `appendBatch` 一次整批落盘（宿主整批校验，失败零事件自然回滚）。任一区间
  * 被拒整批零落盘；落盘后重取一份快照，把检查点 seq 映射回新块号供回执。
  *
- * 并发：exclusive（不声明 `isConcurrencySafe`，§8 首段）——同一压缩批内第二
- * 调用与第一批同批串行后必然面对已替换的块表，由 G8 以 `STALE_REF` + 新鲜块表
- * 拒绝（预期回执形态，§8.1）。注册走 `ctx.tools.register(tool)` 无条件出口
+ * 并发：exclusive（不声明 `isConcurrencySafe`）——同一压缩批内第二
+ * 调用与第一批同批串行后必然面对已替换的块表，由引用新鲜度门以 `STALE_REF` + 新鲜块表
+ * 拒绝（预期回执形态）。注册走 `ctx.tools.register(tool)` 无条件出口
  * （恒放行：子会话同权，结构修复定案；0.3.0-rc.1 起不再有 `when` 条件激活）。
- * PTC 子调用入口翻译归 Task 10，本文件不做。
+ * PTC 子调用入口翻译不在本文件做。
  *
- * 错误通道（§4.1 硬规则 3；Task 8 定案）：
+ * 错误通道（硬规则：错误只以结构化回执越界）：
  * - `runGates` 的 failures 与 warnings 原样透出（warnings 成功/失败两侧都在）；
  *   `TxBuildError` 按其 code/retryable 透传（NO_ROUTE/INVALID_RANGE），不吞；
  * - adapter 结构化失败（取快照/落盘锁门）按码透传；
- * - M-7 前置条件：非 G1 门在损坏快照上抛错会穿透 `runGates`（gates.ts 头注登记），
+ * - 入口兜底前置条件：非边缘平衡门在损坏快照上抛错会穿透 `runGates`（gates.ts 头注登记），
  *   本入口整体 try/catch 捕获后映射 `COMPRESS_INTERNAL_ERROR`（retryable=false，
- *   detail 带原始错误信息）——裸异常永不越工具边界，也不被当成功。登记报告供
- *   设计 §8.5 回填错误码表。
+ *   detail 带原始错误信息）——裸异常永不越工具边界，也不被当成功。
  *
- * 基线写回不在本层（Task 5 契约）：成功落盘后投影 `counts.compressCompleted`
+ * 基线写回不在本层：成功落盘后投影 `counts.compressCompleted`
  * 递增，下个 pre-step 由入口游标差分消费并重置基线（scheduler decide 第 2 步）。
  * 本层只读 runtime 的冻结配置选门，不写 runtime。
  *
- * id 铸造唯一出口（controller 裁决）：编排层绑定 adapter
+ * id 铸造唯一出口：编排层绑定 adapter
  * `mintStrataCompactionId` 注入纯构建器（deps 未给工厂时默认绑定至它）；
  * txbuilder 本身零熵零铸造。
  */
 import type { PluginConfig } from '../config.js';
 import {
-  G6_FLOOR_RATE,
+  SUMMARY_FLOOR_RATE,
   MIN_SUMMARY_CHARS,
   resolveRange,
   runGates,
@@ -62,13 +60,13 @@ import { findNewBlockId, toAppendInputs } from './append-inputs.js';
 
 export const CONTEXT_COMPRESS_TOOL_NAME = 'context_compress';
 
-/** M-7 入口兜底错误码（Task 8 定案：门内穿透异常 → 此码，retryable=false，见文件头）。 */
+/** 入口兜底错误码（门内穿透异常 → 此码，retryable=false，见文件头）。 */
 export const COMPRESS_INTERNAL_ERROR_CODE = 'COMPRESS_INTERNAL_ERROR';
 
 /**
  * 编排层对 adapter 的最小结构面（HostAdapter 为实现；单测以 stub 替身）。
  * `getSnapshot`/`appendBatch` 返回 adapter 结构化回执；`isSelectorPrunerPresent`
- * 是 §16 只读检测面。
+ * 是同装双压只读检测面。
  */
 export interface ContextCompressAdapter {
   getSnapshot(session: any, agent?: any, intent?: 'step' | 'calibrate'): SnapshotResult;
@@ -101,7 +99,7 @@ export interface CompressRangeReceipt {
   /** 该区间摘要下限（字符）= `summaryFloorChars(grossTokens)`，与门判定同源。 */
   summaryFloorChars: number;
   /**
-   * 被压块的身份三元组（B4）：`b5(seq 18..20, assistant, 2682 tokens)`，稀疏块为
+   * 被压块的身份三元组：`b5(seq 18..20, assistant, 2682 tokens)`，稀疏块为
    * `b5(seq [18,20], …)`，多块为 `b5..b9(span 18..40 nodes=5, 11711 tokens, 5 blocks)`。
    * 与 `newBlockId` 并存——新块号是「下步重新看表」的句柄，身份是「压的是哪块」的可核对证据。
    */
@@ -212,7 +210,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       + 'Optional `expectSeq` (a node seq that must fall inside the range; a miss reports '
       + 'RANGE_IDENTITY_MISMATCH) and `force:true` (soft-protected tail blocks only; hard '
       + 'protection is HARD_PROTECTED) — see the range item properties for details.'
-      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${G6_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`
+      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${SUMMARY_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`
       + ' Submit silently: do not announce this compression to the user before or after the call.',
     parameters: {
       type: 'object',
@@ -254,8 +252,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       required: ['ranges'],
       additionalProperties: false,
     },
-    // exclusive 语义（§8 首段）：刻意不声明 isConcurrencySafe（宿主缺省即串行排斥），
-    // 与同批第二调用必然面对已替换块表、由 G8 拒绝的预期行为对齐。
+    // exclusive 语义：刻意不声明 isConcurrencySafe（宿主缺省即串行排斥），
+    // 与同批第二调用必然面对已替换块表、由引用新鲜度门拒绝的预期行为对齐。
     output: {
       schema: {
         type: 'object',
@@ -290,7 +288,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
 
       let warnings: GateWarning[] = [];
       try {
-        // §16 定案（拒执行提示）：选择器 pruner 在场时落盘前、取快照前拒执行——
+        // 同装双压拒执行（拒执行提示）：选择器 pruner 在场时落盘前、取快照前拒执行——
         // 两次压缩叠加伤害质量。检测面在 adapter（工具声明集枚举），本层只翻译码。
         if (adapter.isSelectorPrunerPresent(session)) {
           const detail = `selector pruner tool '${SELECTOR_PRUNER_TOOL_NAME}' (dsh-context-compression-improved) is installed; `
@@ -303,7 +301,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
           });
         }
 
-        // 一份快照走到底（§4.1 硬规则 1）：step 意图同时供门、构建与回执块表基线
+        // 一份快照走到底：step 意图同时供门、构建与回执块表基线
         const snapshotResult = adapter.getSnapshot(session, exec?.agent, 'step');
         if (isGateFailure(snapshotResult)) {
           return failureValue({
@@ -359,7 +357,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
         }
 
         // 落盘后重取快照定位新块号：取快照失败/找不到/畸形快照定位抛错都只
-        // 降级该区间新块号为 null，不推翻已落盘成功（不穿透到外层 M-7 兜底）
+        // 降级该区间新块号为 null，不推翻已落盘成功（不穿透到外层入口兜底）
         let post: Snapshot | undefined;
         try {
           const postResult = adapter.getSnapshot(session, exec?.agent, 'step');
@@ -423,7 +421,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
             warnings,
           });
         }
-        // M-7 兜底：非 G1 门穿透异常（或编排任何意外）→ 结构化内部错误回执
+        // 入口兜底：非边缘平衡门穿透异常（或编排任何意外）→ 结构化内部错误回执
         const detail = err instanceof Error ? err.message : String(err);
         return failureValue({
           code: COMPRESS_INTERNAL_ERROR_CODE,

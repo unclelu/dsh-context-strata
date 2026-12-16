@@ -1,22 +1,22 @@
 /**
- * Task 6 — HostAdapter 五动作契约测试（设计 §4.2）+ 七项既往义务探针落地。
+ * HostAdapter 五动作契约测试 + 七项既往义务探针落地。
  *
  * 真实宿主模块（harness 装配）+ FakeLlm（零真实模型调用）：
  * - 五动作：getSnapshot（step/calibrate 双口径、route 单源）/ appendBatch（锁门
- *   LOCKED/ORPHAN_START）/ injectNudge（S5 落点语义、strata-nudge source）/
+ *   LOCKED/ORPHAN_START）/ injectNudge（投递落点语义、strata-nudge source）/
  *   getRoute（快照单源）/ registerProjectionUnit（stateOf 读取面）。
- * - M1：锚点缺失 → adapter 捕获结构化 GateResult（stub handle 直抛
+ * - 锚点缺失 → adapter 捕获结构化 GateResult（stub handle 直抛
  *   ProjectionAnchorError 锁定catch 路径；reducer 层抛错由 core 测试锁定）。
- * - M4：块 tokens == 宿主 estimateMessage(deriveEventMessage(node)) 口径，
+ * - 块 tokens == 宿主 estimateMessage(deriveEventMessage(node)) 口径，
  *   非 ceil(len/4) 占位（判别用例：8 字符文本 宿主 10 vs 占位 2）。
- * - M5：节点资格由宿主 surface eligibility 定案——非 eligible 未知 type
+ * - 节点资格由宿主 surface eligibility 定案——非 eligible 未知 type
  *   （含带 surfaceOp 者）不成节点；eligible 未知类型经谓词注入译 unknown
  *   （翻译契约直测 + 真实 developer/checkpoint 分流）。
- * - M-1：计数器贯通（reducer 累计 → Snapshot.counts → 入口游标差分 → decide
+ * - 计数器贯通（reducer 累计 → Snapshot.counts → 入口游标差分 → decide
  *   增量恰一次消费；真实 agent 栈多步驱动，中间态由观察者监听采样）。
- * - M-2：投递步排除（S5 落点：pre-step 投递次步可见，投递步的模型步完成
+ * - 投递步排除（投递落点：pre-step 投递次步可见，投递步的模型步完成
  *   不记 defer；中间态 streak 采样判别）。
- * - I-2：nativeCompressCompleted 只重锚基线、不清 streak/pending。
+ * - nativeCompressCompleted 只重锚基线、不清 streak/pending。
  * - 义务 7（结构修复后翻面）：fork 子会话（isSeeded）投影重放与父一致、工具
  *   可见；subagent 会话（origin:'subagent'）同权——工具可见 + pre-step 正常
  *   调度（2026-12-11 用户定案反转旧排除定案）。
@@ -84,7 +84,7 @@ async function makeAdapterOnMeterStack() {
 }
 
 describe('HostAdapter five actions (meter stack, detached sessions)', () => {
-  it('getSnapshot: blocks/meter/route/counts; M4 host-caliber block tokens; calibrate uses measure()', async () => {
+  it('getSnapshot: blocks/meter/route/counts; host-caliber block tokens; calibrate uses measure()', async () => {
     const { host, adapter, meter, dispose } = await makeAdapterOnMeterStack();
     try {
       const { session } = await createProbeSession('t6-basic');
@@ -102,12 +102,12 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       // route 单源：requestHeader 优先于 agent.options
       expect(snap.route).toEqual({ provider: 'probe-provider', model: 'probe-model' });
       expect(adapter.getRoute(session, { options: { provider: 'agent-p', model: 'agent-m' } } as never)).toEqual(snap.route);
-      // M-1 计数：两次 assistant/message = 2 个模型步完成
+      // 计数：两次 assistant/message = 2 个模型步完成
       expect(snap.counts.modelStepsCompleted).toBe(2);
       expect(snap.counts.compressCompleted).toBe(0);
       expect(snap.counts.nativeCompressCompleted).toBe(0);
 
-      // M4：块 tokens 与宿主 estimateMessage(deriveEventMessage(node)) 逐块一致
+      // 块 tokens 与宿主 estimateMessage(deriveEventMessage(node)) 逐块一致
       const sessionMod = await loadHostModule('dsh-session/lib/index.js');
       const bySeq = new Map<number, any>(session.snapshotEvents().map((e: any) => [e.seq as number, e]));
       for (const block of snap.surfaceBlocks) {
@@ -128,7 +128,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       expect(snap.meter.calibrateTokens).toBeUndefined();
       // 差值断言：measure 含系统头、step 面为投影表面，两口径数值分家
       expect(Number(calibrated.meter.calibrateTokens)).toBeGreaterThan(Number(snap.meter.stepTokens));
-      probeLog('[T6] getSnapshot ok: blocks=', snap.surfaceBlocks.map((b) => `${b.id}:${b.kind}:${b.tokens}`).join(' '),
+      probeLog('getSnapshot ok: blocks=', snap.surfaceBlocks.map((b) => `${b.id}:${b.kind}:${b.tokens}`).join(' '),
         'step=', snap.meter.stepTokens, 'calibrated=', calibrated.meter.calibrateTokens);
     } finally {
       await dispose();
@@ -172,7 +172,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       expect(locked).toMatchObject({ ok: false, code: 'LOCKED' });
       expect(session.seq).toBe(seqBefore);
 
-      // turn 关闭后未闭合 start -> ORPHAN_START（G4）
+      // turn 关闭后未闭合 start -> ORPHAN_START（事务锁门）
       append1(session, ['turn/end', { turn: 0 }]);
       const orphan = adapter.appendBatch(session, [
         ['user/message', host.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'also must not land' }] }), { surfaceOp: 'append' }],
@@ -225,13 +225,13 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       expect(snap.counts.compressCompleted).toBe(1);
       expect(snap.counts.nativeCompressCompleted).toBe(1);
       expect(snap.lock).toEqual({});
-      probeLog('[T6] counts after plugin+native+failed:', JSON.stringify(snap.counts));
+      probeLog('counts after plugin+native+failed:', JSON.stringify(snap.counts));
     } finally {
       await dispose();
     }
   });
 
-  it('M1: 投影锚点缺失穿过 adapter 时回结构化 GateResult（非错误块表）', async () => {
+  it('投影锚点缺失穿过 adapter 时回结构化 GateResult（非错误块表）', async () => {
     const { ctx, dispose } = await makeAdapterOnMeterStack();
     try {
       const { session } = await createProbeSession('t6-anchor');
@@ -250,13 +250,13 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
-  it('Minor-B(Task7): session.append 抛 ProjectionAnchorError 直调 appendBatch 归 PROJECTION_ANCHOR_MISSING', async () => {
+  it('session.append 抛 ProjectionAnchorError 直调 appendBatch 归 PROJECTION_ANCHOR_MISSING', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
       const { session } = await createProbeSession('t7-append-anchor');
       appendSystem(session);
       // stub 写口：锁门放行（真实 handle、无锁）后 session.append 抛投影锚点错误，
-      // 锁定 Minor-3 对称归类（adapter 第二段 catch）不回退为 APPEND_FAILED/裸抛。
+      // 锁定对称归类（adapter 第二段 catch）不回退为 APPEND_FAILED/裸抛。
       (session as any).append = () => { throw new ProjectionAnchorError(9, 99, 98); };
       const res = adapter.appendBatch(session, [
         ['user/message', host.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'must not land' }] }), { surfaceOp: 'append' }],
@@ -267,7 +267,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
-  it('M5: 翻译契约——非 eligible 未知 type 不成节点，已知分流（developer/checkpoint/tool-result）正确', async () => {
+  it('翻译契约——非 eligible 未知 type 不成节点，已知分流（developer/checkpoint/tool-result）正确', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
       // 纯翻译契约（真实宿主事件形状的受控样本）：vendor/message 非 eligible，
@@ -344,7 +344,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(bare(85, userMsg([{ kind: 'agent-instructions' }])).nodeKind).toBe('user');
   });
 
-  it('standing key 透传（standing 分级设计 §4.1/§4.3）：按 source.kind/form/baseline 派生，非 standing 不带键', () => {
+  it('standing key 透传：按 source.kind/form/baseline 派生，非 standing 不带键', () => {
     const tr = (seq: number, source: unknown) => translateSessionEvent({
       seq, type: 'user/message',
       data: { role: 'user', content: [{ type: 'text', text: 'x' }], source },
@@ -368,7 +368,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(tr(98, { kind: 42 }).standingKey).toBeUndefined();
   });
 
-  it('Minor-1: 非 eligible 未知类型永不译节点', () => {
+  it('非 eligible 未知类型永不译节点', () => {
     const noOp = translateSessionEvent({
       seq: 51, type: 'vendor/message',
       data: { message: { role: 'user', content: [{ type: 'text', text: 'hello vendor' }] } },
@@ -446,7 +446,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(future.text).toContain('hello vendor');
   });
 
-  it('Minor-7: calibrate 时 tokenMeter 缺配回 TOKEN_METER_UNAVAILABLE（step 意图不受影响）', async () => {
+  it('calibrate 时 tokenMeter 缺配回 TOKEN_METER_UNAVAILABLE（step 意图不受影响）', async () => {
     const host: HostBundle = await loadHost();
     const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
     const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
@@ -472,7 +472,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     }
   });
 
-  it('I-2: decide 消费 nativeCompressCompleted 只重锚基线（streak/pending 不变），插件 compress 才清零', async () => {
+  it('decide 消费 nativeCompressCompleted 只重锚基线（streak/pending 不变），插件 compress 才清零', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
       const { session } = await createProbeSession('t6-i2');
@@ -501,7 +501,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
   });
 });
 
-describe('injectNudge landing (S5 semantics via adapter)', () => {
+describe('injectNudge landing (delivery-point semantics via adapter)', () => {
   it('pre-step 投递：投递步不可见、次步可见，source 身份为 strata-nudge', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-inject' });
@@ -509,7 +509,7 @@ describe('injectNudge landing (S5 semantics via adapter)', () => {
       const adapter = new HostAdapter(stack.ctx);
       await adapter.registerProjectionUnit();
       const { agent, calls } = stack;
-      const MARKER = 'STRATA-NUDGE-MARKER-T6';
+      const MARKER = 'STRATA-NUDGE-MARKER';
       let injected = false;
       agent.ctx.on('agent/pre-step', (payload: any, next: any) => {
         if (!injected && payload.step === 1) {
@@ -532,14 +532,14 @@ describe('injectNudge landing (S5 semantics via adapter)', () => {
       const markerEvent = agent.session.snapshotEvents().find((e: any) =>
         e.type === 'user/message' && e.data?.source?.kind === 'strata-nudge');
       expect(markerEvent).toBeDefined();
-      probeLog('[T6-SMOKE] inject landing: step1 invisible / step2 visible, source=strata-nudge');
+      probeLog('[SMOKE] inject landing: step1 invisible / step2 visible, source=strata-nudge');
     } finally {
       await stack.dispose();
     }
   });
 });
 
-describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
+describe('cursor-diff threading and delivery-step exclusion integration (installStrata on agent stack)', () => {
   it('游标差分恰一次消费 + 投递步排除：中间态采样 streak 依次 0（投递步）→ 1（下一模型步）', async () => {
     const host: HostBundle = await loadHost();
     // cooldown=5（默认）：turn1 内只在 pre-step2 发出一次；冷却以跨轮累计
@@ -573,17 +573,17 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
       await agent.whenIdle();
 
       expect(calls.length).toBeGreaterThanOrEqual(4);
-      // nudge 由 pre-step2 发出 -> step3 请求可见（S5 落点 +1 步）。
+      // nudge 由 pre-step2 发出 -> step3 请求可见（投递落点 +1 步）。
       // 判别串用 nudge 生效提示行（静态 section 也含 context_compress 字面，必须避开）。
       const NUDGE_MARKER = 'This reminder takes effect from the next step.';
       const joined = calls.map((c) => c.messages.join('\n'));
       expect(joined[0]).not.toContain(NUDGE_MARKER);
       expect(joined[1]).not.toContain(NUDGE_MARKER);
       expect(joined[2]).toContain(NUDGE_MARKER);
-      probeLog('[T6-SMOKE] nudge text visible from step3 request; first lines:',
+      probeLog('[SMOKE] nudge text visible from step3 request; first lines:',
         joined[2].split('\n').filter((l: string) => l.includes('context_compress') || l.includes('Blocks')).slice(0, 3).join(' | '));
 
-      // M-2 判别：pre-step3 时（投递步=step2 的模型步刚完成）streak 仍 0；
+      // 投递步排除判别：pre-step3 时（投递步=step2 的模型步刚完成）streak 仍 0；
       // pre-step4 时才记一次 defer -> 1。无排除逻辑时 pre-step3 即为 1。
       expect(streakByStep[3]).toBe(0);
       expect(streakByStep[4]).toBe(1);
@@ -650,7 +650,7 @@ describe('M-1/M-2 threading integration (installStrata on agent stack)', () => {
       // 旧接线（payload.step）下差值 1-24 为负、冷却永不放行 → 第二轮不发、pending 被增量消费后不重记。
       expect(second?.defer.pending).toBeDefined();
       expect(second?.lastNudgeStep).toBe(beforeSecond.counts.modelStepsCompleted);
-      probeLog('[T6] cross-turn cumulative clock: second-turn emit with cumulative lastNudgeStep=',
+      probeLog('cross-turn cumulative clock: second-turn emit with cumulative lastNudgeStep=',
         beforeSecond.counts.modelStepsCompleted);
     } finally {
       await stack.dispose();
@@ -702,7 +702,7 @@ describe('obligation 7: fork/subagent session policy', () => {
       expect(childSnap.counts).toEqual(parentSnap.counts);
       expect(childSnap.generation).toBe(parentSnap.generation);
       expect(childSnap.surfaceBlocks.map((b) => [...b.seqs])).toEqual(parentSnap.surfaceBlocks.map((b) => [...b.seqs]));
-      probeLog('[T6] fork replay parity: generation=', childSnap.generation, 'counts=', JSON.stringify(childSnap.counts));
+      probeLog('fork replay parity: generation=', childSnap.generation, 'counts=', JSON.stringify(childSnap.counts));
 
       // subagent 风格会话（origin 头字段，真实 team 栈同型）——结构修复后同权
       // 0.3.0-rc.1：SessionStore.create(id, {meta}) 已移除——sessionData.create
@@ -718,7 +718,7 @@ describe('obligation 7: fork/subagent session policy', () => {
       const subValue: any = await statusTool.execute({}, { agent: { session: sub } } as never);
       expect(subValue.visible).toBe(true);
       expect(subValue.text).toMatch(/unknown|[0-9]{4,}/);
-      // status 兜底建基线须以步进口径立 runtime（结构修复 Minor-3 链条前段判别）
+      // status 兜底建基线须以步进口径立 runtime（结构修复链条前段判别）
       expect(installation.store.get(String(sub.id))?.stepBaselineTokens).toBeDefined();
 
       const childValue: any = await statusTool.execute({}, { agent: { session: child } } as never);
@@ -730,14 +730,14 @@ describe('obligation 7: fork/subagent session policy', () => {
       expect(nextResult).toBeDefined();
       expect(installation.store.get(String(sub.id))).toBeDefined();
 
-      // Minor-5：fork 子会话首观无幻影增量——继承计数被游标采纳，连续两轮 streak 不动
+      // fork 子会话首观无幻影增量——继承计数被游标采纳，连续两轮 streak 不动
       const childId = String(child.id);
       await installation.handlePreStep({ agent: { session: child }, step: 1 } as never, async (p: unknown) => p);
       expect(installation.store.get(childId)?.defer.streak).toBe(0);
       await installation.handlePreStep({ agent: { session: child }, step: 2 } as never, async (p: unknown) => p);
       expect(installation.store.get(childId)?.defer.streak).toBe(0);
       expect(installation.store.get(childId)?.defer.pending).toBeUndefined();
-      probeLog('[T6] subagent included + fork visible policy verified');
+      probeLog('subagent included + fork visible policy verified');
     } finally {
       await stack.dispose();
     }
@@ -796,7 +796,7 @@ describe('restart count parity (serialization round trip hydrate)', () => {
 
       const restored = asSnap(adapter.getSnapshot(session));
       expect(restored.counts.modelStepsCompleted).toBe(preCounts);
-      probeLog('[T6] restart count parity: pre=', preCounts,
+      probeLog('restart count parity: pre=', preCounts,
         'restored=', restored.counts.modelStepsCompleted);
       await adapter.dispose();
     } finally {
@@ -897,7 +897,7 @@ describe('restart count parity (serialization round trip hydrate)', () => {
   });
 });
 
-describe('tool visibility (Important-1)', () => {
+describe('tool visibility', () => {
   it('无条件注册 + getAll 声明集：subagent/fork/父三作用域均含 context_status', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-when' });
@@ -939,7 +939,7 @@ describe('tool visibility (Important-1)', () => {
       expect(namesFor(parent)).toContain('context_status');
       expect(namesFor(childAgent)).toContain('context_status');
       expect(namesFor(subAgent)).toContain('context_status');
-      probeLog('[T6-FIX] unconditional visibility: parent+fork+subagent all contain context_status');
+      probeLog('[FIX] unconditional visibility: parent+fork+subagent all contain context_status');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
@@ -947,7 +947,7 @@ describe('tool visibility (Important-1)', () => {
     }
   });
 
-  it('Minor-2: pre-step 主体抛错不穿透监听器且 next 恰调一次', async () => {
+  it('pre-step 主体抛错不穿透监听器且 next 恰调一次', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-prestep-throw' });
     try {
@@ -962,16 +962,16 @@ describe('tool visibility (Important-1)', () => {
       expect(result).toBe(payload);
       expect(nextCalls).toBe(1);
       expect(installation.store.get(String(stack.agent.session.id))).toBeUndefined();
-      probeLog('[T6-FIX] pre-step body throw swallowed, next called exactly once');
+      probeLog('[FIX] pre-step body throw swallowed, next called exactly once');
     } finally {
       await stack.dispose();
     }
   });
 });
 
-describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => {
+describe('meter caliber split + pressureRatio (structural fixes)', () => {
   it('pressureRatio: 缺配/无样本回 undefined，contextPressure 抛错收敛', async () => {
-    // 缺配（无 tokenMeter 服务）：bare ctx 同 Minor-7 构造
+    // 缺配（无 tokenMeter 服务）：bare ctx 用同法构造
     const host: HostBundle = await loadHost();
     const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
     const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
@@ -998,10 +998,10 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
       appendSystem(session);
       appendExchange(session, host, { turn: 0, step: 1, userText: 'nosample user', assistantText: 'nosample reply' });
       expect(adapter.pressureRatio(session)).toBeUndefined();
-      // 抛错收敛（设计 M-5：contextPressure 抛错与缺失同归 undefined）
+      // 抛错收敛（contextPressure 抛错与缺失同归 undefined）
       (meter as any).contextPressure = () => { throw new Error('probe-boom'); };
       expect(adapter.pressureRatio(session)).toBeUndefined();
-      probeLog('[T2] pressureRatio faces: missing-meter/no-sample/throw all undefined');
+      probeLog('pressureRatio faces: missing-meter/no-sample/throw all undefined');
     } finally {
       await dispose();
     }
@@ -1061,7 +1061,7 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-caliber' });
     // 直用 HostAdapter（不经 installStrata 工具注册面）：本格验 meter 栈样本行为，
-    // 工具 when 面属 Task 3 中间态，不在此格纠缠。
+    // 工具 when 面属中间态，不在此格纠缠。
     const adapter = new HostAdapter(stack.ctx);
     await adapter.registerProjectionUnit();
     try {
@@ -1116,7 +1116,7 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
 
       const r3 = decide(after2, r2.newRuntime, config, 3, { pressureRatio: adapter.pressureRatio(session) });
       expect(r3.decision).toBe('emergency');
-      probeLog('[T2] stale-sample suppression window on real meter stack: pr=', pr1, 'three rounds ok');
+      probeLog('stale-sample suppression window on real meter stack: pr=', pr1, 'three rounds ok');
     } finally {
       await adapter.dispose();
       await stack.dispose();
@@ -1124,7 +1124,7 @@ describe('meter caliber split + pressureRatio (structural fixes Task 2)', () => 
   });
 });
 
-describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Minor-3/4）', () => {
+describe('status 兜底建基线 + 入口压力比接线（结构修复复核）', () => {
   it('status 兜底以同一快照 stepTokens（非 calibrateTokens）建 runtime 基线', async () => {
     const snapshot: Snapshot = {
       generation: 0,
@@ -1187,7 +1187,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     expect(bogus).toBe(missing); // 非法值一律回 relevant，且不报错
   });
 
-  it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段（P1 §6.5）', async () => {
+  it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段', async () => {
     const snapshot: Snapshot = {
       generation: 0,
       surfaceBlocks: [],
@@ -1220,7 +1220,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     expect(falsey).toBe(without);
   });
 
-  it('execute 整体兜底：adapter 抛错回 STATUS_INTERNAL_ERROR 结构化回执，不裸抛（C-MINOR-5）', async () => {
+  it('execute 整体兜底：adapter 抛错回 STATUS_INTERNAL_ERROR 结构化回执，不裸抛', async () => {
     const fakeAdapter = {
       getSnapshot: () => { throw new Error('snapshot exploded'); },
     } as never;
@@ -1262,7 +1262,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     }
   });
 
-  it('injectNudge 投递抛错只告警一次、不反噬调用方（C-MINOR-6）', () => {
+  it('injectNudge 投递抛错只告警一次、不反噬调用方', () => {
     const g = globalThis as unknown as { console: { warn: (m: string) => void } };
     const spy = vi.spyOn(g.console, 'warn').mockImplementation(() => undefined);
     try {
@@ -1280,7 +1280,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     }
   });
 
-  it('handlePreStep 主体抛错告警一次且 next 恒单次放行（C-MINOR-6）', async () => {
+  it('handlePreStep 主体抛错告警一次且 next 恒单次放行', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-warn' });
     let installation: Awaited<ReturnType<typeof installStrata>> | undefined;
@@ -1310,7 +1310,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
   });
 });
 
-describe('section registration (S12 定案值复核)', () => {
+describe('section registration (定案值复核)', () => {
   it('installStrata 注册 strata:context-policy@700（行为面验证），dispose 后移除', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-sec' });
@@ -1342,7 +1342,7 @@ describe('section registration (S12 定案值复核)', () => {
       const systemEvents = stack.agent.session.snapshotEvents().filter((e: any) => e.type === 'system/message');
       const lastSystemText = JSON.stringify(systemEvents[systemEvents.length - 1]?.data ?? {});
       expect(lastSystemText).not.toContain('## Context management (strata)');
-      probeLog('[T6] section registers at order 700 (behavioral) and dispose retires it');
+      probeLog('section registers at order 700 (behavioral) and dispose retires it');
     } finally {
       await stack.dispose();
     }
@@ -1358,7 +1358,7 @@ describe('ContextStrata inject declaration (link install activation)', () => {
   });
 });
 
-// ── Task 3（锚定采样面）：sampleAnchor 五形态 mock + tools helper 等价 +
+// ── 锚定采样面：sampleAnchor 五形态 mock + tools helper 等价 +
 // getSnapshot 复用计数 + real-stack 不变式。mock 面以可控 stub tokenMeter
 // 构造（adapter 经鸭子类型取 (ctx as any).tokenMeter），不改 adapter 取法；
 // sampleAnchor 为 measure-only，不依赖投影 handle（stub ctx 无 handle）。
@@ -1383,7 +1383,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
   });
 
   it('sampleAnchor maps usage kind with rho via guard-aligned pairing', async () => {
-    // guard 同配对（§5.3）：分子=usage 总量（含 output），分母=锚表面价
+    // guard 同配对：分子=usage 总量（含 output），分母=锚表面价
     // （surfaceTokens-surfaceDeltaTokens，含锚次助手启发价）+当前 tools 价。
     const tools = [{ name: 'probe_tool', description: 'anchor sampling probe tool schema padding' }];
     const measure = vi.fn((_session: unknown) => usageMeasurement({
@@ -1671,7 +1671,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
         expect(sample!.rhoAnchor).toBeUndefined();
         expect(sample!.usagePromptTokens).toBeUndefined();
       }
-      probeLog('[T3] real-stack anchor sample: kind=', sample!.kind,
+      probeLog('real-stack anchor sample: kind=', sample!.kind,
         'total=', sample!.total, 'logRevision=', sample!.logRevision);
     } finally {
       await dispose();
@@ -1679,7 +1679,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
   });
 });
 
-// ── Task 4（锚定接线）：index 门控采样/标题出口/calibrate 复用 + status 只读现算 +
+// ── 锚定接线：index 门控采样/标题出口/calibrate 复用 + status 只读现算 +
 // 来源标识 + GateFailure 游标。计数面双轨：真实 tokenMeter.measure 计数（经
 // meter 实例方法包装，adapter 每次调用现取 (ctx as any).tokenMeter，包装
 // 可见）与 adapter.sampleAnchor 计数代理（spyOn 实例方法，index 闭包现取
@@ -1777,7 +1777,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       const rt = w.installation.store.get(sessionId);
       expect(rt?.anchorGrowthTokens).toBe(0); // emit 同位清零
       expect(Number(rt?.anchorPrevTotalTokens)).toBe(100750); // prev 保留当前样本续算
-      probeLog('[T4] anchor title trigger value 750 via DecideResult.growthTokens');
+      probeLog('anchor title trigger value 750 via DecideResult.growthTokens');
     } finally {
       await w.dispose();
     }
@@ -1814,7 +1814,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       await w.installation.handlePreStep({ agent: { session }, step: 3 } as never, identityNext);
       expect(sampleSpy).toHaveBeenCalledTimes(3);
       expect(w.measureCalls()).toBe(3); // 每轮恰一次，无逐轮叠加
-      probeLog('[T4] real-stack anchor wiring: measure exactly once per tick over 3 ticks');
+      probeLog('real-stack anchor wiring: measure exactly once per tick over 3 ticks');
     } finally {
       await w.dispose();
     }
@@ -1846,7 +1846,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       expect(sampleSpy).toHaveBeenCalledTimes(2);
       expect(w.nudges).toHaveLength(1); // 步进兜底增长触发 emit，渲染走 step 快照
       expect(w.measureCalls()).toBe(0); // 无二次 measure（不变式字面成立）
-      probeLog('[T4] anchor null sample: emit via step fallback, measure calls stay 0');
+      probeLog('anchor null sample: emit via step fallback, measure calls stay 0');
     } finally {
       await w.dispose();
     }
@@ -2018,7 +2018,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       // A 差分跨缺口：100600-100000=600（失败轮样本未被消费、无双计无丢失）
       expect(afterTick3?.anchorGrowthTokens).toBe(600);
       expect(Number(afterTick3?.anchorPrevTotalTokens)).toBe(100600);
-      probeLog('[T4] GateFailure tick: cursor untouched, next tick spans gap (anchor delta 600)');
+      probeLog('GateFailure tick: cursor untouched, next tick spans gap (anchor delta 600)');
     } finally {
       await w.dispose();
     }

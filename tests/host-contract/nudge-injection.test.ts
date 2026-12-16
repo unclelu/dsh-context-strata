@@ -1,6 +1,6 @@
 /**
- * S5 — inject landing step.
- * §13.2 Then: the actual step at which an inject() issued during a pre-step
+ * Inject landing step (delivery point).
+ * Then: the actual step at which an inject() issued during a pre-step
  * listener first becomes model-visible is recorded.
  *
  * Real agent-loop stack with a fake LlmRuntime (zero real inference):
@@ -12,9 +12,9 @@
 import { describe, expect, it } from 'vitest';
 import { createAgentStack, loadHost } from './harness.js';
 
-const MARKER = 'INJECT-MARKER-S5';
+const MARKER = 'INJECT-MARKER';
 
-describe('S5 inject during pre-step', () => {
+describe('Inject during pre-step (delivery point)', () => {
   it('marker first visible at the next step of the same turn (+1 step)', async () => {
     const host = await loadHost();
     const { agent, calls, dispose } = await createAgentStack(host);

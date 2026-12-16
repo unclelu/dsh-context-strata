@@ -1,7 +1,7 @@
 /**
- * Task 10 PTC 收口验证 — `context_compress` 经 ptc `run_code` 子调用（FakeLlm，零真实模型调用）。
+ * PTC 收口验证 — `context_compress` 经 ptc `run_code` 子调用（FakeLlm，零真实模型调用）。
  *
- * 背景（设计 §8.6）：ptc 预设模型直调原生名在分发前被拒（UNKNOWN_TOOL）；
+ * 背景：ptc 预设模型直调原生名在分发前被拒（UNKNOWN_TOOL）；
  * 子调用时 `exec.agent`/`exec.parent` 在场、同一工具面同管线可达，入口层
  * 无需为子调用形态做 agent 补齐。本测试以真实 ptc executor（NodePtcRuntime）
  * 复跑既有子调用面，令模型在 `run_code` 程序内子调用 `context_compress`
@@ -9,10 +9,10 @@
  *  - 子调用到达 compress execute 并成功落盘 strata 四连事务（≥2 笔）；
  *  - run_code 结果非错误且含 compress 成功回执；
  *  - 投影计数 compressCompleted 与落盘事务一致（管线与顶层直调同源）。
- * 全绿即裁决「S8 结论下无需改动 src/tools/compress.ts」；红则按 §4.3 仅在
+ * 全绿即裁决「PTC 子调用结论下无需改动 src/tools/compress.ts」；红则仅在
  * 入口层翻译补齐并登记。
  *
- * 建史改写（PTC surface 分类修复 Task 3）：废弃旧「纯文本史」建史——纯文本
+ * 建史改写（PTC surface 分类修复）：废弃旧「纯文本史」建史——纯文本
  * 历史无 `tool/ptc-dispatch` 事件，旧翻译层形状派生误把 dispatch 载荷译成
  * `unknown` 节点的假绿不可见。现行建史先经两组 `run_code` 步（成功子调用
  * `context_status` 的 hist-1、子调用后抛错的 hist-2），dispatch 事件与失败
@@ -49,7 +49,7 @@ const SUMMARY_1 = 'User asked for the Beta cache TTL policy and the Gamma report
   + '60 seconds; Gamma exports are CSV files named gamma-report-YYYYMMDD.csv containing one row '
   + 'per day. Open item: confirm the timezone used for the daily boundary before enabling.';
 
-describe('T10 PTC: context_compress via run_code sub-call over prior run_code steps (FakeLlm, zero real calls)', () => {
+describe('PTC: context_compress via run_code sub-call over prior run_code steps (FakeLlm, zero real calls)', () => {
   it('含 prior run_code 步史下子调用 compress 成功落盘跨工具步双区间事务', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
@@ -87,7 +87,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
     //    返回压缩 run_code 子调用，其后收束调用（阶段 9）不作要求。
     const genForCall = () => {
       stage += 1;
-      probeLog(`[T10-PTC] genForCall stage=${stage}`);
+      probeLog(`[PTC] genForCall stage=${stage}`);
       if (stage === 1) {
         return runCodeCall('hist-1', 'inspect(await tools.context_status({}));');
       }
@@ -107,8 +107,8 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
           .filter((b) => b.kind === 'assistant' && b.seqs.length > 1)
           .map((b) => b.id);
         preStandingIds = blocks.filter((b) => b.kind === 'standing').map((b) => b.id);
-        probeLog(`[T10-PTC] pre-compress blocks: ${blocks.map((b) => `${b.id}:${b.kind}:${b.seqs.length}seq`).join(' ')}`);
-        probeLog(`[T10-PTC] pre-compress unknown=${preUnknownIds.join(',') || '(none)'} foldedAssistant=${preFoldedAssistantIds.join(',') || '(none)'} standing=${preStandingIds.join(',') || '(none)'}`);
+        probeLog(`[PTC] pre-compress blocks: ${blocks.map((b) => `${b.id}:${b.kind}:${b.seqs.length}seq`).join(' ')}`);
+        probeLog(`[PTC] pre-compress unknown=${preUnknownIds.join(',') || '(none)'} foldedAssistant=${preFoldedAssistantIds.join(',') || '(none)'} standing=${preStandingIds.join(',') || '(none)'}`);
         const hasFoldedAssistant = (b: { kind: string; seqs: readonly number[] }) =>
           b.kind === 'assistant' && b.seqs.length > 1;
         // 双区间各自跨工具步（含折叠块）：不再用固定 8 窗相邻划分——头部
@@ -150,7 +150,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
           const to = blocks.findIndex((b) => b.id === r.toBlock);
           return blocks.slice(from, to + 1).some(hasFoldedAssistant);
         });
-        probeLog(`[T10-PTC] picked ranges ${ranges[0].fromBlock}..${ranges[0].toBlock} and ${ranges[1].fromBlock}..${ranges[1].toBlock} rangeHasFolded=${pickedRangeHasFolded.join(',')}`);
+        probeLog(`[PTC] picked ranges ${ranges[0].fromBlock}..${ranges[0].toBlock} and ${ranges[1].fromBlock}..${ranges[1].toBlock} rangeHasFolded=${pickedRangeHasFolded.join(',')}`);
         const code = 'inspect(await tools.context_compress(' + JSON.stringify({ ranges }) + '));';
         return runCodeCall('ptc-compress-call', code);
       }
@@ -164,7 +164,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       const session = agent.session;
 
       const ask = async (text: string) => {
-        probeLog(`[T10-PTC] ask "${text.slice(0, 24)}..." (genCalls so far=${stage})`);
+        probeLog(`[PTC] ask "${text.slice(0, 24)}..." (genCalls so far=${stage})`);
         agent.followup(host.createUserMessage({
           source: { kind: 'user' }, content: [{ type: 'text', text }],
         }));
@@ -187,7 +187,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       expect(pickedRanges).toHaveLength(2);
       // standing 前置回归锁：真栈块表须含 standing 块（宿主 AGENTS.md baseline
       // 注入路径），且 picker 选中的双区间不得含任何 standing 块——standing
-      // 误入可压区间时 gates G5 应拒收整个事务、真栈端到端走不通；本断言留在
+      // 误入可压区间时尾区保护门应拒收整个事务、真栈端到端走不通；本断言留在
       // 前置条件区，失败时点名落在 standing 而非下游落盘断言。
       expect(preStandingIds.length).toBeGreaterThan(0);
       expect(pickedRangeBlockIds.some((id) => preStandingIds.includes(id))).toBe(false);
@@ -195,7 +195,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       // 保留本行作 picker 回归锁——picker 若改回固定窗划分且不再双含折叠块，
       // 此断言应红。端到端兜底仍是下方 compaction/start 长度与 dispatch isError。
       expect(pickedRangeHasFolded).toEqual([true, true]);
-      probeLog(`[T10-PTC] pre-compress preconditions ok: no unknown blocks, folded assistants ${preFoldedAssistantIds.join(',')}`);
+      probeLog(`[PTC] pre-compress preconditions ok: no unknown blocks, folded assistants ${preFoldedAssistantIds.join(',')}`);
 
       const events = session.snapshotEvents() as any[];
       const starts = events.filter(
@@ -203,12 +203,12 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       );
       expect(starts).toHaveLength(2);
       const ids = starts.map((e) => String(e.data.compactionId));
-      probeLog(`[T10-PTC] strata compaction ids via sub-call: ${ids.join(', ')}`);
+      probeLog(`[PTC] strata compaction ids via sub-call: ${ids.join(', ')}`);
 
       const dispatch = events.find((e: any) => e.type === 'tool/ptc-dispatch' && e.data?.name === 'context_compress');
       expect(dispatch).toBeDefined();
       expect(dispatch?.data?.isError).toBe(false);
-      probeLog(`[T10-PTC] ptc-dispatch context_compress isError=${dispatch?.data?.isError}`);
+      probeLog(`[PTC] ptc-dispatch context_compress isError=${dispatch?.data?.isError}`);
 
       // 建史两组 run_code 步的子调用确已执行并落 dispatch 日志：
       // hist-1 成功返回、hist-2 子调用后抛错（外层错误结果）。
@@ -224,14 +224,14 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
         (e: any) => e.type === 'tool/result' && e.data.message?.toolCallId === 'hist-2',
       );
       expect(hist2Result?.data?.message?.isError).toBe(true);
-      probeLog(`[T10-PTC] hist context_status dispatches=${statusDispatches.length} hist-1 ok hist-2 error`);
+      probeLog(`[PTC] hist context_status dispatches=${statusDispatches.length} hist-1 ok hist-2 error`);
 
       const runCodeResult = events.find(
         (e: any) => e.type === 'tool/result' && e.data.message?.toolCallId === 'ptc-compress-call',
       );
       expect(runCodeResult?.data?.message?.isError).toBe(false);
       expect(JSON.stringify(runCodeResult?.data?.message?.content)).toContain('context_compress ok');
-      probeLog(`[T10-PTC] run_code result carries compress receipt`);
+      probeLog(`[PTC] run_code result carries compress receipt`);
 
       const postResult = installation.adapter.getSnapshot(session, agent, 'step');
       if ((postResult as { ok?: boolean }).ok === false) {
@@ -241,7 +241,7 @@ describe('T10 PTC: context_compress via run_code sub-call over prior run_code st
       expect(post.counts.compressCompleted).toBe(2);
       expect(post.compressTransactions).toHaveLength(2);
       expect(post.compressTransactions.every((t) => t.origin === 'plugin')).toBe(true);
-      probeLog(`[T10-PTC] compressCompleted=2 via PTC sub-call; no compress.ts change needed if green`);
+      probeLog(`[PTC] compressCompleted=2 via PTC sub-call; no compress.ts change needed if green`);
     } finally {
       await installation?.dispose();
       await stack.dispose();

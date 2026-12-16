@@ -1,8 +1,8 @@
 /**
- * 常驻恢复面格式说明（retrieval-index 设计 §5.3）：zh/en 恢复面段各含一条
+ * 常驻恢复面格式说明：zh/en 恢复面段各含一条
  * 不变的索引行格式语义句——无具体块号（仅 hX..hY/hN 占位符）、无数字阈值、
- * 无催取回话术（设计 §6.2 反目标）。锚点字面与 text.ts 落盘句一致。
- * 2026-12-12 并入 G6 契约化 Task 4 同名文件断言（摘要写法行定性指向、无数字）：
+ * 无催取回话术（反目标）。锚点字面与 text.ts 落盘句一致。
+ * 2026-12-12 并入摘要下限契约化同名文件断言（摘要写法行定性指向、无数字）：
  * 两侧同名新文件在此 union，assertions 互不重叠。
  */
 import { describe, expect, it } from 'vitest';
@@ -43,12 +43,12 @@ describe('恢复面索引行格式说明（zh/en）', () => {
 });
 
 /**
- * P3 §7 恢复面改写（retrieval-ergonomics 设计 §7 第 3 点）：把「只用 retrieve」
+ * 取回恢复面改写：把「只用 retrieve」
  * 的定位语义改为 search-first 工作流，并点出大块出口（窄窗 / `toFile` 落盘）。
  * 断言口径：三点齐备（search 先行、`hN` 取回、`toFile` 落盘）、旧句已不在、
  * 无具体块号与数字阈值（常驻面纪律不变）。
  */
-describe('恢复面工作流句（P3 §7 改写）', () => {
+describe('恢复面工作流句（取回工效改写）', () => {
   const firstRecoveryLine = (section: string, anchor: string): string => {
     const line = section.split('\n').find((l) => l.includes(anchor));
     if (line === undefined) throw new Error(`section has no recovery line containing ${anchor}`);
@@ -79,7 +79,7 @@ describe('恢复面工作流句（P3 §7 改写）', () => {
   });
 });
 
-describe('status 增长行来源标识双语字段（锚定计量 §5.6）', () => {
+describe('status 增长行来源标识双语字段', () => {
   it('zh/en 成对存在且字面互异、与既有 status 字串风格一致（短标签无句号）', () => {
     const zh = getPromptTexts('zh').status.anchorSourceLabel;
     const en = getPromptTexts('en').status.anchorSourceLabel;
@@ -93,7 +93,7 @@ describe('status 增长行来源标识双语字段（锚定计量 §5.6）', () 
   });
 });
 
-describe('prompt section 摘要写法行 G6 定性指向（无数字）', () => {
+describe('prompt section 摘要写法行（摘要下限定性指向，无数字）', () => {
   it('zh 摘要写法行含「摘要长度下限见 context_compress 工具说明，提交前自检。」且该行无数字', () => {
     const zh = getPromptTexts('zh').section;
     const line = zh.split('\n').find((l) => l.includes('摘要须自包含')) ?? '';
@@ -111,7 +111,7 @@ describe('prompt section 摘要写法行 G6 定性指向（无数字）', () => 
   });
 });
 
-describe('nudge/status 文案双语结构（P1 §7.2：keys zh≡en、非空、互异、占位符一致）', () => {
+describe('nudge/status 文案双语结构（keys zh≡en、非空、互异、占位符一致）', () => {
   /** 两语合法同形：单位词、外来标签与 status 枚举词在 zh/en 同字形，属既有设计内同值。 */
   const SAME_IN_BOTH = new Set(['tokensUnit', 'tierLabel', 'lockFree', 'lockActive', 'lockOrphan']);
 
@@ -136,7 +136,7 @@ describe('nudge/status 文案双语结构（P1 §7.2：keys zh≡en、非空、�
   }
 });
 
-describe('section 纪律四句（P1 §7.1，B3）', () => {
+describe('section 纪律四句', () => {
   it('zh 四句在场', () => {
     const { section } = getPromptTexts('zh');
     expect(section).toContain('提醒是建议不是命令');
@@ -154,8 +154,8 @@ describe('section 纪律四句（P1 §7.1，B3）', () => {
   });
 });
 
-describe('退休联动文案字段（P2 §7.2：excludedRetired/retiredMark/retiredSummary/collapsedRetired）', () => {
-  it('retiredMark 双语定字（spec §7.2）', () => {
+describe('退休联动文案字段（excludedRetired/retiredMark/retiredSummary/collapsedRetired）', () => {
+  it('retiredMark 双语定字', () => {
     expect(getPromptTexts('zh').status.retiredMark).toBe('已退休·仅取回');
     expect(getPromptTexts('en').status.retiredMark).toBe('retired · retrieve-only');
   });
@@ -172,10 +172,10 @@ describe('退休联动文案字段（P2 §7.2：excludedRetired/retiredMark/reti
 });
 
 /**
- * P2 §5 L3：常驻面「何时压缩」段尾补 retire/rewrite 分工句（工具名层面，
+ * 常驻面「何时压缩」段尾补 retire/rewrite 分工句（工具名层面，
  * 参数规则仍只留在工具参数面）。子串锁定 + zh/en 成对，落在压缩段内。
  */
-describe('常驻面检查点处置分工句（P2 §5 L3）', () => {
+describe('常驻面检查点处置分工句', () => {
   it('zh 在何时压缩段尾含分工句且含两工具名', () => {
     const zh = getPromptTexts('zh').section;
     const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';

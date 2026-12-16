@@ -1,12 +1,11 @@
 /**
- * `context_retrieve` / `context_search` 工具编排（设计 §8.3/§8.4/§8.5、§10；
- * Task 9 落地，M4 出口；P3 增量见下）。两工具同文件（设计 §4.2 目录定案：
- * `retrieve.ts` 承载 retrieve/search，均只读快照与原文 side-map——P3 起
+ * `context_retrieve` / `context_search` 工具编排（批量取回与落盘增量见下）。两工具同文件（
+ * `retrieve.ts` 承载 retrieve/search，均只读快照与原文 side-map——取回工效增量起
  * retrieve 的 `toFile` 项例外：只写 workspace 托管导出目录，永不写会话日志）。
  *
- * 共同管线（一份快照走到底，§4.1 硬规则 1）：session 解析 →
+ * 共同管线（一份快照走到底）：session 解析 →
  * adapter `getSnapshot('step')` 一份快照 → 原文面经 adapter 只读动作
- * `getOriginTexts`（折叠期捕获）+ runtime 易失索引持有（§10）：adapter
+ * `getOriginTexts`（折叠期捕获）+ runtime 易失索引持有：adapter
  * 面就绪且覆盖当次快照全部 history seq 时整对象写通 runtime；adapter
  * 面缺失时已就绪索引可继续服务；两者皆无 → `INDEX_REBUILDING`
  * 结构化回执（retryable=true），永不返回残缺结果。块原文按快照
@@ -14,35 +13,35 @@
  * retrieve/search 内容逐字源于日志原文，不入投影持久态）。
  *
  * 并发：无 `toFile` 时 parallel-safe（声明 `isConcurrencySafe` 函数，
- * §8 首段；0.3.0-rc.1 起该字段为函数签名）——只读同一不可变快照，容忍
+ * 0.3.0-rc.1 起该字段为函数签名）——只读同一不可变快照，容忍
  * 在途 compress 的代际漂移；含 `toFile:true` 的调用返回 false 串行执行
- * （落盘面，P3 §4.4）；search 恒 true。注册走 `ctx.tools.register(tool)`
+ * （落盘面）；search 恒 true。注册走 `ctx.tools.register(tool)`
  * 无条件出口（恒放行：子会话同权，结构修复定案）。
- * PTC 子调用入口与顶层直调同一 execute（§8.6），本层不做形态翻译。
+ * PTC 子调用入口与顶层直调同一 execute，本层不做形态翻译。
  *
- * P3 增量（retrieval-ergonomics 设计 §4–§6）：`items` 列表形批量（单 ref
+ * 取回工效增量：`items` 列表形批量（单 ref
  * 简写归一化为一项，逐项部分成功，顶层 ok 无失败项才真）；`toFile` 布尔
  * 开关落盘到 workspace 根 `.dsh_context_strata/` 托管目录（文件名规则
  * 生成、原子替换、覆盖仅限自有副本）；回执 `results` 恒在逐项分列 +
  * 单 ref 兼容镜像；入参 schema 宽松（校验归 execute 层）。
- * 更正（2026-12-14，真机 P3-A）：`toFile` 两处 schema **声明 `type:'boolean'`**，
+ * 更正（2026-12-14，真机验收）：`toFile` 两处 schema **声明 `type:'boolean'`**，
  * 原「无 type 由 execute 校验」不成立——真机 model 面参数文本按 schema 类型解码，
  * 未声明 type 的属性到达 execute 恒为字符串 `"true"`，顶层布尔开关被自己的
- * 校验拒（典型报错见 ACCEPTANCE §2.7 P3-A 行）。declare 后宿主按 schema 解析为
+ * 校验拒。declare 后宿主按 schema 解析为
  * 真布尔；execute 层 `typeof === 'boolean'` 校验保留（PTC/直调/宿主未声明面的兜底）。
  *
- * 错误通道（§4.1 硬规则 3；Task 9 定案，下表登记供设计 §8.5 回填，与既有
+ * 错误通道（硬规则：错误只以结构化回执越界；下表错误码与既有
  * 21 码（13 门码 + 8 编排/构建码）无冲突、无重复）：
- * - `INDEX_REBUILDING`（retryable=true）：§10 重建期——原文索引未就绪。
- * - `DUAL_NAMESPACE_REF`（retryable=true）：§8.3 双命名空间——bN 不存活
+ * - `INDEX_REBUILDING`（retryable=true）：重建期——原文索引未就绪。
+ * - `DUAL_NAMESPACE_REF`（retryable=true）：双命名空间——bN 不存活
  *   或不唯一映射，结构化拒绝并指引改用 hN（不静默猜测）。
  * - `INVALID_RETRIEVE_ARGS` / `INVALID_SEARCH_ARGS`（retryable=true）：
  *   入参形态/分页窗口非法（detail 携带可修正信息）。
  * - `RETRIEVE_INTERNAL_ERROR` / `SEARCH_INTERNAL_ERROR`（retryable=false）：
  *   入口整体兜底（COMPRESS_INTERNAL_ERROR 同口径，裸异常不越界）。
- * - 未知 hN → `HISTORY_BLOCK_NOT_FOUND`（false，retrieve 侧新码，与 G9 门 `UNKNOWN_BLOCK` 分立——门码定义/触发面不动）；快照面失败按 adapter 码
+ * - 未知 hN → `HISTORY_BLOCK_NOT_FOUND`（false，retrieve 侧新码，与未知节点门 `UNKNOWN_BLOCK` 分立——门码定义/触发面不动）；快照面失败按 adapter 码
  *   透传；NO_SESSION 复用 compress 口径。
- * - P3 落盘面三码（逐项级）：`TO_FILE_UNAVAILABLE`（true，基/会话 ID 不可得）、
+ * - 落盘面三码（逐项级）：`TO_FILE_UNAVAILABLE`（true，基/会话 ID 不可得）、
  *   `DUPLICATE_TO_FILE_PATH`（true，同批落点重复）、`TO_FILE_WRITE_FAILED`
  *   （false，建目录/写入 IO 失败，不带正文预览）。
  */
@@ -69,21 +68,21 @@ export { INDEX_REBUILDING_CODE } from './origin-texts.js';
 export const CONTEXT_RETRIEVE_TOOL_NAME = 'context_retrieve';
 export const CONTEXT_SEARCH_TOOL_NAME = 'context_search';
 
-/** §8.3 双命名空间拒绝码（Task 9 定案，登记供 §8.5 回填）。 */
+/** 双命名空间拒绝码。 */
 export const DUAL_NAMESPACE_REF_CODE = 'DUAL_NAMESPACE_REF';
-/** retrieve 侧未知 hN（G9 门的 UNKNOWN_BLOCK 定义/触发面保持不动，两码分立）。 */
+/** retrieve 侧未知 hN（未知节点门的 UNKNOWN_BLOCK 定义/触发面保持不动，两码分立）。 */
 export const HISTORY_BLOCK_NOT_FOUND_CODE = 'HISTORY_BLOCK_NOT_FOUND';
 export const INVALID_RETRIEVE_ARGS_CODE = 'INVALID_RETRIEVE_ARGS';
 export const INVALID_SEARCH_ARGS_CODE = 'INVALID_SEARCH_ARGS';
 export const RETRIEVE_INTERNAL_ERROR_CODE = 'RETRIEVE_INTERNAL_ERROR';
 export const SEARCH_INTERNAL_ERROR_CODE = 'SEARCH_INTERNAL_ERROR';
-/** P3 落盘面三码（spec §4.3）。 */
+/** 落盘面三码。 */
 export const TO_FILE_UNAVAILABLE_CODE = 'TO_FILE_UNAVAILABLE';
 export const TO_FILE_WRITE_FAILED_CODE = 'TO_FILE_WRITE_FAILED';
 export const DUPLICATE_TO_FILE_PATH_CODE = 'DUPLICATE_TO_FILE_PATH';
-/** P3 批量项数上限（spec §5.1）。 */
+/** 批量项数上限。 */
 export const MAX_RETRIEVE_ITEMS = 20;
-/** P3 托管导出目录名（workspace 根下，spec §4.2）。 */
+/** 托管导出目录名（workspace 根下）。 */
 export const RETRIEVE_MANAGED_DIR = '.dsh_context_strata';
 
 /** retrieve 缺省字符窗（总长超此值时缺省形态截断；回执标注 nextOffset 供续读）。 */
@@ -95,7 +94,7 @@ export const SEARCH_SNIPPET_CONTEXT_CHARS = 40;
 
 /**
  * 编排层对 adapter 的最小结构面（HostAdapter 为实现；单测以 stub 替身）。
- * `getOriginTexts` 是 Task 9 只读扩面（§4.3 先扩 adapter 再消费）；
+ * `getOriginTexts` 是只读扩面（先扩 adapter 再消费）；
  * undefined = 原文索引未就绪（重建期）。
  */
 export interface ContextReadAdapter {
@@ -103,9 +102,9 @@ export interface ContextReadAdapter {
   getOriginTexts(session: any): Promise<ReadonlyMap<number, string> | undefined>;
 }
 
-/** P3 落盘写入器契约（spec §3）：只收调用方拼好的最终路径与全文。 */
+/** 落盘写入器契约：只收调用方拼好的最终路径与全文。 */
 export type RetrieveFileWriter = (targetPath: string, content: string) => Promise<void>;
-/** P3 workspace 基解析钩子（spec §4.2）：装配层注入 workingDirectory 主来源，缺省读 header.cwd。 */
+/** workspace 基解析钩子：装配层注入 workingDirectory 主来源，缺省读 header.cwd。 */
 export type ResolveWorkspaceCwd = (session: unknown) => string | undefined;
 
 export interface ContextRetrieveDeps {
@@ -118,11 +117,11 @@ export interface ContextRetrieveDeps {
 
 export type ContextSearchDeps = ContextRetrieveDeps;
 
-/** 会话 ID 安全字符校验（无净化映射，spec §4.2/I-6）。 */
+/** 会话 ID 安全字符校验（无净化映射）：仅安全字符集 `[A-Za-z0-9_-]+` 放行。 */
 const SESSION_ID_SAFE = /^[A-Za-z0-9_-]+$/;
 
 /**
- * 托管导出文件名生成（纯函数，spec §4.2）：`<会话ID>-h<块号>[-<起点>-<终点>].txt`。
+ * 托管导出文件名生成（纯函数）：`<会话ID>-h<块号>[-<起点>-<终点>].txt`。
  * `win=null` 为全文导出（无窗段）。会话 ID 不合规/超长或生成名超 200 字符返回 null。
  */
 export function retrieveFileName(
@@ -138,14 +137,14 @@ export function retrieveFileName(
   return name.length <= 200 ? name : null;
 }
 
-/** 缺省基解析：会话头 `header.cwd`（非空绝对路径字符串才算数，creation-time 语义，spec §4.2）。 */
+/** 缺省基解析：会话头 `header.cwd`（非空绝对路径字符串才算数，creation-time 语义）。 */
 export function defaultResolveWorkspaceCwd(session: unknown): string | undefined {
   const cwd = (session as any)?.header?.cwd;
   return typeof cwd === 'string' && cwd.length > 0 && isAbsolute(cwd) ? cwd : undefined;
 }
 
 /**
- * 默认写入器（spec §4.2 原子替换）：递归建父目录（mode 0o700）→ 临时名写
+ * 默认写入器（原子替换）：递归建父目录（mode 0o700）→ 临时名写
  * （mode 0o600）→ 同目录 rename 覆盖目标；失败尽力清临时文件后原样抛出。
  */
 export async function defaultRetrieveFileWriter(targetPath: string, content: string): Promise<void> {
@@ -161,7 +160,7 @@ export async function defaultRetrieveFileWriter(targetPath: string, content: str
   }
 }
 
-/** 并发浅扫（spec §4.4）：恒不抛错；顶层或任一 items 项 toFile===true 即串行面。 */
+/** 并发浅扫：恒不抛错；顶层或任一 items 项 toFile===true 即串行面。 */
 function hasToFileTrue(args: unknown): boolean {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) return false;
   const a = args as Record<string, unknown>;
@@ -175,7 +174,7 @@ function hasToFileTrue(args: unknown): boolean {
   return false;
 }
 
-/** retrieve 单项回执（spec §6.1 字段在场表）。 */
+/** retrieve 单项回执（字段在场表）。 */
 export interface RetrieveItemValue {
   itemIndex: number;
   ref?: string;
@@ -201,7 +200,7 @@ export interface RetrieveItemValue {
  * retrieve 回执值（恒含 ok/text/visible/results；成功带内容窗与分页元信息，
  * 失败带 code/detail/retryable。单 ref 简写时顶层兼容镜像 = results[0] 拷贝
  * （含失败三码）；批量形态顶层三码恒缺省。`ref` 为入参原样，`resolvedRef`
- * 为实际取到的历史块号（bN 受理时标注，§8.3））。
+ * 为实际取到的历史块号（bN 受理时标注））。
  */
 export interface ContextRetrieveValue {
   ok: boolean;
@@ -226,7 +225,7 @@ export interface ContextRetrieveValue {
   nextOffset?: number | null;
 }
 
-/** search 单命中回执（§8.4：hN、片段、已压状态、对应 bN 或 null）。 */
+/** search 单命中回执（hN、片段、已压状态、对应 bN 或 null）。 */
 export interface SearchHit {
   historyRef: HistoryBlockId;
   surfaceRef: SurfaceBlockId | null;
@@ -287,7 +286,7 @@ function searchFailure(opts: {
   };
 }
 
-/** 单项失败回执构造（逐项级，spec §6.1）。 */
+/** 单项失败回执构造（逐项级）。 */
 function retrieveItemFailure(opts: {
   itemIndex: number;
   ref?: string;
@@ -311,7 +310,7 @@ function retrieveItemFailure(opts: {
   };
 }
 
-/** 单 ref 简写失败的顶层值（镜像 results[0]，B-1）。 */
+/** 单 ref 简写失败的顶层值（镜像 results[0]）。 */
 function singleFailureValue(item: RetrieveItemValue): ContextRetrieveValue {
   return {
     ok: false,
@@ -362,7 +361,7 @@ type ItemFieldValidation =
   | { ok: true; value: ValidatedRetrieveItem }
   | { ok: false; detail: string };
 
-/** 逐项字段形态校验（spec §5.2 ①②级；文案沿现行单块口径，未知字段忽略）。 */
+/** 逐项字段形态校验（①②级；文案沿现行单块口径，未知字段忽略）。 */
 function validateRetrieveItemFields(raw: Record<string, unknown>): ItemFieldValidation {
   if (typeof raw.ref !== 'string' || raw.ref.length === 0) {
     return {
@@ -417,7 +416,7 @@ type NormalizeResult =
   | { ok: true; single: boolean; raws: Array<Record<string, unknown>> }
   | { ok: false; detail: string };
 
-/** 结构层归一（spec §5.2 整调用③级）：ref/items 二选一、项数上限、项非对象整批拒。 */
+/** 结构层归一（整调用③级）：ref/items 二选一、项数上限、项非对象整批拒。 */
 function normalizeRetrieveArgs(args: unknown): NormalizeResult {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, detail: 'args must be an object with ref (hN or bN) or items[]' };
@@ -473,7 +472,7 @@ function parseSearchArgs(
   return { ok: true, value: { query: a.query, limit } };
 }
 
-/** `context_retrieve` 工具定义（宿主 ToolDefinition 契约：output 必填声明，§8 首段/P3 §4.4 并发分流）。 */
+/** `context_retrieve` 工具定义（宿主 ToolDefinition 契约：output 必填声明；含 `toFile` 时串行执行的并发分流）。 */
 export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
   const { adapter, store } = deps;
   const writeFileImpl: RetrieveFileWriter = deps.writeFile ?? defaultRetrieveFileWriter;
@@ -596,7 +595,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
       }
 
       try {
-        // 一份快照走到底（§4.1 硬规则 1）：step 意图供块表与原文覆盖校验
+        // 一份快照走到底：step 意图供块表与原文覆盖校验
         const snapshotResult = adapter.getSnapshot(session, exec?.agent, 'step');
         if (isGateFailure(snapshotResult)) {
           return retrieveFailure({
@@ -618,7 +617,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
         const { single, raws } = normalized;
         const validations = raws.map((raw) => validateRetrieveItemFields(raw));
 
-        // 单 ref 简写字段失败先行（沿现行「解析先于原文面」序，B-1 镜像整形返回）
+        // 单 ref 简写字段失败先行（沿现行「解析先于原文面」序，镜像整形返回）
         if (single && !validations[0].ok) {
           const v0 = validations[0] as { ok: false; detail: string };
           const echo = typeof raws[0].ref === 'string' && raws[0].ref.length > 0 ? raws[0].ref : undefined;
@@ -631,7 +630,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
           }));
         }
 
-        // §10 重建期：原文索引未就绪 → 结构化回执，永不残缺
+        // 重建期：原文索引未就绪 → 结构化回执，永不残缺
         const texts = await resolveOriginTexts(adapter, store, session, snapshot);
         if (texts === undefined) {
           const singleRef = single && typeof raws[0].ref === 'string' ? raws[0].ref : undefined;
@@ -693,7 +692,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
             }
           }
 
-          // ④ 双命名空间规则（§8.3）：hN 直取；bN 仅存活且唯一映射时受理并标注
+          // ④ 双命名空间规则：hN 直取；bN 仅存活且唯一映射时受理并标注
           let block: HistoryBlock | undefined;
           let resolvedRef: HistoryBlockId | undefined;
           let requestedRef: string | undefined;
@@ -901,7 +900,7 @@ export function createContextRetrieveTool(deps: ContextRetrieveDeps) {
   };
 }
 
-/** `context_search` 工具定义（parallel-safe 只读，§8 首段/§8.4）。 */
+/** `context_search` 工具定义（parallel-safe 只读）。 */
 export function createContextSearchTool(deps: ContextSearchDeps) {
   const { adapter, store, config } = deps;
   void config;

@@ -1,19 +1,19 @@
 /**
- * `context_status` 工具（设计 §8.2；Task 6 落地，Task 6 修复轮 Important-1 修订）：
+ * `context_status` 工具：
  * 只读校准快照 + 运行态 → `renderStatus` 全字段回执。parallel-safe
- * （只读同一不可变快照，§8）。
+ * （只读同一不可变快照）。
  *
  * 子会话同权（2026-12-11 反转旧排除定案）：0.3.0-rc.1 起宿主已移除条件激活
  * `when`（tool-registry-roots），四工具改走 `ctx.tools.register(tool)` 无条件
  * 注册——恒放行语义与旧 `when: () => true` 等价，父/fork/subagent 会话步进
  * 声明集均含本工具；execute 无子会话防御，子会话走正常路径返回其自身状态。
  *
- * execute 的 session 解析：优先 `exec.agent.session`（S8 实测 PTC 子调用在场），
- * 回落 `exec.session`。快照走 adapter calibrate 意图（§5.3 校准口径）；
+ * execute 的 session 解析：优先 `exec.agent.session`（实测 PTC 子调用下该路径在场），
+ * 回落 `exec.session`。快照走 adapter calibrate 意图（校准口径）；
  * GateResult 失败回执文本携带失败码，不编造数值。渲染配置读 runtime 的
- * 会话冻结快照 `configSnapshot`（无 runtime 时回退闭包 config，Minor-7）。
+ * 会话冻结快照 `configSnapshot`（无 runtime 时回退闭包 config）。
  *
- * anchor 模式（§5.6）：执行时以新鲜快照的 session 采样一次只读现算增长行
+ * anchor 模式：执行时以新鲜快照的 session 采样一次只读现算增长行
  * （累计 + computeAnchorDelta 同源规则），不回写 runtime；链未建立/现算
  * 非有限回退现行步进差行（heuristic 字节面不变）。
  */
@@ -29,7 +29,7 @@ import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_STATUS_TOOL_NAME = 'context_status';
 
-/** execute 整体兜底码（C-MINOR-5，与 COMPRESS_INTERNAL_ERROR 同口径）。 */
+/** execute 整体兜底码（与 COMPRESS_INTERNAL_ERROR 同口径）。 */
 export const STATUS_INTERNAL_ERROR_CODE = 'STATUS_INTERNAL_ERROR';
 
 export interface ContextStatusDeps {
@@ -43,7 +43,7 @@ export interface ContextStatusValue {
   visible: boolean;
 }
 
-/** 块表模式（B1）：relevant 缺省；非法/缺失值一律回 relevant（不报错、不静默给空表）。 */
+/** 块表模式：relevant 缺省；非法/缺失值一律回 relevant（不报错、不静默给空表）。 */
 type BlockTableMode = 'relevant' | 'all' | 'none';
 
 function resolveBlockMode(args: unknown): BlockTableMode {
@@ -51,12 +51,12 @@ function resolveBlockMode(args: unknown): BlockTableMode {
   return raw === 'all' || raw === 'none' ? raw : 'relevant';
 }
 
-/** nudge 判定日志开关（P1 §6.5）：仅严格 `true` 渲染最近数条判定（含抑制 reason）。 */
+/** nudge 判定日志开关：仅严格 `true` 渲染最近数条判定（含抑制 reason）。 */
 function resolveNudgeLog(args: unknown): boolean {
   return (args as { nudgeLog?: unknown } | null | undefined)?.nudgeLog === true;
 }
 
-/** context_status 工具定义（宿主 ToolDefinition 契约：output 必填声明，S8/Task 3 定案）。 */
+/** context_status 工具定义（宿主 ToolDefinition 契约：output 必填声明）。 */
 export function createContextStatusTool(deps: ContextStatusDeps) {
   const { adapter, store, config } = deps;
 
@@ -78,7 +78,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
     const effectiveConfig = runtime.configSnapshot ?? config;
     const locale = resolvePromptLocale(effectiveConfig.promptLocale);
-    // anchor 模式只读现算（§5.6）：以执行时刻新鲜 calibrate 快照的 session
+    // anchor 模式只读现算：以执行时刻新鲜 calibrate 快照的 session
     // 采样一次（工具面单次调用），现算 = 累计 + 同源差分规则。全程不回写
     // runtime（步内调用中心算不落账，下个 pre-step 由 decide 正式消费）；
     // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
@@ -115,7 +115,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
     return {
       text: renderStatus(snapshot, runtime, effectiveConfig, {
         locale,
-        // 检查点处置建议（P2 §5 L4）：与规划同一 deriveSuggestions 派生
+        // 检查点处置建议：与规划同一 deriveSuggestions 派生
         // （status 已付一次 measure，百块级 assessSurface 成本可忽略）。
         lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig),
         anchorGrowthOverride,
@@ -185,7 +185,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       try {
         return await executeStatus(args, exec);
       } catch (err) {
-        // 整体兜底（C-MINOR-5）：adapter/render 任何意外 → STATUS_INTERNAL_ERROR
+        // 整体兜底：adapter/render 任何意外 → STATUS_INTERNAL_ERROR
         // 结构化回执（与 COMPRESS_INTERNAL_ERROR 同口径，裸异常不越界）。
         const detail = err instanceof Error ? err.message : String(err);
         return {

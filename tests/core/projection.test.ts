@@ -37,7 +37,7 @@ import {
   makeUser,
 } from '../fixtures/fake-events.js';
 
-describe('node0 exemption (§5.1)', () => {
+describe('node0 exemption', () => {
   it('excludes the system head node from both views', () => {
     const state = reduceEvents([
       makeSystem(0, 'sys!!!'),
@@ -114,7 +114,7 @@ describe('node0 exemption (§5.1)', () => {
   });
 });
 
-describe('nodeKind is the sole segmentation authority (§5.1, Task 1 LESSONS 2)', () => {
+describe('nodeKind is the sole segmentation authority', () => {
   it('routes a user/message-typed checkpoint by nodeKind, not by type', () => {
     const ck = makeCheckpoint(3, 'c1', [1, 2]);
     expect(ck.type).toBe('user/message');
@@ -168,7 +168,7 @@ describe('dual-view accumulation: surface folds on replace, history only grows',
   });
 });
 
-describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall back)', () => {
+describe('replace anchor missing (throw, never silently fall back)', () => {
   it('throws ProjectionAnchorError instead of a wrong block table', () => {
     const orphanSpan = {
       ...makeReplaceCheckpoint(3, 'c1', [1], 'sum!'),
@@ -214,7 +214,7 @@ describe('replace anchor missing (Task 6 M1 ruling: throw, never silently fall b
   });
 });
 
-describe('openTurn fold (native boundary scan: turn/start|turn/end only, S2)', () => {
+describe('openTurn fold (native boundary scan: turn/start|turn/end only)', () => {
   it('derives the open turn from the last turn boundary; tool/call does not participate', () => {
     const open = reduceEvents([
       makeSystem(0, 'sys!!!'),
@@ -248,7 +248,7 @@ describe('openTurn fold (native boundary scan: turn/start|turn/end only, S2)', (
   });
 });
 
-describe('LockState competing nodes (S4 fold semantics, end-seed floor)', () => {
+describe('LockState competing nodes (transaction-lock fold semantics, end-seed floor)', () => {
   it('a matched start/end pair folds free', () => {
     const state = reduceEvents([
       makeCompactionStart(1, 'c1', 0),
@@ -334,7 +334,7 @@ describe('LockState competing nodes (S4 fold semantics, end-seed floor)', () => 
   });
 });
 
-describe('plain-JSON persistent state & volatile side-map (§10)', () => {
+describe('plain-JSON persistent state & volatile side-map', () => {
   const SECRET = 'SECRET-FULL-TEXT-should-not-be-persisted';
 
   it('ProjectionState carries no full text and survives a JSON round trip', () => {
@@ -416,11 +416,11 @@ describe('checkpoint sources & token estimate', () => {
 });
 
 /**
- * standing key 贯通（standing 分级设计 §4.3，评审 B1/B4）：字段必须一路到达
+ * standing key 贯通：字段必须一路到达
  * 派生点——节点存 key、序列化往返保留 key；否则恢复过的会话 key 恒空、策略
  * 静默退化为全保而无任何报错。
  */
-describe('standing key 进入投影节点（§4.3）', () => {
+describe('standing key 进入投影节点', () => {
   it('fold 保留节点 standingKey；无 key 的 standing 节点不带该字段', () => {
     const state = reduceEvents([
       makeSystem(0, 'sys!!!'),
@@ -446,7 +446,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
     expect(serializeProjectionState(viaApply)).toBe(serializeProjectionState(folded));
   });
 
-  it('矩阵 8：segmentNodes 单节点前提——standing 节点永不与他节点合块', () => {
+  it('segmentNodes 单节点前提——standing 节点永不与他节点合块', () => {
     const blocks = segmentNodes([
       { seq: 1, kind: 'standing', tokens: 10 },
       { seq: 2, kind: 'standing', tokens: 10 },
@@ -458,7 +458,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
     expect(blocks.filter((b) => b.kind === 'standing').every((b) => b.nodes.length === 1)).toBe(true);
   });
 
-  it('矩阵 8：replace 保序 + append 单调 ⇒ surface 上 standing 相对顺序 == seq 序', () => {
+  it('replace 保序 + append 单调 ⇒ surface 上 standing 相对顺序 == seq 序', () => {
     const state = reduceEvents([
       makeSystem(0, 'sys!!!'),
       makeStanding(1, 's1', 'runtime-context:snapshot'),
@@ -503,7 +503,7 @@ describe('standing key 进入投影节点（§4.3）', () => {
  * 以前只能靠翻会话日志发现；计数进投影后 status 能直接显示 0。单位是**调用**，
  * `tool/call`（顶层）与 `tool/ptc-dispatch`（PTC 子调用，PTC 预设下唯一形态）两形都数。
  */
-describe('tool call accounting (§8.2 可见性)', () => {
+describe('tool call accounting (可见性)', () => {
   it('counts invocations by tool name across tool/call and ptc-dispatch', () => {
     const state = reduceEvents([
       makeUser(1, 'u1'),
@@ -543,11 +543,11 @@ describe('tool call accounting (§8.2 可见性)', () => {
 });
 
 /**
- * P2 生命周期投影（spec §5.3/§6.1）：退休检查点集合 retiredCheckpointSeqs 按事件流派生——
+ * 生命周期投影：退休检查点集合 retiredCheckpointSeqs 按事件流派生——
  * retire 检查点入集、被 replace 移除即出集；台账行补 kind 分类。恢复按持久化形状重建，
  * 故该集合必须进状态（v7），重启后仍可派生 retired 快照字段。
  */
-describe('P2 retired checkpoint set & ledger kind (§6.1)', () => {
+describe('Retired checkpoint set & ledger kind', () => {
   const summaryEvent = (seq: number, compactionId: string, shadowedSeqs: number[]) => ({
     seq,
     type: 'compaction/summary' as const,

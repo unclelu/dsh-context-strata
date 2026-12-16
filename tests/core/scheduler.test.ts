@@ -55,7 +55,7 @@ function snap(
 }
 
 /**
- * 测试层 decide 包装器（设计 §6.1 第 5 项定案机制）：未显式传 `pressureRatio`
+ * 测试层 decide 包装器（定案机制）：未显式传 `pressureRatio`
  * 时按旧语义由快照 stepTokens/contextWindow 派生（窗口不可用映射 undefined），
  * 使既有保义用例断言数值不变；显式传参的新用例直通。漏传参凑绿由保义用例
  * （未校准优先/双触发紧急优先/pending.turn=null/触线矩阵）点名覆盖拦截。
@@ -80,7 +80,7 @@ function decide(
   // anchorSample 同理：rest 长度 >1 时直通（含显式 undefined=未接线跳过），漏传以 undefined 传入核心。
   const pressureRatio = rest.length > 0 ? rest[0] : derivePressureRatio(snapshot);
   const anchorSample = rest.length > 1 ? rest[1] : undefined;
-  // P1 §6.1：核心签名收为 DecideInputs 对象；本包装保留旧位置形态（139 处调用不动）。
+  // 核心签名收为 DecideInputs 对象；本包装保留旧位置形态（139 处调用不动）。
   return decideCore(snapshot, runtime, config, step, { increments, pressureRatio, anchorSample });
 }
 
@@ -116,7 +116,7 @@ function runtimeWith(
   };
 }
 
-describe('regular tier: growth threshold and cooldown (§6.1/§6.2/§13.1)', () => {
+describe('regular tier: growth threshold and cooldown', () => {
   it('fires regular exactly at the growth threshold and advances baseline/pending', () => {
     const rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
     expect(rt).toMatchObject({ stepBaselineTokens: 1000, lastNudgeStep: -5 });
@@ -153,21 +153,21 @@ describe('regular tier: growth threshold and cooldown (§6.1/§6.2/§13.1)', () 
     expect(r.newRuntime.defer.pending).toBeUndefined();
   });
 
-  it('uses the config argument for thresholds (freeze point is runtime.ts, §10)', () => {
+  it('uses the config argument for thresholds (freeze point is runtime.ts)', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     const wider: PluginConfig = { ...BASE, growthTokens: 200 };
     expect(decide(snap(1150, 100000), rt, wider, 30).decision).toBe('none');
     expect(decide(snap(1150, 100000), rt, BASE, 30).decision).toBe('regular');
   });
 
-  it('does not read snapshot lock: §6 gives the scheduler no lock rule', () => {
+  it('does not read snapshot lock: the scheduler has no lock rule', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     const locked = { ...snap(1100, 100000), lock: { active: { compactionId: 'c1', seq: 3 } } };
     expect(decide(locked, rt, BASE, 30).decision).toBe('regular');
   });
 });
 
-describe('defer state machine: pending resolution and streak (§6.3)', () => {
+describe('defer state machine: pending resolution and streak', () => {
   it('counts one defer and clears pending when a model step completes without compress', () => {
     const rt = runtimeWith({
       stepBaselineTokens: 1100,
@@ -256,7 +256,7 @@ describe('defer state machine: pending resolution and streak (§6.3)', () => {
   });
 });
 
-describe('growth threshold stays at base regardless of defer streak (§5.2)', () => {
+describe('growth threshold stays at base regardless of defer streak', () => {
   it('no raising below deferThreshold', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 2 } });
     expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
@@ -266,7 +266,7 @@ describe('growth threshold stays at base regardless of defer streak (§5.2)', ()
     const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 3 } });
     expect(decide(snap(1099, 100000), rt, BASE, 30).decision).toBe('none');
     expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
-    // streak=10 同样恒基数（规格 §7 纯函数层钉子）
+    // streak=10 同样恒基数（纯函数层钉子）
     const rt10 = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 10 } });
     expect(decide(snap(1100, 100000), rt10, BASE, 30).decision).toBe('regular');
   });
@@ -286,7 +286,7 @@ describe('growth threshold stays at base regardless of defer streak (§5.2)', ()
   });
 });
 
-describe('small window derivation (§6.1)', () => {
+describe('small window derivation', () => {
   it('uses contextWindow/4 when the window is under 4x growthTokens', () => {
     // growth 100, window 300 < 400 => effective 75. Totals stay under the
     // emergency line (175/300 = 0.58) so only the regular tier is in play.
@@ -309,14 +309,14 @@ describe('small window derivation (§6.1)', () => {
   });
 });
 
-describe('emergency tier (§6.2)', () => {
+describe('emergency tier', () => {
   it('fires at the emergency line even with negative growth inside cooldown', () => {
     // baseline 1000, total 950 (growth -50), last nudge 1 step ago:
     // emergency bypasses both the growth threshold and the cooldown.
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: 19, defer: { streak: 0 } });
     const r = decide(snap(950, 1000), rt, BASE, 20);
     expect(r.decision).toBe('emergency');
-    // baseline takes the max-of-two-references rule (§6.1): it does not drop
+    // baseline takes the max-of-two-references rule: it does not drop
     expect(r.newRuntime.stepBaselineTokens).toBe(1000);
     expect(r.newRuntime.lastNudgeStep).toBe(20);
     expect(r.newRuntime.defer.pending).toEqual({ step: 20, turn: 7 });
@@ -346,13 +346,13 @@ describe('emergency tier (§6.2)', () => {
     expect(decide(snap(5000, 0), rt, BASE, 20).decision).toBe('regular');
   });
 
-  it('emergency outranks regular when both conditions hold (M-3)', () => {
+  it('emergency outranks regular when both conditions hold', () => {
     const rt = runtimeWith({ stepBaselineTokens: 100, lastNudgeStep: -1000 });
     // growth 860 >= 100 and 960/1000 = 0.96 >= 0.95: both tiers armed
     expect(decide(snap(960, 1000), rt, BASE, 20).decision).toBe('emergency');
   });
 
-  it('treats negative and NaN windows as missing (sanitized, M-3)', () => {
+  it('treats negative and NaN windows as missing (sanitized)', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     expect(decide(snap(5000, -5), rt, BASE, 20).decision).toBe('regular');
     expect(decide(snap(5000, Number.NaN), rt, BASE, 20).decision).toBe('regular');
@@ -360,7 +360,7 @@ describe('emergency tier (§6.2)', () => {
     expect(effectiveGrowthThreshold(BASE, Number.NaN)).toBe(100);
   });
 
-  it('records pending.turn as null between turns (openTurn null, M-3)', () => {
+  it('records pending.turn as null between turns (openTurn null)', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     const r = decide(snap(950, 1000, null), rt, BASE, 20);
     expect(r.decision).toBe('emergency');
@@ -368,7 +368,7 @@ describe('emergency tier (§6.2)', () => {
   });
 });
 
-describe('missing meter and disabled plugin (§6.1 degradation)', () => {
+describe('missing meter and disabled plugin (degradation)', () => {
   it('missing totalTokens: whole round silent, baseline and lastNudgeStep untouched', () => {
     const rt = runtimeWith({
       stepBaselineTokens: 1000,
@@ -394,7 +394,7 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
     expect(r.newRuntime.stepBaselineTokens).toBe(1000);
   });
 
-  it('compress during a meter outage parks the baseline for recalibration (I-1)', () => {
+  it('compress during a meter outage parks the baseline for recalibration', () => {
     const rt = runtimeWith({
       stepBaselineTokens: 1000,
       lastNudgeStep: -1000,
@@ -426,7 +426,7 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
     expect(second.decision).toBe('regular');
   });
 
-  it('calibration outranks emergency on the first valid meter (M-3)', () => {
+  it('calibration outranks emergency on the first valid meter', () => {
     const rt = createSessionRuntime(BASE, mintStepTokens(Number.NaN), 0);
     const r = decide(snap(950, 1000), rt, BASE, 10);
     expect(r.decision).toBe('none');
@@ -443,7 +443,7 @@ describe('missing meter and disabled plugin (§6.1 degradation)', () => {
   });
 });
 
-describe('end-to-end: three defers leave the threshold at base, compress clears the streak (§5.2)', () => {
+describe('end-to-end: three defers leave the threshold at base, compress clears the streak', () => {
   it('threads newRuntime through a full nudge/defer/threshold/compress sequence', () => {
     let rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
     const step = (
@@ -482,7 +482,7 @@ describe('end-to-end: three defers leave the threshold at base, compress clears 
   });
 });
 
-describe('SessionRuntimeStore (src/runtime.ts): per-session holding, config freeze, dispose (§4.4/§10)', () => {
+describe('SessionRuntimeStore (src/runtime.ts): per-session holding, config freeze, dispose', () => {
   it('getOrCreate freezes the first-seen config; later configs do not leak in', () => {
     const store = new SessionRuntimeStore();
     const first = { ...BASE, growthTokens: 111 };
@@ -530,7 +530,7 @@ describe('SessionRuntimeStore (src/runtime.ts): per-session holding, config free
   });
 });
 
-describe('structural fix: caliber separation (§3.1/§3.2)', () => {
+describe('structural fix: caliber separation', () => {
   it('scenario B replayed in step caliber: step-caliber crossing fires within 2 rounds despite calibrate divergence', () => {
     // 修复后 status 兜底等价构造：runtime 以同一快照的 stepTokens 建基线（品牌直达），
     // calibrate 与 step 悬殊（+30000 系统成本差）不得推迟提醒。
@@ -552,7 +552,7 @@ describe('structural fix: caliber separation (§3.1/§3.2)', () => {
   });
 });
 
-describe('structural fix: emergency decoupling + suppression window (§3.3)', () => {
+describe('structural fix: emergency decoupling + suppression window', () => {
   it('low pressure ratio with growth crossing fires regular, not emergency', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     const r = decide(snap(1200, 100000), rt, BASE, 20, undefined, 0.5);
@@ -599,7 +599,7 @@ describe('structural fix: emergency decoupling + suppression window (§3.3)', ()
   });
 });
 
-describe('anchor accumulation step 2.5 (§5.5)', () => {
+describe('anchor accumulation step 2.5', () => {
   it('pure usage sequence: accumulated growth equals total difference', () => {
     let rt = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
     let r = decide(snap(1000, 100000), rt, ANCHOR, 10, undefined, 0, anchorSample(10000, 'usage', 1));
@@ -666,7 +666,7 @@ describe('anchor accumulation step 2.5 (§5.5)', () => {
     expect(r.newRuntime.anchorGrowthTokens).toBe(102);
   });
 
-  it('missing sample step then recovery: no double-counted gap, no NaN (C2)', () => {
+  it('missing sample step then recovery: no double-counted gap, no NaN', () => {
     let rt = createSessionRuntime(ANCHOR_WIDE, mintStepTokens(1000), 0);
     let r = decide(snap(1000, 100000), rt, ANCHOR_WIDE, 10, undefined, 0, anchorSample(10000, 'usage', 1, 1.5));
     rt = r.newRuntime;
@@ -1054,7 +1054,7 @@ describe('anchor accumulation step 2.5 (§5.5)', () => {
   });
 });
 
-describe('computeAnchorDelta pure function (§5.5 A/B table, status single source)', () => {
+describe('computeAnchorDelta pure function (status single source)', () => {
   it('A branch when usage-to-usage with advancing revision, ignoring rho', () => {
     const d = computeAnchorDelta(
       anchorSample(10100, 'usage', 3, 0.1),
@@ -1101,7 +1101,7 @@ describe('computeAnchorDelta pure function (§5.5 A/B table, status single sourc
   });
 });
 
-describe('DecideInputs 对象入参等价（P1 §6.1）', () => {
+describe('DecideInputs 对象入参等价', () => {
   it('对象入参、旧位置包装、本文件包装三路结果逐字段相同', () => {
     const rt = createSessionRuntime(BASE, mintStepTokens(1000), 0);
     const inc = { modelStepsCompleted: 1 };

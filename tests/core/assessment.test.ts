@@ -1,6 +1,6 @@
 /**
- * 层 A 共享可压判据（P1 设计 §4.1）：`assessSurface` 的 tiers 须与迁移前的
- * `classifyProtection` 逐位相同（不变量 A2）；compressible/isNudge/终点保守化
+ * 层 A 共享可压判据：`assessSurface` 的 tiers 须与迁移前的
+ * `classifyProtection` 逐位相同（逐位对拍不变量）；compressible/isNudge/终点保守化
  * 所需事实（singleSeqAssistant/ambiguous/pairBefore/pairAfter）逐项钉死；
  * A 层为叶子（不 import gates/render，import 图断言）。
  */
@@ -60,7 +60,7 @@ const cfg = (patch: Partial<PluginConfig> = {}): PluginConfig => ({
 
 const sorted = (s: ReadonlySet<unknown>): string[] => [...s].sort() as string[];
 
-describe('assessSurface tiers 与旧 classifyProtection 逐位对拍（A2）', () => {
+describe('assessSurface tiers 与旧 classifyProtection 逐位对拍', () => {
   it('混合面：hard/soft/superseded/waitFor 与迁移前期望一致', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
@@ -164,7 +164,7 @@ describe('A 层叶子约束（import 图）', () => {
   });
 });
 
-describe('退休块评估（P2 §7.1：retired 事实 + compressible 收紧）', () => {
+describe('退休块评估（retired 事实 + compressible 收紧）', () => {
   it('退休检查点 retired===true 且 compressible===false（含最新检查点亦然之外的普通检查点恒 false 事实）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1], tokens: 10 },

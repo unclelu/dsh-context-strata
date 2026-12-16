@@ -1,15 +1,15 @@
 /**
- * Task 5 红测 — `context_retire` 编排（设计 §8.1–§8.4；P2 实施 Task 5）。
+ * 红测 — `context_retire` 编排（检查点生命周期线实施）。
  *
  * 锁定：
  * - 整调用失败通道：NO_SESSION / SELECTOR_PRUNER_PRESENT（快照前拒）/
  *   INVALID_ITEMS 四格 / 快照失败透传 / LOCKED·ORPHAN_START / NO_ROUTE 与
  *   INVALID_COMPACTION_ID 的 TxBuildError 透传 / append 失败不冒充 applied /
- *   意外 → LIFECYCLE_INTERNAL_ERROR；整调用失败时三列恒空、顶层码代之（§8.3）；
+ *   意外 → LIFECYCLE_INTERNAL_ERROR；整调用失败时三列恒空、顶层码代之；
  * - 三列部分成功（D5）：applied+noop+failed 同批呈现、ok 仅当 failures 为空、
  *   一次 appendBatch、results 按入参序且 compactionId/newBlockId 按倒序载荷
  *   位置正确回映射（seqs[i*4+2]）；
- * - 原文面前置解析（§8.2）：含 restore 项时 adapter getOriginTexts 调用序在
+ * - 原文面前置解析：含 restore 项时 adapter getOriginTexts 调用序在
  *   最终快照之前；解析不可得时 restore 逐项 INDEX_REBUILDING 而同批 retire
  *   照常 applied；纯 retire 批次跳过解析（零调用）；
  * - restore 成功：原文逐字还原（索引行剥除）+ originHistoryIds 索引行再生；
@@ -227,7 +227,7 @@ const run = (
 ): Promise<ContextRetireValue> =>
   tool.execute(args, execCtx) as Promise<ContextRetireValue>;
 
-describe('工具声明（§8 并发口径 + 注册面）', () => {
+describe('工具声明（并发口径 + 注册面）', () => {
   it('名为 context_retire，exclusive（isConcurrencySafe 不为 true），output 三列恒在声明', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(tool.name).toBe(CONTEXT_RETIRE_TOOL_NAME);
@@ -364,7 +364,7 @@ describe('整调用失败通道（三列恒空、顶层码代之）', () => {
   });
 });
 
-describe('三列部分成功与落盘编排（§8.3）', () => {
+describe('三列部分成功与落盘编排', () => {
   it('混合批：applied+两 noop+failed 三列同现、ok=false、一次落盘、文本行同信息量', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [toolSnap(), toolSnap(), postSnapSingle()];
@@ -436,7 +436,7 @@ describe('三列部分成功与落盘编排（§8.3）', () => {
   });
 });
 
-describe('restore 原文面前置解析（§8.2 顺序契约）', () => {
+describe('restore 原文面前置解析（顺序契约）', () => {
   it('解析在最终快照之前调用；解析不可得 → restore 逐项 INDEX_REBUILDING、同批 retire 照常 applied', async () => {
     const adapter = new FakeAdapter();
     adapter.originTexts = undefined;
@@ -483,8 +483,8 @@ describe('restore 原文面前置解析（§8.2 顺序契约）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Task 7：context_rewrite 编排（spec §8.2/§8.4；规划分支已随 Task 4 落盘，
-// 本段只锁工具层：恒先解析后快照、三列部分成功、G6 警告通道进回执、整调用
+// context_rewrite 编排（规划分支已落盘，
+// 本段只锁工具层：恒先解析后快照、三列部分成功、摘要下限警告通道进回执、整调用
 // 失败三列空、exclusive 声明、缺省工厂 rewrite 种类段）。
 // ---------------------------------------------------------------------------
 
@@ -519,7 +519,7 @@ const runRewrite = (
 ): Promise<ContextRewriteValue> =>
   tool.execute(args, execCtx) as Promise<ContextRewriteValue>;
 
-describe('Task 7 context_rewrite：工具声明', () => {
+describe('context_rewrite：工具声明', () => {
   it('名为 context_rewrite、exclusive、items 必填 block+summary、描述含 R9 的 search 定位句', () => {
     const { tool } = makeRewriteTool(new FakeAdapter());
     expect(tool.name).toBe(CONTEXT_REWRITE_TOOL_NAME);
@@ -544,7 +544,7 @@ describe('Task 7 context_rewrite：工具声明', () => {
   });
 });
 
-describe('Task 7 context_rewrite：恒先解析后快照（§8.2 顺序契约）', () => {
+describe('context_rewrite：恒先解析后快照（顺序契约）', () => {
   it('恒先解析：纯 rewrite 批 getOriginTexts 在最终快照之前恰一次（覆盖快照→解析→最终快照）', async () => {
     const adapter = new FakeAdapter();
     adapter.originTexts = rewriteTexts();
@@ -597,7 +597,7 @@ describe('Task 7 context_rewrite：恒先解析后快照（§8.2 顺序契约）
   });
 });
 
-describe('Task 7 context_rewrite：三列部分成功与警告通道', () => {
+describe('context_rewrite：三列部分成功与警告通道', () => {
   it('混合批：applied+failed 同现、最新检查点 REWRITE_NOT_SHORTER 明示 compress 面不可达、一次落盘', async () => {
     const adapter = new FakeAdapter();
     adapter.originTexts = rewriteTexts();
@@ -643,7 +643,7 @@ describe('Task 7 context_rewrite：三列部分成功与警告通道', () => {
     expect(value.text).toContain('item 0 noop UNCHANGED');
   });
 
-  it('G6 警告带：放行且警告进回执顶层 warnings、文本含警告行（tokens100→下限50，40 字符在警告带）', async () => {
+  it('摘要下限警告带：放行且警告进回执顶层 warnings、文本含警告行（tokens100→下限50，40 字符在警告带）', async () => {
     const adapter = new FakeAdapter();
     adapter.originTexts = rewriteTexts();
     adapter.snapshots = [toolSnap(), toolSnap(), postSnapSingle()];
@@ -652,8 +652,8 @@ describe('Task 7 context_rewrite：三列部分成功与警告通道', () => {
     expect(value.ok).toBe(true);
     expect(value.results).toHaveLength(1);
     expect(value.warnings).toHaveLength(1);
-    expect(value.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
-    expect(value.text).toContain('warning item 0 G6 SUMMARY_NEAR_FLOOR');
+    expect(value.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
+    expect(value.text).toContain('warning item 0 summary-quality SUMMARY_NEAR_FLOOR');
   });
 
   it('提交文本的旧索引行被剥除、落盘检查点再生溯源索引行（h2），不带入参伪造的 h9', async () => {
@@ -673,7 +673,7 @@ describe('Task 7 context_rewrite：三列部分成功与警告通道', () => {
   });
 });
 
-describe('Task 7 context_rewrite：整调用失败通道（三列恒空）', () => {
+describe('context_rewrite：整调用失败通道（三列恒空）', () => {
   it('无 session → NO_SESSION（快照/解析零调用）', async () => {
     const adapter = new FakeAdapter();
     const { tool } = makeRewriteTool(adapter);
@@ -710,14 +710,14 @@ describe('Task 7 context_rewrite：整调用失败通道（三列恒空）', () 
 });
 
 // ---------------------------------------------------------------------------
-// Task 8（§9.2 端到端）：lifecycle 落盘计数经投影差分进入 decide 插件
-// compress 消费分支。装配模板 = adapter.test I-2（decide 增量消费）；触发源
+// 端到端：lifecycle 落盘计数经投影差分进入 decide 插件
+// compress 消费分支。装配模板 = adapter.test（decide 增量消费）；触发源
 // 换为真实 retire 工具落盘：投影对全部 `strata:` 事务计入 compressCompleted
-// （reducer 结算口径，§9.2），故落盘后计数差分恰为 applied 笔数——本例以
-// 落盘回执 results 长度驱动 counts 差分，并原样复刻 index.ts 入口 M-1 差分式。
+// （reducer 结算口径），故落盘后计数差分恰为 applied 笔数——本例以
+// 落盘回执 results 长度驱动 counts 差分，并原样复刻 index.ts 入口计数游标差分式。
 // ---------------------------------------------------------------------------
 
-describe('Task 8 §9.2：lifecycle 落盘计数 → decide 插件 compress 消费分支', () => {
+describe('lifecycle 落盘计数 → decide 插件 compress 消费分支', () => {
   it('retire 落盘 1 笔 → 差分 compressCompleted=1 → 清 streak/pending、arm 抑制窗、重锚基线', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [toolSnap(), postSnapSingle()];
@@ -730,7 +730,7 @@ describe('Task 8 §9.2：lifecycle 落盘计数 → decide 插件 compress 消�
     const config = cfg();
     const pre = toolSnap();
     const post = toolSnap();
-    // 投影结算口径（§9.2）：lifecycle 事务与 compress 同计 compressCompleted，
+    // 投影结算口径：lifecycle 事务与 compress 同计 compressCompleted，
     // 落盘后累计计数 = 落盘前 + applied 笔数。
     post.counts = { ...pre.counts, compressCompleted: pre.counts.compressCompleted + value.results.length };
     const runtime = {
@@ -743,7 +743,7 @@ describe('Task 8 §9.2：lifecycle 落盘计数 → decide 插件 compress 消�
         nativeCompressCompleted: pre.counts.nativeCompressCompleted,
       },
     };
-    // index.ts M-1 差分式（原样复刻）：
+    // index.ts 计数游标差分式（原样复刻）：
     const increments = {
       modelStepsCompleted: Math.max(0, post.counts.modelStepsCompleted - runtime.incrementsCursor.modelStepsCompleted),
       compressCompleted: Math.max(0, post.counts.compressCompleted - runtime.incrementsCursor.compressCompleted),

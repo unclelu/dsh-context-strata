@@ -1,5 +1,5 @@
 /**
- * 块身份回显纯函数（2026-12-12 块引用身份化设计 B2/B3.1/B4）。
+ * 块身份回显纯函数。
  *
  * 逐字锁定三样：身份三元组格式（回执与拒绝消息共用）、区间身份的多块形态、
  * 合法切分建议的边界（全受阻不给假建议、超 4 段折叠）。
@@ -46,7 +46,7 @@ describe('blockIdentity / rangeIdentity', () => {
   });
 });
 
-describe('legalRangeSegments（B3.1 切分建议）', () => {
+describe('legalRangeSegments（切分建议）', () => {
   const seq = (n: number, kind: BlockKind = 'user'): SurfaceBlock =>
     block(`b${n}`, kind, [n], 100);
   const blocks = [seq(16), seq(17), seq(21), seq(22), seq(23), seq(24)];

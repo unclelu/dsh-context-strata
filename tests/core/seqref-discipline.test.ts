@@ -29,7 +29,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// 项目 lib 无 Node 类型：按 tests/live/long-task.test.ts 的先例从 globalThis 取 process
+// 项目 lib 无 Node 类型：从 globalThis 取 process
 const CWD = (globalThis as { process?: { cwd(): string } }).process?.cwd() ?? '.';
 const SRC_ROOT = join(CWD, 'src');
 const SINGLE_EXIT = 'src/core/seqref.ts';

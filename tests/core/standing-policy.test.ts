@@ -1,5 +1,5 @@
 /**
- * standing key 派生与可降级登记表（standing 分级设计 §4.1/§4.2，测试矩阵 6/7 的单元底座）。
+ * standing key 派生与可降级登记表（单元底座）。
  *
  * 两条铁律：
  * - key 只做字段拼装，不做策略判断；缺 `form` 的存量形态必须落 `:unknown`，
@@ -14,7 +14,7 @@ import {
   standingKeyOf,
 } from '../../src/core/standing-policy.js';
 
-describe('standingKeyOf（§4.1 派生表）', () => {
+describe('standingKeyOf（派生表）', () => {
   it('runtime-context 的 snapshot 形态 → runtime-context:snapshot', () => {
     expect(standingKeyOf({ kind: 'runtime-context', form: 'snapshot' })).toBe('runtime-context:snapshot');
   });
@@ -61,7 +61,7 @@ describe('standingKeyOf（§4.1 派生表）', () => {
   });
 });
 
-describe('policyFor（§4.2 登记表：表外一律 protect-all）', () => {
+describe('policyFor（登记表：表外一律 protect-all）', () => {
   it('首版只放开两个已证实的键', () => {
     expect([...LATEST_ONLY_KEYS].sort()).toEqual(['runtime-context:snapshot', 'skill-catalog:catalog']);
     expect(policyFor('runtime-context:snapshot')).toBe('latest-only');

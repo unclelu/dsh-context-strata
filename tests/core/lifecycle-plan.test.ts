@@ -1,12 +1,12 @@
 /**
- * P2 Task 4（+ rewrite 分支，spec §4.1–§4.5）— lifecycle 纯规划红测。
+ * lifecycle 纯规划红测（rewrite 分支）。
  *
  * 锁定：资格表 retire/restore（及 rewrite 资格级）逐格；指针 refs 三级
  * （originHistoryIds → bridge → 空）与指针文本 ≥50 字符；restore 逐字还原
  * （剥索引行比较）+ refs 历史反查回退（禁 bridge.get(指针块号)）；判定优先级
  * 组合（非法 action 先于 noop、expectSeq 失配先于资格、重复先于歧义、
  * NOT_RETIRED noop 先于 INDEX_REBUILDING）；失败回显（blockId/action 可解析
- * 才回显、已解析 detail 尾附 blockIdentity）；import 图纪律（spec §3）。
+ * 才回显、已解析 detail 尾附 blockIdentity）；import 图纪律。
  */
 // @ts-ignore -- no Node types in project lib; node:fs exists at runtime only
 import { readFileSync } from 'node:fs';
@@ -113,7 +113,7 @@ function cloneSnap(snap: Snapshot): Snapshot {
 const bySeq = (snap: Snapshot, seq: number) => snap.surfaceBlocks.find((b) => b.seqs.includes(seq))!;
 const byKind = (snap: Snapshot, kind: string) => snap.surfaceBlocks.find((b) => b.kind === kind)!;
 
-describe('资格表 retire/restore 两列（spec §4.1）', () => {
+describe('资格表 retire/restore 两列', () => {
   it('非退休检查点：retire→applied 指针，restore→noop NOT_RETIRED', () => {
     const snap = makeSnapB();
     const ck = bySeq(snap, 5);
@@ -183,7 +183,7 @@ describe('资格表 retire/restore 两列（spec §4.1）', () => {
   });
 });
 
-describe('retire 指针文本与 refs 三级（spec §4.4(a)）', () => {
+describe('retire 指针文本与 refs 三级', () => {
   it('一级 originHistoryIds：指针行逐字、双文本同文、≥50 字符', () => {
     const snap = makeSnapB();
     const ck = bySeq(snap, 5);
@@ -222,7 +222,7 @@ describe('retire 指针文本与 refs 三级（spec §4.4(a)）', () => {
   });
 });
 
-describe('restore 文本与 refs 回退（spec §4.4(c)）', () => {
+describe('restore 文本与 refs 回退', () => {
   const texts5 = new Map<number, string>([[5, 'sum beta\n\n[originals: h0..h2 · context_retrieve]']]);
 
   it('逐字还原：剥源索引行得基文本、按传递溯源重拼索引行', () => {
@@ -271,7 +271,7 @@ describe('restore 文本与 refs 回退（spec §4.4(c)）', () => {
   });
 });
 
-describe('判定优先级组合与失败回显（spec §4.5/§8.3）', () => {
+describe('判定优先级组合与失败回显', () => {
   it('组合1：已退休块 + 非法 action → INVALID_ITEM 先行（不产 noop）', () => {
     const snap = makeSnapA();
     const ptr = bySeq(snap, 6);
@@ -359,7 +359,7 @@ describe('判定优先级组合与失败回显（spec §4.5/§8.3）', () => {
   });
 });
 
-describe('rewrite 分支（spec §4.4(b)/§4.5 6–9 级，随 Task 4 一并落盘）', () => {
+describe('rewrite 分支（6–9 级）', () => {
   const withTokens = (snap: Snapshot, seq: number, tokens: number): Snapshot => {
     const c = cloneSnap(snap);
     const b = bySeq(c, seq);
@@ -403,7 +403,7 @@ describe('rewrite 分支（spec §4.4(b)/§4.5 6–9 级，随 Task 4 一并落�
     expect(pB.failures[0].detail).toContain('compress 面不可达');
   });
 
-  it('G6 三分：低于下限硬拒 SUMMARY_BELOW_FLOOR；警告带放行+SUMMARY_NEAR_FLOOR', () => {
+  it('摘要下限三分：低于下限硬拒 SUMMARY_BELOW_FLOOR；警告带放行+SUMMARY_NEAR_FLOOR', () => {
     // tokens 2500 → sourceCharsEst=10000, floor=max(50, ceil(2500*4*0.01))=100, 警告下沿 65
     const snap = withTokens(makeSnapC(), 3, 2500);
     const a = bySeq(snap, 3);
@@ -415,7 +415,7 @@ describe('rewrite 分支（spec §4.4(b)/§4.5 6–9 级，随 Task 4 一并落�
     const near = planLifecycle(snap, [{ block: a.id, action: 'rewrite', summary: 'x'.repeat(80) }], { texts });
     expect(near.applied).toHaveLength(1);
     expect(near.warnings).toHaveLength(1);
-    expect(near.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+    expect(near.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
   });
 
   it('长于源量：放行+SUMMARY_LONGER_THAN_SOURCE 警告', () => {
@@ -426,7 +426,7 @@ describe('rewrite 分支（spec §4.4(b)/§4.5 6–9 级，随 Task 4 一并落�
     const plan = planLifecycle(snap, [{ block: a.id, action: 'rewrite', summary: 'e'.repeat(500) }], { texts });
     expect(plan.applied).toHaveLength(1);
     expect(plan.warnings).toHaveLength(1);
-    expect(plan.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_LONGER_THAN_SOURCE' });
+    expect(plan.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_LONGER_THAN_SOURCE' });
   });
 
   it('applied 文本：summaryText=剥行 trim 提交文本，checkpointText 拼溯源索引行', () => {
@@ -491,7 +491,7 @@ describe('rewrite 分支（spec §4.4(b)/§4.5 6–9 级，随 Task 4 一并落�
   });
 });
 
-describe('import 图纪律（spec §3：lifecycle 仅限纯层三模块 + gates 类型面）', () => {
+describe('import 图纪律（lifecycle 仅限纯层三模块 + gates 类型面）', () => {
   it('lifecycle.ts 的 import 仅限 types/txbuilder/identity 与 gates 类型导入', () => {
     const src = readFileSync(join(CWD, 'src/core/lifecycle.ts'), 'utf8');
     const specs = [...src.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]);

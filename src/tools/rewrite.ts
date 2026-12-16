@@ -1,25 +1,25 @@
 /**
- * `context_rewrite` 工具编排（设计 §4.4(b)/§8.2/§8.3/§8.4；P2 实施 Task 7）。
+ * `context_rewrite` 工具编排（检查点生命周期：rewrite 面）。
  *
  * 编排形态镜像 `context_retire`（同源助手：`origin-texts.ts` 原文面解析、
  * `append-inputs.ts` 落盘转换、错误码 `LIFECYCLE_INTERNAL_ERROR`/
  * `INVALID_ITEMS` 单源于 `retire.ts`）。与 retire 的三处差异：
- * 1. **恒先解析**（§8.2 顺序契约）：rewrite 批必含文本需求——结构层之后
+ * 1. **恒先解析**（顺序契约）：rewrite 批必含文本需求——结构层之后
  *    无条件先以覆盖快照解析原文面（adapter `getOriginTexts` 在最终快照
  *    之前），再取最终快照；解析不可得（undefined）不整调用拒，规划层逐项
- *    `INDEX_REBUILDING`（资格/身份类失败仍先于原文需求判定，§4.5 优先级）。
+ *    `INDEX_REBUILDING`（资格/身份类失败仍先于原文需求判定）。
  * 2. 规划路由 `options.tool: 'rewrite'`：项内 `action` 缺省即 rewrite，
  *    混入 `retire`/`restore` 判 `INVALID_ITEM`（lifecycle.ts 路由面）。
  * 3. 入参面为 `{block, summary, expectSeq?}`（无 action 语义面）：`summary`
  *    非字符串/缺失/trim 空由规划层逐项 `EMPTY_SUMMARY`（非结构层）。
  *
- * 其余纪律与 retire 同款（镜像 §8.3）：最终快照之后零 await（规划/构建/
+ * 其余纪律与 retire 同款：最终快照之后零 await（规划/构建/
  * 落盘同步直落）；applied 非空时一次 `appendBatch` 整批落盘；落盘后重取
  * 快照按 `seqs[i*4+2]` 定位新块号（失败降级 null 不推翻成功）；逐项部分
- * 成功（D5），整调用 `ok` 仅当 failures 为空；G6 警告带放行时警告进回执
+ * 成功，整调用 `ok` 仅当 failures 为空；摘要下限警告带放行时警告进回执
  * 顶层 `warnings` 且文本附警告行（`formatWarnings` 同形）。
  *
- * 并发：exclusive（不声明 `isConcurrencySafe`，§8 首段）。注册走
+ * 并发：exclusive（不声明 `isConcurrencySafe`）。注册走
  * `ctx.tools.register` 无条件出口（与 retire 及四既有工具同）。
  *
  * 错误通道与 retire 完全同构：adapter 结构化失败按码透传顶层三列恒空；
@@ -77,7 +77,7 @@ export interface ContextRewriteDeps {
   mintCompactionId?: (kind?: StrataTransactionKind) => string;
 }
 
-/** 工具返回值形状（spec §8.3 两工具同构，定型于 core/lifecycle）。 */
+/** 工具返回值形状（两工具同构，定型于 core/lifecycle）。 */
 export type ContextRewriteValue = LifecycleToolValue;
 
 /** 结构层解析：args 须为对象、items 须为非空数组且每项为普通对象（字段值归规划层）。 */
@@ -99,7 +99,7 @@ function formatWarnings(warnings: readonly GateWarning[]): string {
   return `\n${lines.join('\n')}`;
 }
 
-/** 整调用级失败回执：三列恒空、顶层 code/detail/retryable 代之（§8.3）。 */
+/** 整调用级失败回执：三列恒空、顶层 code/detail/retryable 代之。 */
 function failureValue(opts: {
   code: string;
   detail: string;
@@ -123,7 +123,7 @@ function failureValue(opts: {
   };
 }
 
-/** 三列同信息量文本行（§8.3）：归并后按入参序逐行，applied 镜像 compress 行式。 */
+/** 三列同信息量文本行：归并后按入参序逐行，applied 镜像 compress 行式。 */
 function assembleLines(
   results: readonly LifecycleItemReceipt[],
   noops: LifecycleToolValue['noops'],
@@ -217,7 +217,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
       required: ['items'],
       additionalProperties: false,
     },
-    // exclusive 语义（§8 首段）：刻意不声明 isConcurrencySafe（宿主缺省即串行排斥）。
+    // exclusive 语义：刻意不声明 isConcurrencySafe（宿主缺省即串行排斥）。
     output: {
       schema: {
         type: 'object',
@@ -253,7 +253,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
 
       let warnings: GateWarning[] = [];
       try {
-        // §16 定案（与 compress/retire 同口径）：选择器 pruner 在场时落盘前、取快照前拒执行。
+        // 同装双压拒执行（与 compress/retire 同口径）：选择器 pruner 在场时落盘前、取快照前拒执行。
         if (adapter.isSelectorPrunerPresent(session)) {
           const detail = `selector pruner tool '${SELECTOR_PRUNER_TOOL_NAME}' (dsh-context-compression-improved) is installed; `
             + 'co-installing it with context_rewrite would double-manage checkpoint summaries and harm quality. '
@@ -265,7 +265,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
           });
         }
 
-        // 结构层（§8.3 第 1 层）：容器形状非法 → 整调用 INVALID_ITEMS；字段值归规划层逐项判定。
+        // 结构层（第 1 层）：容器形状非法 → 整调用 INVALID_ITEMS；字段值归规划层逐项判定。
         const items = parseItems(args);
         if (items === null) {
           return failureValue({
@@ -275,7 +275,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
           });
         }
 
-        // 原文面前置解析（§8.2 顺序契约）：rewrite 批恒先解析——先以覆盖快照
+        // 原文面前置解析（顺序契约）：rewrite 批恒先解析——先以覆盖快照
         // 解析（adapter getOriginTexts 在最终快照之前），解析不可得（undefined）
         // 不整调用拒，只使合格项逐项 INDEX_REBUILDING（规划层判定）。
         const coverageResult = adapter.getSnapshot(session, exec?.agent, 'step');
@@ -288,7 +288,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
         }
         const texts = await resolveOriginTexts(adapter, store, session, coverageResult);
 
-        // 最终快照：其后至落盘零 await（规划/构建/落盘同步直落，§8.2 第 2 项）。
+        // 最终快照：其后至落盘零 await（规划/构建/落盘同步直落）。
         const snapshotResult = adapter.getSnapshot(session, exec?.agent, 'step');
         if (isGateFailure(snapshotResult)) {
           return failureValue({
@@ -352,7 +352,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
         }
 
         // 落盘后重取快照定位新块号：取快照失败/找不到都只降级为 null，
-        // 不推翻已落盘成功（不穿透到外层 M-7 兜底）。seqs 下标按 payloads
+        // 不推翻已落盘成功（不穿透到外层入口兜底）。seqs 下标按 payloads
         // 倒序位置 i*4+2（每事务四连、检查点居第三），回映射入参 itemIndex。
         let post: Snapshot | undefined;
         try {
@@ -399,7 +399,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
             warnings,
           });
         }
-        // M-7 兜底：编排任何意外 → 结构化内部错误回执（applied 未落盘部分不冒充成功）
+        // 入口兜底：编排任何意外 → 结构化内部错误回执（applied 未落盘部分不冒充成功）
         const detail = err instanceof Error ? err.message : String(err);
         return failureValue({
           code: LIFECYCLE_INTERNAL_ERROR_CODE,

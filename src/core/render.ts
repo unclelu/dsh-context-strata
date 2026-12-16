@@ -1,13 +1,13 @@
 /**
- * 纯渲染（设计 §6.2 nudge 两档文案、§8.2 context_status 全字段；Task 6）。
+ * 纯渲染（nudge 两档文案、context_status 全字段）。
  *
  * 入口：`renderNudgeList(snapshot, config, opts)` / `renderStatus(snapshot,
  * runtime, config, opts)`。消费既有不可变快照，只拼字符串——不读 log、
- * 不调宿主计量（块 tokens 由快照给出，§5.3/calibrate 在适配层完成）。
+ * 不调宿主计量（块 tokens 由快照给出，calibrate 在适配层完成）。
  * 文案资源来自 `../prompt/text.ts`（纯数据），locale 由调用方解析后传入。
  *
- * 保护尾区派生（G5，两处共用 `computeProtectedBlocks`）：
- * 保护分级单源在 `assessment.ts`（P1 §4.1 层 A）：最近 `preserveRecentBlocks`
+ * 保护尾区派生（两处共用 `computeProtectedBlocks`）：
+ * 保护分级单源在 `assessment.ts`（层 A）：最近 `preserveRecentBlocks`
  * 个**非检查点、非 standing** surface 块 + 最新一个检查点块 + standing 块
  * （按 key 分级）；被取代的 standing 旧块按无保护处理，观测面单列「已取代·可压」。
  */
@@ -54,42 +54,42 @@ export interface RenderOptions {
   /** 本轮触发增长量（decide 出口值；锚定模式为锚定累计量）；常规档标题的触发依据，缺失时回退无数字标题。 */
   growthTokens?: number;
   /**
-   * status 增长行的只读现算覆盖值（锚定计量 §5.6）：status 工具以执行时刻
+   * status 增长行的只读现算覆盖值：status 工具以执行时刻
    * 新鲜样本现算后传入，render 仅展示。在场（有限）时增长行用该值并携带
    * 来源标识；缺省/非有限时与现行步进差口径逐字一致（heuristic 字节面不变）。
    */
   anchorGrowthOverride?: number;
   /**
-   * status 块表模式（B1，2026-12-12）：`relevant`（缺省）列出全部非检查点块 +
+   * status 块表模式（2026-12-12）：`relevant`（缺省）列出全部非检查点块 +
    * 最新检查点一行，更早的检查点折叠为一行计数；`all` 全列；`none` 不出块表。
    * 行格式与 nudge 同源，保护标记区分硬/软两级。
    */
   blocks?: 'relevant' | 'all' | 'none';
   /**
-   * nudge 判定日志（P1 §6.5）：status 工具在 `nudgeLog:true` 时传入最近条目，
+   * nudge 判定日志：status 工具在 `nudgeLog:true` 时传入最近条目，
    * render 只取末 `NUDGE_LOG_SHOWN` 条逐行渲染；缺省/空数组不出该段。
    */
   nudgeLogEntries?: readonly NudgeLogEntry[];
   /**
-   * 候选规划（P1 §5/§7.2）：index 与 decide 同源传入；缺省（评估失败降级）
+   * 候选规划：index 与 decide 同源传入；缺省（评估失败降级）
    * 时走三源文案的失败句。标题阈值优先 opts.threshold，缺省回现算口径。
    */
   plan?: CandidatePlan;
-  /** 提醒口吻（P1 §6.4）：缺省 advisory。 */
+  /** 提醒口吻：缺省 advisory。 */
   intent?: NudgeIntent;
   /**
-   * 子会话标志（P1，2026-12-16）：接线层按 header.origin==='subagent' 传入；
+   * 子会话标志（2026-12-16）：接线层按 header.origin==='subagent' 传入；
    * 在场（true）时每次提醒在意图行后追加续接事实行，不分档；
    * 缺省/false 时逐字不变（普通会话与旧调用方）。
    */
   subagentChild?: boolean;
-  /** turn 阶段（P1 §6.4）：吃 pre-step payload 的 messages 判定；缺省不渲染该行。 */
+  /** turn 阶段：吃 pre-step payload 的 messages 判定；缺省不渲染该行。 */
   /** 候选评估状态（与 plan 冗余一致，缺省时由 plan 派生）。 */
   planStatus?: 'ok' | 'empty' | 'failed';
   /** 本轮生效增长阈值（decide 出口；缺省回 effectiveGrowthThreshold 现算）。 */
   threshold?: number;
   /**
-   * 检查点处置建议（P2 §5 L4）：status 工具以 deriveSuggestions 现算传入，
+   * 检查点处置建议：status 工具以 deriveSuggestions 现算传入，
    * renderStatus 在 relevant/all 块表后回显（none 不出）；缺省不出。
    */
   lifecycleSuggestions?: LifecycleSuggestions;
@@ -103,7 +103,7 @@ function pressureText(
   snapshot: Snapshot,
   opts: { label: string; windowLabel: string; percentLabel: string; includeWindow?: boolean },
 ): string {
-  // 压力行读校准口径（结构修复 §3.4）；缺失标 unknown，不回落步进口径数。
+  // 压力行读校准口径；缺失标 unknown，不回落步进口径数。
   // includeWindow=false（常规档 nudge）只报压力总量：触发依据是增长量，
   // 窗口占比在常规档会诱导「离上限还远」的错误推论，仅紧急档与 status 保留。
   const total = finiteNumber(snapshot.meter.calibrateTokens);
@@ -151,7 +151,7 @@ function nudgeLogLine(entry: NudgeLogEntry): string {
 }
 
 /**
- * status 块表行（B1）：与 nudge 同源块格式，五级标记——退休（P2 §7.2 优先序
+ * status 块表行：与 nudge 同源块格式，五级标记——退休（优先序
  * 最高：退休指针是本行最强状态事实，高于 tier 标记）、硬保护（`protect-all`
  * standing / latest-only 最新块 / 最新检查点，不可 force）、被取代（同组旧
  * standing 块，可压）、软保护（尾区，可 force）、其余无标记。
@@ -175,7 +175,7 @@ function statusBlockLine(
 }
 
 /**
- * 候选行组成串（P1 §5.2）：最大类占比（按块种类 tokens）+ 其余合并口径；
+ * 候选行组成串：最大类占比（按块种类 tokens）+ 其余合并口径；
  * 全段同一类时只报该类 100%。空段不可达（候选恒有块），防御回 unknown。
  */
 function compositionLabel(range: CandidateRange, otherTemplate: string): string {
@@ -198,7 +198,7 @@ function compositionLabel(range: CandidateRange, otherTemplate: string): string 
 }
 
 /**
- * 检查点处置建议行（P2 §5 L2）：retire 聚合一行（前 3 + overflow 收尾，含
+ * 检查点处置建议行：retire 聚合一行（前 3 + overflow 收尾，含
  * 拆分指令的双路径缓解）+ rewrite 一行。建议集为空时返回空数组（逐字不变）。
  * 仅供 plan 在场时调用——failed 路径（plan 缺失）结构上不出。
  */
@@ -224,9 +224,9 @@ function suggestionLines(s: LifecycleSuggestions | undefined, n: NudgeTexts, zh:
 }
 
 /**
- * nudge 文案（P1 §7.2 恒有行契约）：标题行（增长/阈值）→ intent 首行
+ * nudge 文案（恒有行契约）：标题行（增长/阈值）→ intent 首行
  * → 压力行（紧急档带窗口占比）→ 候选头 → 候选行 → 排除行 →
- * 摘要下限行（逐候选合计）→ 检查点处置建议行（P2 §5 L2，有建议时）→
+ * 摘要下限行（逐候选合计）→ 检查点处置建议行（有建议时）→
  * effectiveHint → 纪律尾句（仅 advisory）。
  * 无候选时按 planStatus 三源分述（真无/全低于下限/评估失败）。plan 缺省即
  * 评估失败降级（fail-open：decide 照旧发提醒，渲染不抛错）。
@@ -302,7 +302,7 @@ export function renderNudgeList(
         .replace('{composition}', compositionLabel(range, n.compositionOther))
         .replace('{notes}', notes.length > 0 ? ` · ${notes.join(' · ')}` : ''));
     });
-    // 排除汇总（§5.1）：五类主桶 + 歧义/校验兜底，恒有桶才出片段。
+    // 排除汇总：五类主桶 + 歧义/校验兜底，恒有桶才出片段。
     const ex = plan.excluded;
     const ct = (template: string, c: { count: number; tokens: number }): string =>
       template.replace('{blocks}', String(c.count)).replace('{tokens}', String(c.tokens));
@@ -332,7 +332,7 @@ export function renderNudgeList(
         .replace('{n}', String(plan.overflowCount))
         .replace('{cap}', String(MAX_LISTED_CANDIDATES)));
     }
-    // 摘要下限逐候选合计（§6.3）：G6 逐区间判，整批总量会低估多头小候选。
+    // 摘要下限逐候选合计：摘要成色门逐区间判，整批总量会低估多头小候选。
     const items = plan.listed
       .map((r, i) => n.summaryFloorItem.replace('{i}', String(i + 1)).replace('{chars}', String(r.summaryFloorChars)))
       .join(zh ? '、' : ', ');
@@ -347,7 +347,7 @@ export function renderNudgeList(
   } else {
     lines.push(n.noCandidatesNone);
   }
-  // 检查点处置建议行（P2 §5 L2）：三源分支之后、effectiveHint 之前；
+  // 检查点处置建议行：三源分支之后、effectiveHint 之前；
   // ok/empty/emergency 均可出，failed（plan 缺失）结构上不出。
   if (plan !== undefined) lines.push(...suggestionLines(plan.lifecycleSuggestions, n, zh));
   lines.push(n.effectiveHint);
@@ -356,7 +356,7 @@ export function renderNudgeList(
 }
 
 /**
- * context_status 全字段渲染（§8.2）：压力/窗口、距下次 nudge 增长量（阈值恒为基数）、
+ * context_status 全字段渲染：压力/窗口、距下次 nudge 增长量（阈值恒为基数）、
  * defer 计数、块表概要（总数/可压总量/保护尾区大小）、最近压缩事务、锁状态。
  * 缺失字段标 `unknown`，不编造数值（基线未校准、计量无效、窗口缺失等）。
  */
@@ -382,7 +382,7 @@ export function renderStatus(
     + `· ${s.windowLabel}: ${stWindow !== undefined ? String(stWindow) : UNKNOWN_TEXT}`,
   );
 
-  // 增长行与判定同口径（结构修复 §3.4）：当前 stepTokens − stepBaselineTokens。
+  // 增长行与判定同口径：当前 stepTokens − stepBaselineTokens。
   const total = finiteNumber(snapshot.meter.stepTokens);
   const baseline = finiteNumber(runtime.stepBaselineTokens);
   const streak: number = runtime.defer.streak;
@@ -390,7 +390,7 @@ export function renderStatus(
   const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
   const anchorGrowth = finiteNumber(opts.anchorGrowthOverride);
   if (anchorGrowth !== undefined) {
-    // anchor 模式只读现算（§5.6）：growth 原值代入（含负值），remaining 公式不变，
+    // anchor 模式只读现算：growth 原值代入（含负值），remaining 公式不变，
     // 行尾携带来源标识；取整纪律与现行步进差行同式。
     const remaining = Math.max(0, threshold - anchorGrowth);
     lines.push(
@@ -419,7 +419,7 @@ export function renderStatus(
   lines.push(`${s.deferLabel}: ${streak} · ${pending}`);
 
   const protectedIds = computeProtectedBlocks(snapshot, config);
-  // 概要行可压总量与 assessment 同式收口（P2 §7.2 双轨决定：自算式补同一排除，
+  // 概要行可压总量与 assessment 同式收口（双轨决定：自算式补同一排除，
   // 不改走 assessment 以免动 renderStatus 入参面；两式相等由用例锁定）。
   const compressibleTokens = snapshot.surfaceBlocks
     .filter((b) => !protectedIds.has(b.id) && b.kind !== 'unknown' && b.retired !== true)
@@ -430,7 +430,7 @@ export function renderStatus(
     `${s.blocksLabel}: ${snapshot.surfaceBlocks.length} · ${s.compressibleLabel}: ${compressibleTokens} `
     + `${texts.nudge.tokensUnit} · ${s.protectedTailLabel}: ${protectedBlocks.length} (${protectedTokens} ${texts.nudge.tokensUnit})`,
   );
-  // 状态摘要区退休行（P2 §7.2）：退休指针 >0 时出现（块数/指针 tokens/取回说明）。
+  // 状态摘要区退休行：退休指针 >0 时出现（块数/指针 tokens/取回说明）。
   const retiredBlocks = snapshot.surfaceBlocks.filter((b) => b.retired === true);
   if (retiredBlocks.length > 0) {
     const retiredTokens = retiredBlocks.reduce((sum, b) => sum + b.tokens, 0);
@@ -439,7 +439,7 @@ export function renderStatus(
       .replace('{tokens}', String(retiredTokens))}`);
   }
 
-  // 块表（B1）：模型引用的 bN 是位置坐标、会随表增删漂移，故 status 直接把表
+  // 块表：模型引用的 bN 是位置坐标、会随表增删漂移，故 status 直接把表
   // 打出来并逐块标注保护级别——「我还得自己去核对 b22 是什么块」的往返因此消失。
   const blockMode = opts.blocks ?? 'relevant';
   if (blockMode !== 'none') {
@@ -461,7 +461,7 @@ export function renderStatus(
         lines.push(` ${statusBlockLine(block, tiers, blockTexts)}`);
       }
     } else {
-      // relevant 行序（P2 §7.2 写死）：非检查点（surface 序）→ 最新检查点
+      // relevant 行序（写死）：非检查点（surface 序）→ 最新检查点
       // （未退休时单独一行；最新本身为退休指针时它只在退休行出现一次）→
       // 退休指针殿后（surface 序）。折叠计数只数非退休的更早检查点，
       // 退休指针数由 collapsedRetired 分句另行报告（>0 时）。
@@ -485,7 +485,7 @@ export function renderStatus(
         lines.push(` ${s.collapsedRetired.replace('{n}', String(retiredCheckpoints.length))}`);
       }
     }
-    // 检查点处置建议回显（P2 §5 L4）：紧随块表/折叠行之后；none 模式整段不出（本块内）。
+    // 检查点处置建议回显：紧随块表/折叠行之后；none 模式整段不出（本块内）。
     lines.push(...suggestionLines(opts.lifecycleSuggestions, texts.nudge, zh));
   }
 
@@ -511,7 +511,7 @@ export function renderStatus(
       // 数的是影子集合元素个数（可能含非节点 seq），故单位用 `seqs` 而非 `nodes`。
       const range = tx.shadowedSeqs.length > 0 ? spanLabel(tx.shadowedSeqs, 'seqs') : UNKNOWN_TEXT;
       const released = tx.shadowedTokenCount !== undefined ? String(tx.shadowedTokenCount) : UNKNOWN_TEXT;
-      // kind 标签（P2 §9.2）：retire/rewrite/restore 出标，compress 与无 kind 老行无标。
+      // kind 标签：retire/rewrite/restore 出标，compress 与无 kind 老行无标。
       const kindTag = tx.kind !== undefined && tx.kind !== 'compress' ? ` [${tx.kind}]` : '';
       lines.push(` ${tx.compactionId} ${range} · ${s.releasedLabel} ${released} [${tx.origin}]${kindTag}`);
     }
@@ -529,7 +529,7 @@ export function renderStatus(
   }
   lines.push(lockParts.join(' '));
 
-  // nudge 判定日志（P1 §6.5）：只在工具传参时出现，置于状态尾部。
+  // nudge 判定日志：只在工具传参时出现，置于状态尾部。
   const logEntries = opts.nudgeLogEntries;
   if (logEntries !== undefined && logEntries.length > 0) {
     lines.push(`${s.nudgeLogLabel}:`);

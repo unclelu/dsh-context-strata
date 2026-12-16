@@ -1,16 +1,16 @@
 /**
- * 层 B：候选规划（P1 设计 §5）。
+ * 层 B：候选规划。
  *
  * `planCandidates(assessment, config)`：把 surface 上的最大连续可压段做成
- * 「已通过门形状校验的区间清单」——提醒的是区间而不是块库存（§3 关键决定）。
+ * 「已通过门形状校验的区间清单」——提醒的是区间而不是块库存（关键决定）。
  * 每段依次过：终点保守化（剔单 seq assistant 尾块）→ 单候选下限
- * （`minCandidateTokens`，B9）→ 首/末块 ambiguous 丢弃 → `assessRangeShape`
- * 自校验（清单 ⊆ 过门集合，不变量 P1）；被拒段按原因计入 excluded 桶。
+ * （`minCandidateTokens`）→ 首/末块 ambiguous 丢弃 → `assessRangeShape`
+ * 自校验（不变量：清单 ⊆ 过门集合）；被拒段按原因计入 excluded 桶。
  * 数量超 `MAX_LISTED_CANDIDATES` 按 surface 序取前 N（稳定轮换，不按大小截断）。
  *
- * 纯函数：只读 assessment 与 config，不读时钟/随机数/宿主面（不变量 P4）。
+ * 纯函数：只读 assessment 与 config，不读时钟/随机数/宿主面。
  * `bestEffort` 为全部极大段（过滤下限之前、终点保守化之后）的 tokens argmax，
- * 供紧急档使用（P7）；与 listed 截断无关。
+ * 供紧急档使用；与 listed 截断无关。
  */
 import { resolveTokenFloor, type PluginConfig } from '../config.js';
 import {
@@ -21,11 +21,11 @@ import type { BlockAssessment, SurfaceAssessment } from './assessment.js';
 import type { SurfaceBlockId } from './types.js';
 import { summaryFloorChars } from './types.js';
 
-/** 提醒清单最多列出的候选数（P1 §5.1）。保留 8 的依据见台账源码核查裁决。 */
+/** 提醒清单最多列出的候选数。 */
 export const MAX_LISTED_CANDIDATES = 8;
 
 /**
- * 检查点处置建议门槛（P2 决策点引导设计 §5 L1，独立常量、不复用
+ * 检查点处置建议门槛（独立常量、不复用
  * `minCandidateTokens`——后者是单区间 tokens 下限、量纲不同，且用户调大它
  * 防碎片时建议会静默消失）。依据：退休指针基文本恒在（lifecycle.ts），门槛
  * 保证净省量级为正；rewrite 500 按已登记样本分布（167–733）折中（裁决 2）。
@@ -70,10 +70,10 @@ export interface CandidateRange {
     standing: number;
     nudge: number;
   };
-  /** 只认真实用户消息（isNudge 不算，P5）。 */
+  /** 只认真实用户消息（isNudge 不算）。 */
   containsUser: boolean;
   checkpointCount: number;
-  /** = summaryFloorChars(tokens)，与 G6 同源（逐候选，§6.3）。 */
+  /** = summaryFloorChars(tokens)，与摘要下限同源（逐候选）。 */
   summaryFloorChars: number;
 }
 
@@ -86,7 +86,7 @@ export interface CandidatePlan {
   overflowCount: number;
   /** 全部极大段（过滤下限之前）tokens 最大者；无段时 undefined（紧急档用）。 */
   bestEffort?: CandidateRange;
-  /** listed 之和（B2 判定输入，§6.2）。 */
+  /** listed 之和（判定输入）。 */
   totalTokens: number;
   totalCount: number;
   /** 评估口径可压总量（assessment.compressibleTokens）：BelowFloor 三源文案真值。 */
@@ -95,7 +95,7 @@ export interface CandidatePlan {
     hard: CountTokens;
     soft: CountTokens;
     unknown: CountTokens;
-    /** 退休指针块（P2 §7.1）：单桶记账——最新检查点为退休指针时只入此桶不入 hard。 */
+    /** 退休指针块：单桶记账——最新检查点为退休指针时只入此桶不入 hard。 */
     retired: CountTokens;
     small: CountTokens;
     terminal: CountTokens;
@@ -105,14 +105,14 @@ export interface CandidatePlan {
     /** 软保护块 waitFor 的最小..最大区间（展示「再等 1..3 个块」）。 */
     softWait?: { min: number; max: number };
   };
-  /** 快照级阻断（G4 锁；active 优先于 orphan，与 G4 detail 同序）。候选仍照算。 */
+  /** 快照级阻断（事务锁；active 优先于 orphan，与事务锁 detail 同序）。候选仍照算。 */
   blocked?: 'locked' | 'orphan';
-  /** 检查点处置建议（P2 §5 L1，与候选同批派生；锁阻断时照常派生，动作待锁释放）。 */
+  /** 检查点处置建议（与候选同批派生；锁阻断时照常派生，动作待锁释放）。 */
   lifecycleSuggestions: LifecycleSuggestions;
 }
 
 /**
- * 派生检查点处置建议（P2 设计 §5 L1）：纯函数，规划与 status 路径共用同一份。
+ * 派生检查点处置建议：纯函数，规划与 status 路径共用同一份。
  * latest = surface 序最后一个 checkpoint 块（含退休指针本身，与
  * classifyProtection/lifecycle/render 三处既有口径一致），以 id 主判据派生：
  * 非最新未退休块且 tokens ≥ RETIRE 门槛 → retire 集（降序、同值 surface 序、
@@ -197,7 +197,7 @@ function toCandidateRange(segment: readonly BlockAssessment[], fromIndex: number
 }
 
 /**
- * 候选规划（§5.1 算法）：一次扫描产出全部极大段，再逐段过四道工序。
+ * 候选规划：一次扫描产出全部极大段，再逐段过四道工序。
  * 锁阻断不挡规划（候选照算供说明「锁定释放后可用」），只置 `blocked`。
  */
 export function planCandidates(assessment: SurfaceAssessment, config: PluginConfig): CandidatePlan {
@@ -212,9 +212,9 @@ export function planCandidates(assessment: SurfaceAssessment, config: PluginConf
     ambiguous: emptyCount(),
     other: emptyCount(),
   };
-  // 硬/软/unknown/退休块逐块入排除桶（段切分点）。P2 单桶记账：先退休桶、
+  // 硬/软/unknown/退休块逐块入排除桶（段切分点）。单桶记账：先退休桶、
   // 后硬桶——最新检查点为退休指针时（tier==='hard' 且 retired）只入 retired
-  // 桶，避免双记（spec §7.1，用例锁定）。
+  // 桶，避免双记（用例锁定）。
   for (const a of assessment.blocks) {
     if (a.retired) addCount(excluded.retired, [a]);
     else if (a.tier === 'hard') addCount(excluded.hard, [a]);
@@ -253,7 +253,7 @@ export function planCandidates(assessment: SurfaceAssessment, config: PluginConf
   const ranges: CandidateRange[] = [];
   let bestEffort: CandidateRange | undefined;
   for (const seg of rawSegments) {
-    // 终点保守化（§5.1 第 2 步，用户拍板）：末块单 seq assistant 逐块剔除。
+    // 终点保守化（用户拍板）：末块单 seq assistant 逐块剔除。
     const blocks = [...seg.blocks];
     while (blocks.length > 0 && blocks[blocks.length - 1].singleSeqAssistant) {
       const cut = blocks.pop() as BlockAssessment;
@@ -264,19 +264,19 @@ export function planCandidates(assessment: SurfaceAssessment, config: PluginConf
     if (bestEffort === undefined || candidate.tokens > bestEffort.tokens) {
       bestEffort = candidate;
     }
-    // 单候选下限（B9）：低于之进碎块桶。
+    // 单候选下限：低于之进碎块桶。
     if (candidate.tokens < minCandidateTokens) {
       addCount(excluded.small, blocks);
       continue;
     }
-    // 首/末块 ambiguous（重复 seq 域）：整段丢弃（§5.1 第 5 步）。
+    // 首/末块 ambiguous（重复 seq 域）：整段丢弃。
     const first = blocks[0];
     const last = blocks[blocks.length - 1];
     if (first.ambiguous || last.ambiguous) {
       addCount(excluded.ambiguous, blocks);
       continue;
     }
-    // 自校验：候选必须过形状域七门（不变量 P1：清单 ⊆ 过门集合）。
+    // 自校验：候选必须过形状域七门（不变量：清单 ⊆ 过门集合）。
     const shapeInput: RangeShapeInput = { fromBlock: candidate.fromId, toBlock: candidate.toId };
     const shape = assessRangeShape(assessment.snapshot, config, shapeInput, { assessment });
     if (!shape.ok) {

@@ -1,5 +1,5 @@
 /**
- * Task 8 冒烟 — `context_compress` 真会话自写压缩（FakeLlm harness，零真实模型调用）。
+ * 冒烟 — `context_compress` 真会话自写压缩（FakeLlm harness，零真实模型调用）。
  *
  * 走真实 agent 栈（createAgentStack + installStrata 生产装配）：脚本化 fake llm
  * 先以三轮有机问答 + `context_status` 工具调用建史，第四轮在生成期实时取一份
@@ -40,7 +40,7 @@ const SUMMARY_1 = 'User asked for the Beta cache TTL policy and the Gamma report
   + '60 seconds; Gamma exports are CSV files named gamma-report-YYYYMMDD.csv containing one row '
   + 'per day. Open item: confirm the timezone used for the daily boundary before enabling.';
 
-describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLlm)', () => {
+describe('Smoke: handwritten two-range compress on a real agent stack (FakeLlm)', () => {
   it('双区间自写压缩落盘 + 新块号可达 + 后续工具调用成功（真实模型调用 0）', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
@@ -88,7 +88,7 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
         picked.from1 = blocks[start + 4].id;
         picked.to1 = blocks[start + 7].id;
         picked.from0 && probeLog(
-          `[T8-SMOKE] picked ranges ${picked.from0}..${picked.to0} and ${picked.from1}..${picked.to1} `
+          `[SMOKE] picked ranges ${picked.from0}..${picked.to0} and ${picked.from1}..${picked.to1} `
           + `from ${blocks.length} surface blocks (openTurn=${snap.openTurn}, route=${snap.route?.provider}/${snap.route?.model})`,
         );
         return toolCallStream('smoke-compress', 'context_compress', {
@@ -112,13 +112,13 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
       const { calls } = stack;
       const session = agent.session;
 
-      // 注册面：两工具对当前 agent 可见；§16 信号面在本栈为阴性（improved 未装）
+      // 注册面：两工具对当前 agent 可见；信号面在本栈为阴性（improved 未装）
       // 0.3.0-rc.1：definitions() 已移除，声明面走 getAll(agent)。
       const defNames = (stack.ctx.tools.getAll(agent) as Array<{ name: string }>).map((d) => d.name);
       expect(defNames).toContain('context_compress');
       expect(defNames).toContain('context_status');
       expect(installation.adapter.isSelectorPrunerPresent(session)).toBe(false);
-      probeLog(`[T8-SMOKE] visible tools include context_compress: ${defNames.includes('context_compress')}`);
+      probeLog(`[SMOKE] visible tools include context_compress: ${defNames.includes('context_compress')}`);
 
       const ask = async (text: string) => {
         agent.followup(host.createUserMessage({
@@ -138,7 +138,7 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
 
       // FakeLlm 全量计数：9 次脚本内建调用，零真实模型（harness gen 即唯一 llm 面）
       expect(calls.length).toBe(9);
-      probeLog(`[T8-SMOKE] fake llm calls=${calls.length} (scripted, real model calls=0)`);
+      probeLog(`[SMOKE] fake llm calls=${calls.length} (scripted, real model calls=0)`);
 
       const events = session.snapshotEvents() as any[];
       const starts = events.filter(
@@ -146,7 +146,7 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
       );
       expect(starts).toHaveLength(2);
       const ids = starts.map((e) => String(e.data.compactionId));
-      probeLog(`[T8-SMOKE] strata compaction ids: ${ids.join(', ')}`);
+      probeLog(`[SMOKE] strata compaction ids: ${ids.join(', ')}`);
 
       const summaries = events.filter(
         (e) => e.type === 'compaction/summary' && ids.includes(String(e.data?.compactionId)),
@@ -181,12 +181,12 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
         return m[1];
       };
       const newBlocks = [newBlockOf(0), newBlockOf(1)];
-      probeLog(`[T8-SMOKE] receipt new blocks: ${newBlocks.join(', ')}; compress text: ${compressResult}`);
+      probeLog(`[SMOKE] receipt new blocks: ${newBlocks.join(', ')}; compress text: ${compressResult}`);
 
       // 压缩后的 status 调用成功：其结果文本为 status 渲染（标题行）
       const statusTexts = toolResults.map(textOf).filter((t) => t.startsWith('context_status'));
       expect(statusTexts.length).toBeGreaterThanOrEqual(4); // 建史 3 + 压缩后 1
-      probeLog(`[T8-SMOKE] status-after-compress ok, status results=${statusTexts.length}`);
+      probeLog(`[SMOKE] status-after-compress ok, status results=${statusTexts.length}`);
 
       // 落盘后快照：新块号可达且为检查点块、投影计数与台账结算
       const postResult = installation.adapter.getSnapshot(session, agent, 'step');
@@ -204,13 +204,13 @@ describe('T8 smoke: handwritten two-range compress on a real agent stack (FakeLl
         expect(block?.kind).toBe('checkpoint');
         expect(block?.seqs.some((s) => checkpointSeqs.has(s))).toBe(true);
       }
-      probeLog(`[T8-SMOKE] post snapshot counts.compressCompleted=${post.counts.compressCompleted}, `
+      probeLog(`[SMOKE] post snapshot counts.compressCompleted=${post.counts.compressCompleted}, `
         + `surface blocks=${post.surfaceBlocks.map((b) => `${b.id}:${b.kind}`).join(' ')}`);
 
       // 实时 surface 与全日志重放 fold 一致（落盘完整性硬断言）
       const folded = host.foldSurface(events);
       expect(JSON.stringify(folded.nodes)).toBe(JSON.stringify([...session.surface.nodes]));
-      probeLog('[T8-SMOKE] live surface == foldSurface replay; SMOKE OK');
+      probeLog('[SMOKE] live surface == foldSurface replay; SMOKE OK');
     } finally {
       await installation?.dispose();
       await stack.dispose();

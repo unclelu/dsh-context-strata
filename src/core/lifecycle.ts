@@ -1,25 +1,25 @@
 /**
- * P2 lifecycle 纯规划（spec §4.1–§4.5）：retire/restore/rewrite 三动作的逐项判定。
+ * 检查点生命周期纯规划：retire/restore/rewrite 三动作的逐项判定。
  *
- * 与 compress 的有意分叉（spec D2/D5，文件头登记）：
- * - 逐项部分成功（D5）：一项失败不影响同批其余项的 applied/noop 判定；
- *   整调用 `ok` 仅当无 failures（工具层按 spec §8.3 口径组装）。
- * - 最新检查点放行（D2）：retire/rewrite 不设「最新检查点」资格禁令
+ * 与 compress 的有意分叉（文件头登记）：
+ * - 逐项部分成功：一项失败不影响同批其余项的 applied/noop 判定；
+ *   整调用 `ok` 仅当无 failures（工具层组装）。
+ * - 最新检查点放行：retire/rewrite 不设「最新检查点」资格禁令
  *   （pointer/rewrite 均以新 replace 事务实现，不依赖 compress 面）；
  *   最新检查点仅影响 REWRITE_NOT_SHORTER 的指引文案分流。
  *
- * 判定优先级为唯一真值（spec §4.5 九级序）：INVALID_ITEM → STALE_REF →
+ * 判定优先级为唯一真值（九级序）：INVALID_ITEM → STALE_REF →
  * DUPLICATE_TARGET → AMBIGUOUS_TARGET → RANGE_IDENTITY_MISMATCH →
  * NOT_CHECKPOINT → IS_RETIRED → noop(ALREADY_RETIRED/NOT_RETIRED) →
  * 动作细则（EMPTY_SUMMARY/INDEX_REBUILDING/UNCHANGED/REWRITE_NOT_SHORTER/
  * SUMMARY_BELOW_FLOOR）。本模块仅依赖纯层（types/txbuilder/identity），
- * gates 仅取 GateWarning 类型面（spec §3 import 图纪律）。
+ * gates 仅取 GateWarning 类型面（import 图纪律）。
  */
 import type { GateWarning } from './gates.js';
 import { blockIdentity } from './identity.js';
 import { formatHistoryRefs, stripRetrievalIndexSuffix } from './txbuilder.js';
 import {
-  G6_WARNING_RATE,
+  SUMMARY_WARNING_RATE,
   SOURCE_CHARS_PER_TOKEN,
   summaryFloorChars,
   type HistoryBlockId,
@@ -72,7 +72,7 @@ export interface LifecyclePlan {
   warnings: GateWarning[];
 }
 
-/** 单项落盘成功回执（工具层组装，spec §8.3）：镜像 compress 式字段。 */
+/** 单项落盘成功回执（工具层组装）：镜像 compress 式字段。 */
 export interface LifecycleItemReceipt {
   itemIndex: number;
   action: LifecycleAction;
@@ -88,7 +88,7 @@ export interface LifecycleItemReceipt {
 }
 
 /**
- * 工具返回值形状（spec §8.3，两工具共用）：三列恒在（可为空数组）；
+ * 工具返回值形状（两工具共用）：三列恒在（可为空数组）；
  * 整调用失败时三列恒空，顶层 code/detail/retryable 代之。
  * `ok` 口径：failures 为空即 true（含全 noop 批次）。
  */
@@ -106,7 +106,7 @@ export interface LifecycleToolValue {
 }
 
 /**
- * 退休指针行基文本（spec §4.4(a) 全文）：
+ * 退休指针行基文本（全文）：
  * `retired checkpoint — summary removed from the resident surface; originals retained in history: [originals: <refs> · context_retrieve]`
  * refs 为空时省略尾段；基文本本身恒 ≥50 字符。
  */
@@ -129,7 +129,7 @@ function withIndexLine(base: string, refs: readonly HistoryBlockId[]): string {
     : base;
 }
 
-/** retire/rewrite 的 refs 取序：传递溯源非空优先，其次 bridge 一跳集合（§4.4(a)/(b)）。 */
+/** retire/rewrite 的 refs 取序：传递溯源非空优先，其次 bridge 一跳集合。 */
 function resolveOriginRefs(snapshot: Snapshot, block: SurfaceBlock): HistoryBlockId[] {
   if (block.originHistoryIds && block.originHistoryIds.length > 0) {
     return [...block.originHistoryIds];
@@ -287,7 +287,7 @@ export function planLifecycle(
       return;
     }
 
-    // 5) RANGE_IDENTITY_MISMATCH（detail 含入参值与身份三元组，spec §8.3）
+    // 5) RANGE_IDENTITY_MISMATCH（detail 含入参值与身份三元组）
     if (expectSeq !== undefined && !block.seqs.includes(expectSeq)) {
       fail(
         itemIndex,
@@ -390,7 +390,7 @@ export function planLifecycle(
         return;
       }
       const baseText = stripRetrievalIndexSuffix(sourceSeqs.map((seq) => texts.get(seq)!).join(''));
-      // refs：溯源非空优先；空时按 history 反查（禁 bridge.get(指针块号)，§4.4(c)）
+      // refs：溯源非空优先；空时按 history 反查（禁 bridge.get(指针块号)）
       const refs: HistoryBlockId[] =
         block.originHistoryIds && block.originHistoryIds.length > 0
           ? [...block.originHistoryIds]
@@ -408,8 +408,8 @@ export function planLifecycle(
       return;
     }
 
-    // rewrite（spec §4.4(b)）：EMPTY_SUMMARY → INDEX_REBUILDING → 剥行比较
-    // UNCHANGED → REWRITE_NOT_SHORTER → G6 三分
+    // rewrite：EMPTY_SUMMARY → INDEX_REBUILDING → 剥行比较
+    // UNCHANGED → REWRITE_NOT_SHORTER → 摘要成色（摘要下限）三分
     if (typeof raw.summary !== 'string' || raw.summary.trim() === '') {
       fail(
         itemIndex,
@@ -466,11 +466,11 @@ export function planLifecycle(
       fail(itemIndex, actionEcho, block.id, 'REWRITE_NOT_SHORTER', withIdentity(detail, block), true);
       return;
     }
-    // G6 三分（常数与下限单源于 types.ts，判据与 gates.ts G6 同式）
+    // 摘要成色门三分（常数与下限单源于 types.ts，判据与 gates.ts 摘要成色门判定同式）
     const sourceTokens = block.tokens;
     const sourceCharsEst = sourceTokens * SOURCE_CHARS_PER_TOKEN;
     const floor = summaryFloorChars(sourceTokens);
-    const warningNumerator = Math.round(G6_WARNING_RATE * 1000);
+    const warningNumerator = Math.round(SUMMARY_WARNING_RATE * 1000);
     if (submitted.length * 1000 < floor * warningNumerator) {
       fail(
         itemIndex,
@@ -488,14 +488,14 @@ export function planLifecycle(
     if (submitted.length < floor) {
       warnings.push({
         rangeIndex: itemIndex,
-        gate: 'G6',
+        gate: 'summary-quality',
         code: 'SUMMARY_NEAR_FLOOR',
         detail: `summary length ${submitted.length} is near the minimum ${floor} (ratio ${(submitted.length / floor).toFixed(2)} of floor; est. from ${sourceTokens} tokens); accepted with warning`,
       });
     } else if (submitted.length > sourceCharsEst) {
       warnings.push({
         rangeIndex: itemIndex,
-        gate: 'G6',
+        gate: 'summary-quality',
         code: 'SUMMARY_LONGER_THAN_SOURCE',
         detail: `summary length ${submitted.length} exceeds source size ~${sourceCharsEst} chars (est. from ${sourceTokens} tokens x${SOURCE_CHARS_PER_TOKEN}); accepted with warning`,
       });

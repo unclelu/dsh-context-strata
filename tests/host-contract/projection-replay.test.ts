@@ -1,5 +1,5 @@
 /**
- * S7 (M1 Spike, reading face): projection late-registration replay.
+ * Cold-replay parity (reading face): projection late-registration replay.
  *
  * Given a pre-existing session log (closed turn + one landed strata
  * transaction, both before any registry exists), When a host-only
@@ -10,7 +10,7 @@
  * after registration must advance the same handle, and the retained
  * handle must keep folding after dispose().
  *
- * Unit mirrors the design intent (§4.2/§10): state carries the live
+ * Unit mirrors the design intent: state carries the live
  * surface seqs/texts folded from append/replace surfaceOp events plus a
  * seq→text side-map (the future strata side-map is rebuilt the same way
  * on replay). Zero model calls.
@@ -63,7 +63,7 @@ function applyProbe(state: ProbeState, event: any): ProbeState {
   return { surface, texts };
 }
 
-describe('S7 projection late-registration replay', () => {
+describe('Projection late-registration replay (cold replay parity)', () => {
   it('replays a pre-existing log to foldSurface parity, retrieves shadowed verbatim, advances live, survives dispose', async () => {
     const sessionMod = await loadHostModule('dsh-session/lib/index.js');
     void sessionMod;
@@ -77,7 +77,7 @@ describe('S7 projection late-registration replay', () => {
     await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
     await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
     const registry = ctx.sessionProjections;
-    const probeData = await ctx.sessionData.create(host.SessionId(`s7-${Date.now()}`));
+    const probeData = await ctx.sessionData.create(host.SessionId(`replay-${Date.now()}`));
     const session = host.Session.fromData(probeData, { mode: 'create' });
 
     appendSystem(session);
@@ -86,29 +86,29 @@ describe('S7 projection late-registration replay', () => {
     const ex1 = appendExchange(session, host, {
       turn: 0,
       step: 1,
-      userText: 'S7 shadowed user alpha',
-      assistantText: `S7 shadowed assistant beta ${LONG_TEXT}`,
+      userText: 'REPLAY shadowed user alpha',
+      assistantText: `REPLAY shadowed assistant beta ${LONG_TEXT}`,
     });
     const ex2 = appendExchange(session, host, {
       turn: 0,
       step: 2,
-      userText: 'S7 live user gamma',
-      assistantText: 'S7 live assistant delta',
+      userText: 'REPLAY live user gamma',
+      assistantText: 'REPLAY live assistant delta',
     });
     append1(session, ['turn/end', { turn: 0 }]);
 
     // One landed transaction BEFORE any projection registry exists.
     appendOurTransaction(session, host, {
-      compactionId: 's7-tx-1',
+      compactionId: 'replay-tx-1',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       turn: null,
-      summaryText: 'S7 summary alpha beta',
+      summaryText: 'REPLAY summary alpha beta',
       shadowedTokenCount: 120,
     });
     const liveSeqs = [...(session.surface.nodes as readonly number[])];
     const foldedSeqs = [...(host.foldSurface(session.snapshotEvents()).nodes as readonly number[])];
     expect(foldedSeqs).toEqual(liveSeqs);
-    probeLog('[S7] seeded live surface seqs:', liveSeqs.join(','));
+    probeLog('[cold-replay] seeded live surface seqs:', liveSeqs.join(','));
 
     // Late registration (post-install on an existing session).
     // 0.3.0-rc.1：zod 提升至 dsh 包根 node_modules（../zod，相对 @deepseek-ai 根）。
@@ -116,7 +116,7 @@ describe('S7 projection late-registration replay', () => {
     const z = zod.z ?? zod.default;
 
     const unit = {
-      key: 'strata-spike-s7',
+      key: 'strata-cold-replay',
       stateVersion: 1,
       stateSchema: z
         .object({
@@ -132,49 +132,49 @@ describe('S7 projection late-registration replay', () => {
     const state = handle.stateOf(session) as ProbeState;
     expect(state.surface.map((n) => n.seq)).toEqual(foldedSeqs);
     // Side-map verbatim retrieval, including shadowed originals.
-    expect(state.texts[String(ex1.userSeq)]).toBe('S7 shadowed user alpha');
-    expect(state.texts[String(ex1.assistantSeq)]).toBe(`S7 shadowed assistant beta ${LONG_TEXT}`);
-    expect(state.texts[String(ex2.userSeq)]).toBe('S7 live user gamma');
+    expect(state.texts[String(ex1.userSeq)]).toBe('REPLAY shadowed user alpha');
+    expect(state.texts[String(ex1.assistantSeq)]).toBe(`REPLAY shadowed assistant beta ${LONG_TEXT}`);
+    expect(state.texts[String(ex2.userSeq)]).toBe('REPLAY live user gamma');
     // Plain-JSON state (checkpoint-cloneable).
     expect(JSON.parse(JSON.stringify(state))).toEqual(state);
     // Determinism: manual refold of the same log equals lazy replay.
     let manual: ProbeState = { surface: [], texts: {} };
     for (const e of session.snapshotEvents()) manual = applyProbe(manual, e);
     expect(manual).toEqual(state);
-    probeLog('[S7] late replay parity ok; shadowed texts verbatim');
+    probeLog('[cold-replay] late replay parity ok; shadowed texts verbatim');
 
     // Live advance after registration (same handle, no re-register).
     append1(session, ['turn/start', { turn: 1 }]);
     const ex3 = appendExchange(session, host, {
       turn: 1,
       step: 1,
-      userText: 'S7 post-install user epsilon',
-      assistantText: 'S7 post-install assistant zeta',
+      userText: 'REPLAY post-install user epsilon',
+      assistantText: 'REPLAY post-install assistant zeta',
     });
     append1(session, ['turn/end', { turn: 1 }]);
     const advanced = handle.stateOf(session) as ProbeState;
     const folded2 = [...(host.foldSurface(session.snapshotEvents()).nodes as readonly number[])];
     expect(advanced.surface.map((n) => n.seq)).toEqual(folded2);
-    expect(advanced.texts[String(ex3.userSeq)]).toBe('S7 post-install user epsilon');
-    probeLog('[S7] post-install appends advance the retained handle');
+    expect(advanced.texts[String(ex3.userSeq)]).toBe('REPLAY post-install user epsilon');
+    probeLog('[cold-replay] post-install appends advance the retained handle');
 
     // Deprecated registry.stateOf(session, key) face returns the same fold.
-    const viaRegistry = registry.stateOf(session, 'strata-spike-s7') as ProbeState;
+    const viaRegistry = registry.stateOf(session, 'strata-cold-replay') as ProbeState;
     expect(viaRegistry.surface.map((n) => n.seq)).toEqual(folded2);
 
     // readerFor(session) face agrees too.
     const reader = handle.readerFor(session);
     expect((reader() as ProbeState).surface.map((n) => n.seq)).toEqual(folded2);
 
-    // Disposed handle keeps folding (retained original unit) — §4.2 unregister semantics probe.
+    // Disposed handle keeps folding (retained original unit) — unregister semantics probe.
     await handle.dispose();
     append1(session, ['turn/start', { turn: 2 }]);
-    appendExchange(session, host, { turn: 2, step: 1, userText: 'S7 after dispose user', assistantText: 'S7 after dispose assistant' });
+    appendExchange(session, host, { turn: 2, step: 1, userText: 'REPLAY after dispose user', assistantText: 'REPLAY after dispose assistant' });
     append1(session, ['turn/end', { turn: 2 }]);
     const afterDispose = handle.stateOf(session) as ProbeState;
     const folded3 = [...(host.foldSurface(session.snapshotEvents()).nodes as readonly number[])];
     expect(afterDispose.surface.map((n) => n.seq)).toEqual(folded3);
-    probeLog('[S7] disposed handle still folds; registry.stateOf deprecated face agrees');
+    probeLog('[cold-replay] disposed handle still folds; registry.stateOf deprecated face agrees');
 
     await ctx.dispose?.();
   });

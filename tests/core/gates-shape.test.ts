@@ -1,7 +1,8 @@
 /**
- * 形状域差分（P1 设计 §4.2/§4.3）：`assessRangeShape` 用 SHAPE_GATE_IDS 七门
- * （G1/G2/G3/G5/G7/G8/G9）与全门 `runGates` 同源判定——不变量 A1；
- * 逐门失败形态由 gates.test.ts 专测，本文件只守 A1 差分与 G4/G6 不在形状域。
+ * 形状域差分：`assessRangeShape` 用 SHAPE_GATE_IDS 七门
+ * （边缘平衡、受保护节点、区间自洽、尾区保护、配对完整、引用新鲜度、未知节点）
+ * 与全门 `runGates` 同源判定；逐门失败形态由 gates.test.ts 专测，
+ * 本文件只守形状域差分与事务锁、摘要下限不在形状域。
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
@@ -78,7 +79,7 @@ function shapeFailures(snap: Snapshot, r: CompressRangeInput, config = cfg()): G
   return out.ok ? [] : out.failures;
 }
 
-/** A1 对拍一例：形状 ok ⇔ 全门 failures 不含形状域门；单区间时失败 detail 逐字相等。 */
+/** 形状域对拍一例：形状 ok ⇔ 全门 failures 不含形状域门；单区间时失败 detail 逐字相等。 */
 function expectShapeMatchesFull(snap: Snapshot, r: CompressRangeInput, config = cfg()): void {
   const shape = assessRangeShape(snap, config, r);
   const full: RunGatesResult = runGates(snap, [r], config);
@@ -100,29 +101,29 @@ function expectShapeMatchesFull(snap: Snapshot, r: CompressRangeInput, config = 
 }
 
 describe('SHAPE_GATE_IDS 形状域（7 门）', () => {
-  it('恰为 G1/G2/G3/G5/G7/G8/G9（差集只有 G4/G6）', () => {
-    expect([...SHAPE_GATE_IDS]).toEqual(['G1', 'G2', 'G3', 'G5', 'G7', 'G8', 'G9']);
+  it('恰为边缘平衡、受保护节点、区间自洽、尾区保护、配对完整、引用新鲜度、未知节点七门（差集只有事务锁与摘要下限）', () => {
+    expect([...SHAPE_GATE_IDS]).toEqual(['edge-pairing', 'protected-node', 'range-coherence', 'tail-protection', 'pairing-completeness', 'reference-freshness', 'unknown-block']);
   });
 });
 
-describe('不变量 A1 差分语料', () => {
+describe('形状域差分语料', () => {
   it('干净区间：形状 ok 且 grossTokens 为区间块 tokens 和', () => {
     expectShapeMatchesFull(cleanSnap(), range('b0', 'b1'));
     expectShapeMatchesFull(cleanSnap(), range('b2', 'b4'));
   });
 
-  it('G3 inverted：形状失败码与全门一致', () => {
+  it('区间自洽门 inverted：形状失败码与全门一致', () => {
     expectShapeMatchesFull(cleanSnap(), range('b2', 'b0'));
     const codes = shapeFailures(cleanSnap(), range('b2', 'b0')).map((f) => f.result.code);
     expect(codes).toContain('RANGE_INVERTED');
   });
 
-  it('G8 不存在块号：STALE_REF', () => {
+  it('引用新鲜度：不存在块号 → STALE_REF', () => {
     expectShapeMatchesFull(cleanSnap(), range('b0', 'b99'));
     expect(shapeFailures(cleanSnap(), range('b0', 'b99')).map((f) => f.result.code)).toContain('STALE_REF');
   });
 
-  it('G5 硬保护（最新检查点）：HARD_PROTECTED', () => {
+  it('尾区保护硬保护（最新检查点）：HARD_PROTECTED', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'checkpoint', seqs: [2] },
@@ -131,16 +132,16 @@ describe('不变量 A1 差分语料', () => {
     expect(shapeFailures(snap, range('b0', 'b1')).map((f) => f.result.code)).toContain('HARD_PROTECTED');
   });
 
-  it('G4 快照锁不在形状域：锁定快照上干净区间形状仍 ok（全门失败只来自 G4）', () => {
+  it('事务锁不在形状域：锁定快照上干净区间形状仍 ok（全门失败只来自事务锁门）', () => {
     const snap = cleanSnap({ active: { compactionId: 'c1', seq: 3 } });
     const shape = assessRangeShape(snap, cfg(), range('b0', 'b1'));
     expect(shape.ok).toBe(true);
     const full = runGates(snap, [range('b0', 'b1')], cfg());
     expect(full.ok).toBe(false);
-    if (!full.ok) expect(full.failures.map((f) => f.gate)).toEqual(['G4']);
+    if (!full.ok) expect(full.failures.map((f) => f.gate)).toEqual(['transaction-lock']);
   });
 
-  it('G6 摘要下限不在形状域：短摘要区间形状仍 ok', () => {
+  it('摘要下限不在形状域：短摘要区间形状仍 ok', () => {
     const shape = assessRangeShape(cleanSnap(), cfg(), range('b0', 'b1', { summary: 'x' }));
     expect(shape.ok).toBe(true);
   });

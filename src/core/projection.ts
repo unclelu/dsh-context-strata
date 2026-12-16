@@ -1,38 +1,38 @@
 /**
- * 双块投影 reducer（设计 §5.1、§5.2、§10；Task 4 建、Task 6 扩展）。
+ * 双块投影 reducer。
  *
  * 纯函数：`CoreEvent[]`（append 序）→ `ProjectionState`（plain JSON，无全文文本）。
  * `applyCoreEvent` 为单事件增量步（投影 unit 的 `apply` 消费它），
  * `reduceEvents` 是其全量循环。双视图同源累加：
  * - history 视图只增：每个 surface 节点事件按 append 序进 history 视图（`historyChunks` 分组存储），永不删除；
  * - surface 视图随 replace 折叠：`replace` 按 span 起始下标 splice（位置连续 span，
- *   §5.2；seq 经历史 replace 后非单调，不可按数值区间反推，S7/S11）。
+ *   seq 经历史 replace 后非单调，不可按数值区间反推）。
  *
- * 判别权威（Task 1 LESSONS 第 2 条定案）：分段只看 `nodeKind`，`type` 仅作粗粒度
+ * 判别权威（定案）：分段只看 `nodeKind`，`type` 仅作粗粒度
  * 来源标记。检查点事件 `type='user/message'` + `nodeKind='checkpoint'` 必须走
  * 检查点分流，reducer 不做 type/nodeKind 双路猜测。适配层义务：有分段需求的
  * surface 节点事件必须填 `nodeKind`；无 `nodeKind` 的事件是非节点事件
  * （turn/compaction/request 等），只参与锁与 open-turn fold。
- * Task 6 M5 落地：未知宿主节点 type 由适配层译为 `nodeKind: 'unknown'`
+ * 未知宿主节点 type 由适配层译为 `nodeKind: 'unknown'`
  * （契约测试 tests/host-contract/adapter.test.ts 锁定翻译口径，核心层只认译文）。
  *
- * M1 裁决落地（Task 6，controller 定案）：replace 锚点在当前 surface 上找不到时
+ * replace 锚点在当前 surface 上找不到时
  * 直接抛 `ProjectionAnchorError`——不再静默按 seq 集合回退移除+尾插（旧口径会产出
  * 错误块表且无任何信号）。适配层捕获后回结构化 GateResult（PROJECTION_ANCHOR_MISSING）。
  * 合法 log 中 span 由快照块界构造，锚点必在 surface 上（宿主 Session.append 亦对
- * replace span 做存在性校验，S 系列实测）；锚点缺失只可能来自损坏/伪造 log，
+ * replace span 做存在性校验，探针实测）；锚点缺失只可能来自损坏/伪造 log，
  * 显形优于掩盖。唯一结构性例外：span 锚在被豁免的系统头（node0）上——宿主原地
  * 刷新系统头时 replace span=headSeq，头按账本（headSystemSeq）识别处理，不抛错。
  *
- * 计数口径登记（Task 6 M-1/I-2，§6.3/§6.1）：
+ * 计数口径登记（计数游标差分恰一次消费；原生压缩只重锚基线不清 streak/pending）：
  * - `modelStepsCompleted`：每条 `assistant/message` 事件计 1（已注册口径）。
  *   依据：一次成功模型调用恰提交一条 assistant/message（tool-call blocks 在其中），
- *   以之作为「模型步完成」边界；§6.3「新增 tool/call 与 assistant 事件」的
+ *   以之作为「模型步完成」边界；「新增 tool/call 与 assistant 事件」的
  *   可计数化即此——tool/call 是同一模型步的产物，与 assistant/message 分别计数
  *   会重复计数同一步。`assistant/attempt`（失败尝试、无 surface message）不计。
  * - compress 完成：同事务先出现 `compaction/summary`、后 `compaction/end` 且无
  *   `error` → 计一次并记台账（id/origin/shadowedSeqs/shadowedTokenCount）。
- *   error-end 自闭（CONCERNS-1 原生 shrink guard 等）不计数；`session/end-seed`
+ *   error-end 自闭（原生 shrink guard 等）不计数；`session/end-seed`
  *   截断未闭合事务一并作废其 summary 暂存。
  * - origin 判别（可判别依据登记）：本插件事务 compactionId 带 `strata:` 前缀
  *   （adapter `mintStrataCompactionId` 铸造），原生 dsh-compaction-basic 用裸
@@ -40,12 +40,12 @@
  *   信号缺失（无 summary 的 end）按 fail-closed 不计数——原生信号若未来改形，
  *   本插件只认自身 compress 清 streak/pending，退化安全。
  *
- * 块计量（Task 6 M4）：节点 tokens 优先取译文 `CoreEvent.tokens`（适配层按宿主
+ * 块计量：节点 tokens 优先取译文 `CoreEvent.tokens`（适配层按宿主
  * `estimateMessage(deriveEventMessage(node))` 口径定价，与 measure 逐块同口径）；
  * 缺失/非法时回退 `estimateNodeTokens` 的 ceil(len/4) 占位（纯核心路径）。
  *
- * 原文文本只进易失 side-map 索引（`buildSideMap`，供 Task 9 retrieve/search），
- * `ProjectionState` 只存 seq/kind/tokens（§10：无全文、plain JSON 可往返）。
+ * 原文文本只进易失 side-map 索引（`buildSideMap`，供 retrieve/search），
+ * `ProjectionState` 只存 seq/kind/tokens（无全文、plain JSON 可往返）。
  */
 import type {
   BlockKind,
@@ -57,19 +57,19 @@ import type {
   StrataTransactionKind,
 } from './types.js';
 
-/** 投影内的单个节点（首个 system 头节点除外，见 §5.1 node0 豁免；其后 system 改标 unknown）。 */
+/** 投影内的单个节点（首个 system 头节点除外，见 node0 豁免；其后 system 改标 unknown）。 */
 export interface ProjectionNode {
   seq: number;
   kind: CoreNodeKind;
-  /** 节点计量：译文 tokens（宿主口径，Task 6 M4）或 `estimateNodeTokens` 占位值。 */
+  /** 节点计量：译文 tokens（宿主口径）或 `estimateNodeTokens` 占位值。 */
   tokens: number;
   /**
-   * standing 分组键（standing 分级设计 §4.3.2）：随节点进出 surface/history，
+   * standing 分组键：随节点进出 surface/history，
    * fold 与 re-anchor 后保留；非 standing 节点不带。键缺失 = 表外，
    * 派生点按 `protect-all` 处理（fail-closed）。
    */
   standingKey?: string;
-  /** 宿主 `source.kind` 透传（P1 §4.1）：随节点进投影状态，块构建时逐块拷贝。 */
+  /** 宿主 `source.kind` 透传：随节点进投影状态，块构建时逐块拷贝。 */
   sourceKind?: string;
 }
 
@@ -89,13 +89,13 @@ export interface PendingSummary {
   shadowedTokenCount?: number;
 }
 
-/** 结构投影持久态（plain JSON，§10）。由 `reduceEvents` 全量折叠或 unit 增量推进产出。 */
+/** 结构投影持久态（plain JSON）。由 `reduceEvents` 全量折叠或 unit 增量推进产出。 */
 export interface ProjectionState {
   /** 已折叠的 replace 次数（Snapshot.generation 的来源）。 */
   generation: number;
-  /** 原生 boundary 扫描口径的 open turn（§9 第 1 项）；两轮间为 null。 */
+  /** 原生 boundary 扫描口径的 open turn；两轮间为 null。 */
   openTurn: number | null;
-  /** 事务锁 fold 结果（§8.5 G4；口径见 deriveLock）。 */
+  /** 事务锁 fold 结果（口径见 deriveLock）。 */
   lock: LockState;
   /** 当前 surface 节点（分块表，chunk 拼接序 = surface 序；首个 system 除外，其后 system 以 unknown 计）。 */
   surfaceChunks: ProjectionNode[][];
@@ -103,7 +103,7 @@ export interface ProjectionState {
   historyChunks: ProjectionNode[][];
   /** 已被 shadow 的 surface 节点 seq（首次出现序，去重）。 */
   shadowedSeqs: number[];
-  /** 检查点节点 seq → 其 `sourceEventSeqs` 副本（tier 派生依据，§5.4）。 */
+  /** 检查点节点 seq → 其 `sourceEventSeqs` 副本（tier 派生依据）。 */
   checkpointSources: Record<string, number[]>;
   /** 是否已见过任一节点事件（node0 system 豁免名额的增量账本）。 */
   seenNodeEvent: boolean;
@@ -126,7 +126,7 @@ export interface ProjectionState {
   /** 成功事务台账（append 序，有界保留最近 MAX_RETAINED_TRANSACTIONS 条）。 */
   compressTransactions: CompressTransactionRecord[];
   /**
-   * 当前 surface 上、由 retire 事务落盘的检查点节点 seq 集合（append 序去重，P2 §6.1）：
+   * 当前 surface 上、由 retire 事务落盘的检查点节点 seq 集合（append 序去重）：
    * retire 检查点入集，被任何后续 replace 移除（splice 或头部吞并）即出集；
    * 原生当前表面不可能产生该记号。全量重折可派生（v7 起持久，重启不丢）。
    */
@@ -139,10 +139,10 @@ export interface ProjectionState {
   toolCalls: Record<string, number>;
 }
 
-/** 成功事务台账保留上限（status 只读最近数，§8.2；防状态无限增长）。 */
+/** 成功事务台账保留上限（status 只读最近数；防状态无限增长）。 */
 export const MAX_RETAINED_TRANSACTIONS = 50;
 
-/** 节点分块表 chunk 上限（clone 分块结构根治设计 D1：写死 256，无配置项）。 */
+/** 节点分块表 chunk 上限（写死 256，无配置项）。 */
 export const CHUNK_MAX = 256;
 
 /** 本插件压缩事务 id 前缀（origin 判别依据，见文件头登记）。 */
@@ -154,7 +154,7 @@ export function classifyCompactionOrigin(compactionId: string): 'plugin' | 'nati
 }
 
 /**
- * compactionId → 本插件事务种类（P2 §5.3）：`strata:<kind>:` 段判别；
+ * compactionId → 本插件事务种类：`strata:<kind>:` 段判别；
  * 旧 id 无种类段、未识别段、原生 id 一律落 `compress`（fail-closed 到既有消费路径）。
  */
 export function classifyStrataKind(compactionId: string): StrataTransactionKind {
@@ -165,7 +165,7 @@ export function classifyStrataKind(compactionId: string): StrataTransactionKind 
 }
 
 /**
- * replace 锚点缺失的显性错误（M1 裁决）：span 起止 seq 不在当前 surface 节点表中。
+ * replace 锚点缺失的显性错误：span 起止 seq 不在当前 surface 节点表中。
  * 适配层捕获后翻译为结构化 GateResult，核心层不产出错误块表。
  */
 export class ProjectionAnchorError extends Error {
@@ -221,7 +221,7 @@ function countToolCall(counts: Record<string, number>, name: string): Record<str
 /**
  * 核心层节点计量启发式：`ceil(text.length / 4)`，空文本 0。
  * 仅纯核心路径（无适配层译文 tokens 时）的回退口径；真实宿主链路里节点 tokens
- * 由适配层按宿主 estimateMessage 定价（M4），块仅作调度参考的占位口径已退役。
+ * 由适配层按宿主 estimateMessage 定价，块仅作调度参考的占位口径已退役。
  */
 export function estimateNodeTokens(text: string): number {
   if (text.length === 0) return 0;
@@ -229,7 +229,7 @@ export function estimateNodeTokens(text: string): number {
 }
 
 /**
- * open-turn 折叠（S2 原生口径，与 rc.5 `inspectCompactionEntryState` 对拍）：
+ * open-turn 折叠（原生口径，与 rc.5 `inspectCompactionEntryState` 对拍）：
  * 正向扫描仅认 `turn/start`（置 open）与 `turn/end`（置闭）两类边界事件；
  * `tool/call` 不参与（原生无此分支），`session/end-seed` 不截断（原生扫描不停）。
  * 与原生逆向扫描等价：最后一条边界事件决定结果。
@@ -248,7 +248,7 @@ export function foldOpenTurn(events: readonly CoreEvent[]): number | null {
 
 /**
  * 锁账本单步推进（就地修改传入数组，调用方负责持有副本）：
- * - `session/end-seed` 清账（锁底，S4c）；
+ * - `session/end-seed` 清账（锁底）；
  * - `turn/end` 标记在途条目已越轮；
  * - `compaction/start` 入账并越过此前不同 id 条目；
  * - 同 id `compaction/end`（含 error-end）使条目出队。
@@ -278,13 +278,12 @@ function stepPendingStarts(pending: PendingStart[], e: CoreEvent): void {
 }
 
 /**
- * 事务锁派生（S4 实测口径纯重写，核心层自有实现，不 import 探针代码）：
+ * 事务锁派生（按事务锁与 orphan 的实测口径纯重写，核心层自有实现，不 import 探针代码）：
  * 余下 pending：最后一个未被 turn/end 越过、也未被后继 start 越过的为
  * `active`（在途事务）；其余（turn 已闭或已被越过）为崩溃遗留，
- * 最早的一个记为 `orphanStart`（G4 ORPHAN_START 检出用）。
- * 纯 log fold 无法区分「尾巴上的未闭合 start 是在途还是伪造」（S4b/S4c log
- * 形态相同），故尾巴 start 归 active；它随 turn 关闭后自然转 orphan。
- * 与原生 latest-only 折叠的差异（有意 fail-closed 扩展，I4）：原生只看最新
+ * 最早的一个记为 `orphanStart`（事务锁门 ORPHAN_START 检出用）。
+ * 纯 log fold 无法区分「尾巴上的未闭合 start 是在途还是伪造」（两种 log 形态相同），故尾巴 start 归 active；它随 turn 关闭后自然转 orphan。
+ * 与原生 latest-only 折叠的差异（有意 fail-closed 扩展）：原生只看最新
  * start 是否未闭合，`start c1 → start c2 → end c2` 在原生口径下 fold 为
  * free（c1 被忽略）；本实现保留 c1 为 orphanStart——更早的未闭合 start
  * 在真实 log 中意味着事务被放弃或双写交错，静默放行会掩盖 REFUSE 窗口。
@@ -354,13 +353,13 @@ function isConcerned(e: CoreEvent): boolean {
 /**
  * 单事件增量折叠（投影 unit `apply` 的实现体；未关心事件返回同一引用，
  * 关心事件返回新状态对象，不修改入参）。replace 锚点缺失抛
- * `ProjectionAnchorError`（M1），此时入参状态不被修改。
+ * `ProjectionAnchorError`，此时入参状态不被修改。
  */
 export function applyCoreEvent(state: ProjectionState, e: CoreEvent): ProjectionState {
   if (!isConcerned(e)) return state;
-  // COW 草稿（设计 §6.7）：浅拷状态对象，各容器字段写入前复制、未触字段同引用共享。
+  // COW 草稿：浅拷状态对象，各容器字段写入前复制、未触字段同引用共享。
   const draft: ProjectionState = { ...state };
-  // 懒 shadowedSeqs 收集（设计 §6.4）：判重 Set 首次新增时自旧数组建、复用至收尾；
+  // 懒 shadowedSeqs 收集：判重 Set 首次新增时自旧数组建、复用至收尾；
   // 收尾缓冲非空才一次 COW 拼接，全重复（或无新增）保留旧数组同引用、不建 Set。
   let shadowedBuffer: number[] | null = null;
   let shadowedSet: Set<number> | null = null;
@@ -395,7 +394,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
 
   // 事务结算：summary 暂存，error-free end 且有暂存才计数+记台账
   if (e.type === 'compaction/summary' && e.compactionId !== undefined) {
-    // 记录 COW（设计 §6.3）：写入前复制 map（值记录建后不可变）。
+    // 记录 COW：写入前复制 map（值记录建后不可变）。
     draft.pendingSummaries = {
       ...draft.pendingSummaries,
       [e.compactionId]: {
@@ -419,11 +418,11 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       else draft.nativeCompressCompleted += 1;
       const txList = [
         ...draft.compressTransactions,
-        {
-          compactionId: e.compactionId,
-          origin,
-          // P2 §9.2：种类入台账（原生 id 由 classifyStrataKind 落 compress，靠 origin 区分）
-          kind: classifyStrataKind(e.compactionId),
+          {
+            compactionId: e.compactionId,
+            origin,
+            // 种类入台账（原生 id 由 classifyStrataKind 落 compress，靠 origin 区分）
+            kind: classifyStrataKind(e.compactionId),
           shadowedSeqs: [...pending.shadowedSeqs],
           ...(pending.shadowedTokenCount !== undefined
             ? { shadowedTokenCount: pending.shadowedTokenCount }
@@ -442,7 +441,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   }
 
   // 锁与 open-turn 增量维护（与全量 fold 同源）
-  // pendingStarts 例外口径（设计 §6.6）：元素建后被原地改（stepPendingStarts 翻标记），
+  // pendingStarts 例外口径：元素建后被原地改（stepPendingStarts 翻标记），
   // 故每关心事件先整数组浅拷副本再就地改副本——全状态唯一建后原地改者。
   draft.pendingStarts = draft.pendingStarts.map((p) => ({ ...p }));
   stepPendingStarts(draft.pendingStarts, e);
@@ -461,7 +460,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
   const isFirstNodeEvent = !draft.seenNodeEvent;
   draft.seenNodeEvent = true;
   const op = e.surfaceOp;
-  // 系统头豁免（§5.1 node0）：首个 system 节点不进双视图，但记账其 seq——宿主会
+  // 系统头豁免（node0）：首个 system 节点不进双视图，但记账其 seq——宿主会
   // 原地刷新系统头（后续 system/message 以 replace span=headSeq 重发射，link 安装
   // 实测 seq128 replace 7..7），锚点对豁免头在 surface 中结构性不存在，须按头刷新
   // 处理而非抛锚点错误：新头仍豁免，账本 seq 随之更新。
@@ -491,19 +490,19 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     seq: e.seq,
     kind: nodeKind,
     tokens,
-    // 分组键随节点持久（§4.3.2）：只在 standing 节点上存在，其余省略以保状态形状最小
+    // 分组键随节点持久：只在 standing 节点上存在，其余省略以保状态形状最小
     ...(nodeKind === 'standing' && e.standingKey !== undefined ? { standingKey: e.standingKey } : {}),
     ...(e.sourceKind !== undefined ? { sourceKind: e.sourceKind } : {}),
   };
-  // 分块表尾追加（COW，设计 §6.2）；history 只增不改。
+  // 分块表尾追加（COW）；history 只增不改。
   draft.historyChunks = appendToChunks(draft.historyChunks, node);
   if (kind === 'checkpoint') {
-    // 记录 COW（设计 §6.3）：写入前复制 map；值数组建后不可变。
+    // 记录 COW：写入前复制 map；值数组建后不可变。
     draft.checkpointSources = {
       ...draft.checkpointSources,
       [String(e.seq)]: e.sourceEventSeqs ? [...e.sourceEventSeqs] : [],
     };
-    // P2 §6.1：retire 检查点入退休集合（去重保 append 序；后续 replace 移除时出集）
+    // retire 检查点入退休集合（去重保 append 序；后续 replace 移除时出集）
     if (
       e.compactionId !== undefined &&
       classifyStrataKind(e.compactionId) === 'retire' &&
@@ -519,7 +518,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     // seq 记入 shadowed。span 恰为头本身时新节点直接插到头部。
     const headSeq = draft.headSystemSeq;
     const startsAtHead = headSeq !== null && op.startSeq === headSeq;
-    // 被移除 seq 同步出退休集合（P2 §6.1：splice 与头部吞并同一口径）
+    // 被移除 seq 同步出退休集合（splice 与头部吞并同一口径）
     const trimRetired = (seqs: readonly number[]): void => {
       if (seqs.length === 0 || draft.retiredCheckpointSeqs.length === 0) return;
       const gone = new Set(seqs);
@@ -527,7 +526,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
     };
     const chunks = draft.surfaceChunks;
     if (startsAtHead && op.endSeq === headSeq) {
-      // 纯插入路径（头刷新，设计 §6.5 i）：新节点插到 surface 头部；满首 chunk 头插入
+      // 纯插入路径（头刷新 i）：新节点插到 surface 头部；满首 chunk 头插入
       // 后 257 个节点切分为两个 chunk（首 256 + 余段），不合并。
       if (chunks.length === 0) {
         draft.surfaceChunks = [[node]];
@@ -542,7 +541,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       draft.headSystemSeq = null;
       draft.generation += 1;
     } else {
-      // span 路径（设计 §6.5 ii/iii）：按 (chunk, offset) 定位双端点；chunk 内 findIndex 线性扫。
+      // span 路径（ii/iii）：按 (chunk, offset) 定位双端点；chunk 内 findIndex 线性扫。
       const locateOnSurface = (seq: number): { chunk: number; offset: number } | null => {
         for (let ci = 0; ci < chunks.length; ci++) {
           const off = chunks[ci].findIndex((n) => n.seq === seq);
@@ -553,7 +552,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
       const s = startsAtHead ? { chunk: 0, offset: 0 } : locateOnSurface(op.startSeq);
       const ePos = locateOnSurface(op.endSeq);
       if (s === null || ePos === null || ePos.chunk < s.chunk || (ePos.chunk === s.chunk && ePos.offset < s.offset)) {
-        // M1 裁决：锚点缺失显性抛错，不回退、不产错误块表（倒序 span 亦抛锚）。
+        // 裁决：锚点缺失显性抛错，不回退、不产错误块表（倒序 span 亦抛锚）。
         throw new ProjectionAnchorError(e.seq, op.startSeq, op.endSeq);
       }
       const { chunk: cs, offset: os } = s;
@@ -595,7 +594,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
  * 事件流 → 双视图结构状态（纯函数，applyCoreEvent 的全量循环）。
  * replace 语义：按 `surfaceOp.startSeq..endSeq` 在当前 surface 节点表中的
  * 起止下标（含）splice 移除 span 并在 span 起始下标插入新节点（宿主 splice
- * 落点，S7）；锚点缺失抛 `ProjectionAnchorError`（M1 裁决，见文件头）。
+ * 落点）；锚点缺失抛 `ProjectionAnchorError`（见文件头）。
  * 移除的 seq 与事件 `shadowedSeqs` 并入 `shadowedSeqs`（history 块 shadowed 标记依据）。
  */
 export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
@@ -605,14 +604,14 @@ export function reduceEvents(events: readonly CoreEvent[]): ProjectionState {
 }
 
 /**
- * 分段规则单源（§5.1；Task 9 由 snapshot.ts 下沉至本文件）：节点序列 →
+ * 分段规则单源（由 snapshot.ts 下沉至本文件）：节点序列 →
  * 块序列。snapshot 双视图构建与 `buildSideMap` 共用此一实现，hN 编号
  * 与快照 historyBlocks 恒同号（杜绝双实现分叉）。
  * - checkpoint / standing / user / developer / unknown 节点永远自成一块；
  * - assistant 节点起始一块，其后配对的 tool-result 归入该块；
  * - 无配对 assistant 前置的 tool-result 自成 `unknown` 块（后续 tool-result
- *   因 last 非 assistant 也各自成块；无主信号保留供 G9/R7 在快照层检出，I1）；
- * - 无法归类的节点由投影层标 kind=unknown 并自成一块（G9 fail-closed 判别点）。
+ *   因 last 非 assistant 也各自成块；无主信号保留供未知节点门在快照层检出）；
+ * - 无法归类的节点由投影层标 kind=unknown 并自成一块（未知节点门 fail-closed 判别点）。
  */
 export interface SegmentedBlock {
   kind: BlockKind;
@@ -631,7 +630,7 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
       return kind;
     case 'tool-result':
       // 无配对 assistant 的 tool-result（segmentNodes 的 else 分支处理）：
-      // 不冒充 assistant 块——抹掉无主信号会让 G7/G9 在快照层不可检出（I1）
+      // 不冒充 assistant 块——抹掉无主信号会让配对完整门与未知节点门在快照层不可检出
       return 'unknown';
     case 'system':
       // 不可达：node0 已在投影层豁免，其后 system 已在投影层改标 unknown；
@@ -640,12 +639,12 @@ function blockKindOf(kind: ProjectionNode['kind']): BlockKind {
   }
 }
 
-/** 分块表统一展平入口（clone 分块根治设计 D3）：逐 chunk 按序产出节点，两视图共用单源。 */
+/** 分块表统一展平入口：逐 chunk 按序产出节点，两视图共用单源。 */
 export function* iterChunks(chunks: readonly ProjectionNode[][]): Iterable<ProjectionNode> {
   for (const chunk of chunks) yield* chunk;
 }
 
-/** §5.1 分段规则（确定性、写死，两视图同一实现）。 */
+/** 分段规则（确定性、写死，两视图同一实现）。 */
 export function segmentNodes(nodes: Iterable<ProjectionNode>): SegmentedBlock[] {
   const blocks: SegmentedBlock[] = [];
   for (const node of nodes) {
@@ -667,7 +666,7 @@ export function segmentNodes(nodes: Iterable<ProjectionNode>): SegmentedBlock[] 
  * 易失文本索引（side-map，seq 口径）：seq → 节点原文，供 adapter 在投影
  * unit `apply` 折叠期按此口径捕获、工具层按 history 块 seq 取回（含被
  * shadow 的节点）。只收 nodeKind 事件（含 system 与检查点）；不入
- * `ProjectionState`，重启后随 log 重放重建（§10）。Task 9 自
+ * `ProjectionState`，重启后随 log 重放重建。自
  * `buildSideMap` 改名（原名让位 history 块口径构建器，见下）。
  */
 export function buildSeqTextMap(events: readonly CoreEvent[]): Record<number, string> {
@@ -679,7 +678,7 @@ export function buildSeqTextMap(events: readonly CoreEvent[]): Record<number, st
 }
 
 /**
- * 易失文本索引（side-map，history 块口径，Task 9）：events → `hN` → 该块
+ * 易失文本索引（side-map，history 块口径）：events → `hN` → 该块
  * 逐字原文。分段走 `segmentNodes` 单源（与快照 historyBlocks 同号），块内
  * 多节点原文按 append 序直连拼接（不插入任何自造分隔符，保证逐字一致）。
  * 纯函数零宿主 import；锚点损坏时随 `reduceEvents` 抛 `ProjectionAnchorError`

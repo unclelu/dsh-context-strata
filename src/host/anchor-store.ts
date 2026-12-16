@@ -1,6 +1,5 @@
 /**
- * 锚定状态持久化模块（设计稿：docs/superpowers/specs/2026-12-13-anchor-state-
- * persistence-design.md，2026-12-13 评审后修订稿）。
+ * 锚定状态持久化模块（2026-12-13 评审后修订稿）。
  *
  * 职责：把 per-session 锚定运行态（累计值、prev 样本链、转移标志、defer 状态
  * 与增量游标）经宿主 `storage` 服务的 `json` 后端落盘，并在进程重启后首次
@@ -39,7 +38,7 @@ export const ANCHOR_TABLE = 'anchor';
 export const ANCHOR_RECORD_VERSION = 1;
 const DEFAULT_DEBOUNCE_MS = 250;
 
-/** 落盘快照（白名单字段，逐字段见设计 §4.1）。NaN 哨兵编码为 null。 */
+/** 落盘快照（白名单字段）。NaN 哨兵编码为 null。 */
 export interface PersistedAnchorSnapshot {
   v: 1;
   savedAt: number;
@@ -162,7 +161,7 @@ export function captureSnapshot(
  * 落盘快照 → 续行 runtime（纯函数，入口层在守卫通过后调用）。
  * 品牌字段经铸造器重建（禁止裸 as）；null 还原为 NaN 哨兵（NaN 会让首轮走
  * 校准分支、只校准不发送）；configSnapshot 按当前配置重新冻结（显式偏离
- * 主设计「同会话配置冻结」：重启后改配置即对该会话生效一次，见设计 §5.3）。
+ * 「同会话配置冻结」口径：重启后改配置即对该会话生效一次）。
  */
 export function runtimeFromSnapshot(
   seed: PersistedAnchorSnapshot,
@@ -219,7 +218,7 @@ export interface GuardCounts {
 }
 
 /**
- * 恢复守卫（设计 §5.2 六条）：schema 已过（条件 1）+ 本函数覆盖 2–6。
+ * 恢复守卫六条：schema 已过（条件 1）+ 本函数覆盖 2–6。
  * 任一不过 → 调用方丢弃整条记录、从头建链（绝不部分采用）。
  */
 export function acceptSnapshot(
@@ -313,7 +312,7 @@ export class AnchorStore {
   readonly #config: PluginConfig;
   readonly #debounceMs: number;
   readonly #now: () => number;
-  /** 告警出口：共享同键只报一次机制（C-MINOR-6 收编），键带 anchor-store 前缀。 */
+  /** 告警出口：共享同键只报一次机制，键带 anchor-store 前缀。 */
   readonly #warnOnce: WarnOnce;
   readonly #loaded = new Map<string, PersistedAnchorSnapshot | undefined>();
   readonly #pending = new Map<string, SessionRuntime>();
@@ -328,7 +327,7 @@ export class AnchorStore {
     this.#config = config;
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.#now = options.now ?? (() => Date.now());
-    // 同键只报一次的共享告警机制（C-MINOR-6 收编）：键加 anchor-store 前缀，
+    // 同键只报一次的共享告警机制：键加 anchor-store 前缀，
     // 定制 onWarn 收到的消息与收编前逐字一致；缺省出口为带前缀的 console.warn。
     const base = createWarnOnce(options.onWarn);
     this.#warnOnce = (key, err) => base(`anchor-store ${key}`, err);
@@ -347,7 +346,7 @@ export class AnchorStore {
     if (this.#closed) return undefined;
     if (this.#loaded.has(sessionId)) return this.#loaded.get(sessionId);
     const unit = await this.#openUnit();
-    // 只缓存成功（F-02）：打开/读取失败不写负缓存，下次 loadOnce 可重试；
+    // 只缓存成功：打开/读取失败不写负缓存，下次 loadOnce 可重试；
     // 成功读到（含「无记录」的 parsed=undefined）才进缓存。
     if (unit === undefined) {
       return undefined;
@@ -479,7 +478,7 @@ export class AnchorStore {
       }
     })();
     this.#unit = promise;
-    // 只缓存成功（F-02）：打开失败/服务缺失解析为 undefined 时清缓存，
+    // 只缓存成功：打开失败/服务缺失解析为 undefined 时清缓存，
     // 下次调用重新尝试打开（瞬时失败不再整进程降级易失）；成功则一直缓存。
     void promise.then((unit) => {
       if (unit === undefined && this.#unit === promise) this.#unit = undefined;

@@ -1,13 +1,13 @@
 /**
- * S2 — open-turn fold.
- * §13.2 Then: open-turn fold value agrees with the native
+ * Open-turn fold.
+ * Then: open-turn fold value agrees with the native
  * inspectCompactionEntryState scan; with no open turn it folds to null.
  *
  * Native oracle (installed rc.5, dsh-compaction-basic/lib/index.js:706-734):
  * backward scan with exactly two branches — turn/start ⇒ openTurn = turn;
  * turn/end ⇒ known-closed. There is NO tool/call branch, and the scan does
  * NOT stop at session/end-seed (the seed seq is only recorded for the lock
- * check). Review fix C1: an earlier draft mislabeled a tool/call-aware
+ * check). An earlier draft mislabeled a tool/call-aware
  * dual fold as native; that口径 was a design assumption, now removed.
  */
 import { describe, expect, it } from 'vitest';
@@ -25,9 +25,9 @@ import {
   PROBE_PROVIDER,
 } from './harness.js';
 
-describe('S2 open-turn fold (native oracle)', () => {
+describe('Open-turn fold (native oracle)', () => {
   it('finds the open turn across a trailing tool/call (tool/call ignored, turn/start decides)', async () => {
-    const { host, session } = await createProbeSession('s2-open');
+    const { host, session } = await createProbeSession('open-fold');
     appendSystem(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex0 = appendExchange(session, host, { turn: 0, step: 0, userText: 'turn0 q', assistantText: 'turn0 a' });
@@ -44,7 +44,7 @@ describe('S2 open-turn fold (native oracle)', () => {
 
     // and a transaction stamped with that folded turn commits cleanly
     const [start] = appendOurTransaction(session, host, {
-      compactionId: 'probe-s2-open',
+      compactionId: 'probe-open-fold',
       shadowedSeqs: [ex2.userSeq, ex2.assistantSeq],
       turn: 2,
       summaryText: 'turn2 summary',
@@ -53,7 +53,7 @@ describe('S2 open-turn fold (native oracle)', () => {
   });
 
   it('tool/call-only tail folds to null (native has no tool/call branch)', async () => {
-    const { host, session } = await createProbeSession('s2-tool-only');
+    const { host, session } = await createProbeSession('open-tool-only');
     appendSystem(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     appendExchange(session, host, { turn: 0, step: 0, userText: 'q', assistantText: 'a' });
@@ -68,7 +68,7 @@ describe('S2 open-turn fold (native oracle)', () => {
   });
 
   it('no open turn folds to null and a null-turn transaction is accepted', async () => {
-    const { host, session } = await createProbeSession('s2-closed');
+    const { host, session } = await createProbeSession('open-closed');
     appendSystem(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex = appendExchange(session, host, { turn: 0, step: 0, userText: 'closed q', assistantText: 'closed a' });
@@ -76,7 +76,7 @@ describe('S2 open-turn fold (native oracle)', () => {
     expect(foldOpenTurn(session.snapshotEvents())).toBeNull();
 
     const [start] = appendOurTransaction(session, host, {
-      compactionId: 'probe-s2-closed',
+      compactionId: 'probe-open-closed',
       shadowedSeqs: [ex.userSeq, ex.assistantSeq],
       turn: null,
       summaryText: 'closed summary',
@@ -85,7 +85,7 @@ describe('S2 open-turn fold (native oracle)', () => {
   });
 
   it('native-behavior anchor: tool/call-only tail — auto and manual paths report no-open-turn, never busy', async () => {
-    const { host, session } = await createProbeSession('s2-anchor');
+    const { host, session } = await createProbeSession('open-anchor');
     appendSystem(session);
     appendRequestHeader(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);

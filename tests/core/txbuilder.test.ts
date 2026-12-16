@@ -1,5 +1,5 @@
 /**
- * Task 8 红测 — 纯事务构建器（设计 §5.2/§5.3/§8.1/§9）。
+ * 红测 — 纯事务构建器。
  *
  * 锁定定案：
  * - id 只经注入工厂（唯一铸造出口仍是 adapter `mintStrataCompactionId`，编排层绑定；
@@ -8,18 +8,18 @@
  * - 四连形状逐字段：start{compactionId,turn} / summary{+shadowedRange,shadowedSeqs,
  *   shadowedTokenCount,provider,model} / checkpoint{content,sourceEventSeqs 全覆盖,
  *   surfaceOp replace} / end 同 start；无 rawOutput/llmStreamCall；
- * - `sourceEventSeqs` 定案 **shadowed-only**（= span 全节点 seq，§5.2/§9.3 字面；
+ * - `sourceEventSeqs` 定案 **shadowed-only**（= span 全节点 seq 字面；
  *   纯构建无宿主 base-seq 面，原生拼法需预测未落盘批内 seq）；
  * - topic 标题行定案：`# {topic.trim()}\n\n{summary}`（空白 topic 不加行；summary
  *   原样保留）构成纯模型摘要，只入 `compaction/summary` 事件；检查点 content =
- *   纯摘要 + 插件索引行后缀（双文本分流，retrieval-index 设计 §5.1；Task 1 探针
+ *   纯摘要 + 插件索引行后缀（双文本分流；
  *   retrieval-index-contract 已证宿主整批接受异文）；
  * - 取回定位索引：`historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确
  *   集合）；显示按连续段分组（单块 hN / 连续段 hX..hY / 多段逗号连）；空桥降级
  *   不附行、事务照常落盘；
  * - `turn` = 快照 openTurn（两轮间 null）；`shadowedTokenCount` = span 块 tokens 和
- *   （gross 口径，§5.3）；summaryTokens = 核心 `estimateNodeTokens(检查点实际文本)`
- *   （含索引行；G6 门仍只判模型入参摘要，刻意不同源），
+ *   （gross 口径）；summaryTokens = 核心 `estimateNodeTokens(检查点实际文本)`
+ *   （含索引行；摘要下限门仍只判模型入参摘要，刻意不同源），
  *   net = gross − summaryTokens（不钳位，摘要长于源时可为负）；
  * - route 双缺失（快照无 route 或 provider/model 空白）→ 纯构建前置抛
  *   `TxBuildError{NO_ROUTE, retryable:false}`，工厂不被调用（不铸无主 id）。
@@ -406,8 +406,8 @@ describe('buildTransactions 前置条件（route / 区间可解析）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// P2 Task 3（spec §5.1）：索引后缀剥离单源
-describe('stripRetrievalIndexSuffix（P2 §5.1：仅剥尾部恰一段索引行）', () => {
+// 索引后缀剥离单源
+describe('stripRetrievalIndexSuffix（仅剥尾部恰一段索引行）', () => {
   it('格1 无后缀：原样返回', () => {
     expect(stripRetrievalIndexSuffix('plain summary')).toBe('plain summary');
     expect(stripRetrievalIndexSuffix('sum\n\n[other: h0 · context_retrieve]')).toBe(
@@ -441,8 +441,8 @@ describe('stripRetrievalIndexSuffix（P2 §5.1：仅剥尾部恰一段索引行�
 });
 
 // ---------------------------------------------------------------------------
-// P2 Task 3（spec §5.2）：单块生命周期事务构建原语
-describe('buildLifecycleTransactions（P2 §5.2：单块四连与倒序落盘）', () => {
+// 单块生命周期事务构建原语
+describe('buildLifecycleTransactions（单块四连与倒序落盘）', () => {
   const item = (patch: Partial<LifecycleTxItem>): LifecycleTxItem => ({
     itemIndex: 0,
     action: 'retire',

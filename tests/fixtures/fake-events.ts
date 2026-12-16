@@ -76,7 +76,7 @@ export function makePtcDispatch(seq: number, turn: number, toolName: string): Co
 
 /**
  * 带 replace surfaceOp 的检查点节点：span 为被替换的 surface 节点 seq（surface 序）。
- * sourceEventSeqs 默认取 shadowed-only 拼写（= span 全节点 seq，设计 §5.2）；
+ * sourceEventSeqs 默认取 shadowed-only 拼写（= span 全节点 seq）；
  * 可显式传入原生拼写（含事务 seq）验证 tier 派生对其的容忍。
  * type 仍为 `user/message`（双重分类，reducer 须以 nodeKind 为准）。
  */

@@ -1,20 +1,20 @@
 /**
- * 插件装配层（设计 §4.1/§4.2；Task 6）：薄入口，只做依赖装配与事件接线，
+ * 插件装配层：薄入口，只做依赖装配与事件接线，
  * 不含调度判断（判断在 `core/scheduler.decide`，渲染在 `core/render`）。
  *
- * pre-step 处理器职责（§6/§6.3，判定点只在 pre-step）：
+ * pre-step 处理器职责（判定点只在 pre-step）：
  * 1. 不按会话类型分流：subagent/fork/普通会话同权调度（结构修复定案）；
  * 2. 取 step 快照；GateResult 失败时原样 `next(payload)` 放行（不阻断模型步）；
- * 3. M-1 游标差分：runtime.incrementsCursor 与快照累计计数之差即本轮增量，
+ * 3. 游标差分：runtime.incrementsCursor 与快照累计计数之差即本轮增量，
  *    恰一次消费（消费后游标随整对象回写）；首次观测无游标时采纳当次计数
  *    （存量历史不回溯记 defer）；
- * 4. M-2 投递步排除：deferSkipArmed 时从本次模型步增量扣除 1（S5 落点：
+ * 4. 投递步排除：deferSkipArmed 时从本次模型步增量扣除 1（投递落点：
  *    pre-step 投递次步可见，投递步自身完成不记 defer）；臂只在
- *    「无 pending 在途 → 本次发出」时置位，重复投递不叠加（保 I-3 口径）；
- * 5. decide 发出时以 calibrate 快照渲染（§5.3 校准口径），构造 strata-nudge
+ *    「无 pending 在途 → 本次发出」时置位，重复投递不叠加（保紧急档持续高压连带登记口径）；
+ * 5. decide 发出时以 calibrate 快照渲染（校准口径），构造 strata-nudge
  *    消息经 adapter.injectNudge 投递；恒 `return next(payload)`。
  *
- * 锚定计量接线（Task 4，设计 §5.1/§5.6）：冻结配置 enabled 且解析模式 anchor
+ * 锚定计量接线：冻结配置 enabled 且解析模式 anchor
  * 时于 decide 前同步采样传入（三态语义见 scheduler），标题读 DecideResult
  * 触发值出口，命中档位时 calibrate 快照复用本轮样本总量（至多一次 measure）。
  *
@@ -61,18 +61,18 @@ export async function installStrata(
   ctx: Context,
   rawConfig?: Partial<PluginConfig>,
 ): Promise<StrataInstallation> {
-  // 配置归一单一入口（F-01）：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
+  // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
   const config: PluginConfig = Object.freeze(normalizePluginConfig(rawConfig ?? {}));
   const adapter = new HostAdapter(ctx);
   await adapter.registerProjectionUnit();
   const store = new SessionRuntimeStore();
   // 锚定状态持久化（可选服务；缺失时 AnchorStore 内部降级为易失）
   const anchorStore = new AnchorStore(ctx, config);
-  // 失败吞没点告警（C-MINOR-6）：调度主体/投递失败同键只报一次，不再静默无痕。
+  // 失败吞没点告警：调度主体/投递失败同键只报一次，不再静默无痕。
   const warnOnce = createWarnOnce();
   const cleanups: Array<() => unknown> = [];
 
-  // 会话销毁回收易失态（Important-2）：session/disposed 的 payload 为 Session
+  // 会话销毁回收易失态：session/disposed 的 payload 为 Session
   // 对象（dsh-session 事件声明 + emitDisposed callbackArgs=[session]，与投影
   // 缓存服务同用法）；store.dispose 同清 scheduler 态与原文索引两表，后续同
   // id 调用由 getOrCreate/setOriginIndex 懒重建。退订入既有 cleanups 随销毁退订。
@@ -95,7 +95,7 @@ export async function installStrata(
   // context_status / context_compress 工具：0.3.0-rc.1 起宿主已移除条件激活
   // `when`（tool-registry-roots），四工具走 `ctx.tools.register(tool)` 无条件
   // 注册（子会话同权定案：旧 when 恒放行 ≡ 无条件）；compress 为 exclusive 声明
-  // （§8 首段，不声明 isConcurrencySafe），PTC 子调用入口翻译归 Task 10
+  // （不声明 isConcurrencySafe），PTC 子调用入口翻译不在本层做
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
     const offStatus = toolsService.register(
@@ -106,24 +106,23 @@ export async function installStrata(
       createContextCompressTool({ adapter, store, config }),
     );
     if (typeof offCompress === 'function') cleanups.push(offCompress);
-    // P2 Task 5：context_retire 生命周期三动作编排（retire/restore 面）——同无条件
+    // context_retire 检查点生命周期三动作编排（retire/restore 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（落盘后块表迁移，与 compress 同纪律）。
     // adapter 结构面满足 RetireAdapter（getOriginTexts 前置解析面为既有只读扩面）。
     const offRetire = toolsService.register(
       createContextRetireTool({ adapter, store, config }),
     );
     if (typeof offRetire === 'function') cleanups.push(offRetire);
-    // P2 Task 7：context_rewrite 生命周期文本动作编排（rewrite 面）——同无条件
+    // context_rewrite 检查点生命周期文本动作编排（rewrite 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（恒先解析后快照 + 落盘后块表迁移）。
     const offRewrite = toolsService.register(
       createContextRewriteTool({ adapter, store, config }),
     );
     if (typeof offRewrite === 'function') cleanups.push(offRewrite);
-    // Task 9：retrieve/search parallel-safe 只读（§8 首段）——同无条件出口注册，
+    // retrieve/search parallel-safe 只读——同无条件出口注册，
     // 定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
     //
-    // P3 Task 3：`toFile` 落盘的 workspace 基主来源（retrieval-ergonomics §4.2/
-    // 评审 I-2）——`workingDirectory` 是会话目录的单一所有者（相对路径解析根），
+    // `toFile` 落盘的 workspace 基主来源——`workingDirectory` 是会话目录的单一所有者（相对路径解析根），
     // 在场时注入其 `get(session)`；服务缺配（如精简栈）时不注入，工具内回退
     // `session.header.cwd`（创建时可选 canonical 绝对目录），两者皆无则
     // `TO_FILE_UNAVAILABLE` 结构化拒绝，绝不回退到进程 cwd。
@@ -147,7 +146,7 @@ export async function installStrata(
   }
 
   /**
-   * pre-step 监听器（Minor-2）：调度主体 `applyPreStep` 全程不触 next；
+   * pre-step 监听器：调度主体 `applyPreStep` 全程不触 next；
    * 主体抛错时 catch 吞掉（catch 内不触 decide/render 写路径），
    * 无论成败恒单次 `return next(payload)` 放行——严禁双调 next。
    */
@@ -155,7 +154,7 @@ export async function installStrata(
     try {
       await applyPreStep(payload);
     } catch (err) {
-      // 调度主体异常不穿透监听器；状态以 apply 已回写部分为准。告警一次留痕（C-MINOR-6）。
+      // 调度主体异常不穿透监听器；状态以 apply 已回写部分为准。告警一次留痕。
       warnOnce('index.preStep', err);
     }
     return next(payload);
@@ -170,7 +169,7 @@ export async function installStrata(
 
     const sessionId = String(session.id);
 
-    // 恢复（锚定状态持久化设计 §5.1）：进程内首次遇到该会话时异步读一次
+    // 恢复（锚定状态持久化）：进程内首次遇到该会话时异步读一次
     // 快照；这是本流程唯一的 await，且必须发生在 getSnapshot/采样之前——
     // getSnapshot → sampleAnchor → decide 之间不得插 await（同尾一致性前提）。
     let runtime = store.get(sessionId);
@@ -185,8 +184,8 @@ export async function installStrata(
     if (isGateFailure(snapshotResult)) return;
     const snapshot = snapshotResult;
 
-    // 采样门控（锚定计量 §5.1/§5.7）：已有运行态用其冻结配置，恢复候选轮
-    // 用当前配置（seed 恢复后 configSnapshot 按当前配置重新冻结，§5.3）；
+    // 采样门控（锚定计量）：已有运行态用其冻结配置，恢复候选轮
+    // 用当前配置（seed 恢复后 configSnapshot 按当前配置重新冻结）；
     // 至多一次 measure，且采样在 decide/校准快照之间保持同步。
     const gatingConfig = runtime?.configSnapshot ?? config;
     const anchorSample =
@@ -194,7 +193,7 @@ export async function installStrata(
         ? adapter.sampleAnchor(session)
         : undefined;
 
-    // 守卫（§5.2 六条）：全过才恢复；任一不过丢弃整条记录、从头建链。
+    // 恢复守卫六条：全过才恢复；任一不过丢弃整条记录、从头建链。
     let restored: SessionRuntime | undefined;
     if (
       runtime === undefined
@@ -211,7 +210,7 @@ export async function installStrata(
       restored,
     );
 
-    // M-1：累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
+    // 累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
     // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
     const cursor = runtime.incrementsCursor ?? {
       modelStepsCompleted: snapshot.counts.modelStepsCompleted,
@@ -224,7 +223,7 @@ export async function installStrata(
       nativeCompressCompleted: Math.max(0, snapshot.counts.nativeCompressCompleted - cursor.nativeCompressCompleted),
     };
 
-    // M-2：投递步排除（臂消耗一次性）
+    // 投递步排除（臂消耗一次性）
     let armed = runtime.deferSkipArmed === true;
     if (armed && increments.modelStepsCompleted > 0) {
       increments.modelStepsCompleted = Math.max(0, increments.modelStepsCompleted - 1);
@@ -232,7 +231,7 @@ export async function installStrata(
     }
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
-    // P1 §8 接线：decide 前同步评估候选（只读快照块表，不触 measure）。
+    // 候选规划接线：decide 前同步评估候选（只读快照块表，不触 measure）。
     // 失败降级 fail-open：plan=undefined、planStatus='failed'，decide 照旧
     // （无候选抑制不生效），渲染走评估失败三源句，绝不阻断模型步。
     let plan: CandidatePlan | undefined;
@@ -260,9 +259,9 @@ export async function installStrata(
     });
     if (decision !== 'none' && !hadPendingBefore) armed = true;
 
-    // B4 分级（P1 §6.4）：intent 只改措辞不改判定。pending 未响应取
+    // 分级：intent 只改措辞不改判定。pending 未响应取
     // 入口口径（hadPendingBefore，decide 前捕获）——newRuntime.pending 每轮
-    // emit 都新建，不能作未响应证据（台账裁决）。
+    // emit 都新建，不能作未响应证据。
     const signals = {
       candidateTokens: plan?.totalTokens ?? 0,
       candidateCount: plan?.totalCount ?? 0,
@@ -272,8 +271,8 @@ export async function installStrata(
       ? undefined
       : classifyIntent(decision, newRuntime, runtime.configSnapshot, signals).intent;
 
-    // B7 判定日志（P1 §6.5/§8）：decide 后合成 entry 落会话侧表（不进 runtime、
-    // 不落锚定记录）；lastNudgeStep/baseline 取 newRuntime 供抑制轮对照（P1-B 取证面）。
+    // 判定日志：decide 后合成 entry 落会话侧表（不进 runtime、
+    // 不落锚定记录）；lastNudgeStep/baseline 取 newRuntime 供抑制轮对照。
     store.appendNudgeLog(sessionId, {
       step: snapshot.counts.modelStepsCompleted,
       turn: snapshot.openTurn,
@@ -305,7 +304,7 @@ export async function installStrata(
     };
     store.set(sessionId, finalRuntime);
 
-    // 持久化（§4.3）：跳变点立即写，其余 250ms 防抖合并、只写最新值。
+    // 持久化：跳变点立即写，其余 250ms 防抖合并、只写最新值。
     const resyncFlipped =
       (runtime.anchorResyncPending === true) !== (finalRuntime.anchorResyncPending === true);
     anchorStore.save(sessionId, finalRuntime, {
@@ -327,9 +326,9 @@ export async function installStrata(
         ? snapshot
         : adapter.getSnapshot(session, agent, 'calibrate', anchorSample?.total);
       const renderSnapshot = isGateFailure(calibrated) ? snapshot : calibrated;
-      // 标题读 decide 触发值出口（§5.6 同源）：显示 max(0,·) 纪律沿现行预算式；
+      // 标题读 decide 触发值出口（同源触发值）：显示 max(0,·) 纪律沿现行预算式；
       // undefined（计量缺失/校准早返回轮）经 render 既有回退落无数字标题。
-      // P1 接线：仅 header.origin==='subagent' 的子会话带续接事实行（fork/普通会话 fail-open 不带）
+      // 仅 header.origin==='subagent' 的子会话带续接事实行（fork/普通会话 fail-open 不带）
       const subagentChild = (session as any)?.header?.origin === 'subagent';
       const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, {
         decision,
@@ -349,7 +348,7 @@ export async function installStrata(
         });
         adapter.injectNudge(session, message);
       } catch (err) {
-        // 投递失败不阻断主流程（fire-and-forget，§4.2），告警一次留痕（C-MINOR-6）
+        // 投递失败不阻断主流程（fire-and-forget），告警一次留痕。
         warnOnce('index.nudgeInject', err);
       }
     }

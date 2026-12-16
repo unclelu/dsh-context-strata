@@ -1,6 +1,6 @@
 /**
- * S13 — exhaustive surface classification contract probe
- * （docs/superpowers/specs/2026-12-11-ptc-surface-classification-design.md §5.3）。
+ * Exhaustive surface classification contract probe
+ *
  *
  * 对宿主 `KNOWN_SESSION_EVENT_TYPES` 全集逐类型断言：strata 翻译的节点资格
  * （`translateSessionEvent` 的 `nodeKind` 是否定义）与宿主
@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { translateSessionEvent } from '../../src/host/adapter.js';
 import { loadHostModule, probeLog } from './harness.js';
 
-describe('S13 exhaustive surface classification', () => {
+describe('Exhaustive surface classification', () => {
   it('node eligibility matches host isSurfaceEligibleType for every known event type', async () => {
     const mod = await loadHostModule('dsh-session/lib/index.js');
     const known: Set<string> = mod.KNOWN_SESSION_EVENT_TYPES;
@@ -41,11 +41,11 @@ describe('S13 exhaustive surface classification', () => {
     }
     expect(known.size).toBeGreaterThan(0);
     expect([...eligibleSeen].sort()).toEqual(Object.keys(KIND_OF).sort());
-    probeLog(`[S13] enumerated ${known.size} known event types`);
+    probeLog(`[surface-class] enumerated ${known.size} known event types`);
   });
 
   it('eligible event with empty content keeps its nodeKind', async () => {
-    // 前序评审 carry 的 Minor 闭合：空 content 的 eligible 事件节点资格保留规则
+    // 空 content 的 eligible 事件节点资格保留规则
     // 无锁定用例——资格只由类型 eligibility 决定，与消息内容是否为空无关。
     const ev = translateSessionEvent({
       seq: 1, type: 'system/message',
@@ -56,6 +56,6 @@ describe('S13 exhaustive surface classification', () => {
     } as never);
     expect(ev.nodeKind).toBeDefined();
     expect(ev.nodeKind).toBe('system');
-    probeLog('[S13] empty-content eligible event (system/message) keeps nodeKind=system');
+    probeLog('[surface-class] empty-content eligible event (system/message) keeps nodeKind=system');
   });
 });

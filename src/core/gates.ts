@@ -1,77 +1,76 @@
 /**
- * 校验门管线 G1–G9（设计 §8.5、§4.3；Task 7）。
+ * 校验门管线：边缘平衡门、受保护节点门、区间自洽门、事务锁门、尾区保护门、摘要成色门、配对完整门、引用新鲜度门、未知节点门共九门。
  *
  * 注册表驱动：`GATES` 有序数组即管线，新增门只注册 + 补正反用例，编排层
  * （runGates / 工具入口）不改。每门只读传入的不可变 `Snapshot`（不读 log、
- * 不调宿主计量），无副作用；失败一律结构化 `GateResult` 越界（§4.1 规则 3）。
+ * 不调宿主计量），无副作用；失败一律结构化 `GateResult` 越界。
  * 整批语义在 runGates：任一区间任一门失败 → 整批 `ok:false`，failures 按
  * rangeIndex 聚合、单区间多门失败全报（不短路首错），顺序为区间序 × 门序。
  *
- * 警告通道定案（Task 7）：G6「摘要长于源文本只警告」走独立 `warnings`
+ * 警告通道定案：摘要成色门（摘要下限）「摘要长于源文本只警告」走独立 `warnings`
  * 数组（`GateWarning {rangeIndex, gate, code, detail}`），与 failures 完全
  * 分离、永不阻断；整批失败时 warnings 仍照常返回供回执呈现。
  * `runGates` 返回形状 = `{ok:true, warnings} | {ok:false, failures, warnings}`
- * （brief 的 `{ok:true}` 因警告通道需要而扩展此字段，特此登记）。
+ * （`{ok:true}` 因警告通道需要而扩展此字段）。
  *
- * 错误码全表（Task 7 定死，controller 据此回填设计 §8.5）见设计 §8.5。
  * retryable 口径：true = 同一份快照上改正入参（区间/摘要）或等锁释放即可
  * 重试成功；false = 快照/会话状态本身阻断（orphan 待宿主清理、unknown 形态
  * 不支持、配对不可检、受保护头节点不变量被破坏）。
  *
  * 关键定案登记：
- * - G1 配对视图（假设域登记，复审 I-1）：纯核心零宿主 import（§4.1），本文件的
+ * - 边缘平衡门（配对视图，假设域登记）：纯核心零宿主 import，本文件的
  *   `toolPairingBalancedBefore/After` 是 Snapshot 块表数据面上的近似镜像，仅在
  *   假设域内与宿主累计计数语义等价：每个 assistant 块 calls==results 且配对已
  *   闭合（单 caller 对其后全部 results）。宿主平衡为累计计数 fold
  *   （calls−results，任意位置在途未答即不平衡、负计数抛错），而 Snapshot 丢失
  *   逐 seq tool-call 计数，故以下 4 类盲区镜像放行、宿主拒绝/抛错：(1) 单 seq
  *   assistant 块（call 未答、其后非 result）After 镜像 true、宿主 false——
- *   「块对齐结构性安全」只对已闭合配对成立，preserveRecentBlocks=0 时 G5 也不
+ *   「块对齐结构性安全」只对已闭合配对成立，preserveRecentBlocks=0 时尾区保护门也不
  *   兜底；(2) calls>results 被构建器同块吸收（如 2 calls 1 result）末 seq 镜像
  *   true、宿主 false；(3) results>calls（如纯文本 assistant 后跟 2 个 result）
- *   宿主 fold 负计数抛错，镜像放行且 G7/G9 亦不检（同块 kind=assistant）；
+ *   宿主 fold 负计数抛错，镜像放行且配对完整门、未知节点门亦不检（同块 kind=assistant）；
  *   (4) 跨块 open-call 污染（前块 call 未答）宿主 Before(后块首 seq)=false，
  *   镜像恒 true。配对视图派生规则：assistant 块 seq[0]=caller、seq[1..]=其
- *   tool-result，unknown 块为无主代理信号（见下）。§8.5 G1 明文范围——seq 不在
+ *   tool-result，unknown 块为无主代理信号（见下）。边缘平衡门明文范围——seq 不在
  *   surface（或重复出现不可唯一定义边缘）时助手抛错、门内捕获映射为
  *   `PAIRING_CHECK_FAILED` 不外泄——仍忠实实现。统一根治议题：Snapshot 保留逐
- *   seq nodeKind／tool-call 计数（types/snapshot 变更），同时根治本盲区、G7/G9
- *   代理判别与 G1+G7+G9 同根多码（M-5）。
- * - G7/G9 与 unknown 代理（Task 4 I1 信号保真定案的下游消费）：Snapshot
+ *   seq nodeKind／tool-call 计数（types/snapshot 变更），同时根治本盲区、配对完整门与未知节点门
+ *   的代理判别，以及边缘平衡门、配对完整门、未知节点门同根多码的问题。
+ * - 配对完整门、未知节点门与 unknown 代理：Snapshot
  *   无法区分「无主 tool-result 块」与「真 unknown 节点块」——两者同为
  *   `kind:'unknown'`。但构建器规则给出判别面：tool-result 紧跟 assistant
  *   必被并入 assistant 块，故 unknown 块前一块为 assistant 时必为真
- *   unknown（只报 G9）；前一块非 assistant（或无前块）时作无主 tool-result
- *   代理信号（G7+ G9 双报，fail-closed）。精确区分需 Snapshot 保留逐 seq
- *   节点类别，属类型变更，不在本任务范围（顾虑登记报告）。
- * - G4 消费 Task 4 登记优先级（projection.ts deriveLock 注释）：active 与
+ *   unknown（只报未知节点门）；前一块非 assistant（或无前块）时作无主 tool-result
+ *   代理信号（配对完整门与未知节点门双报，fail-closed）。精确区分需 Snapshot 保留逐 seq
+ *   节点类别，属类型变更，不在本模块范围。
+ * - 事务锁门消费登记优先级（projection.ts deriveLock 注释）：active 与
  *   orphan 同存时以 active 为主码 `LOCKED`、orphan 附 detail（字面
- *   `(ORPHAN_START)` 随行，复审 M-1）；仅 orphan 时 `ORPHAN_START`。与 adapter
- *   锁门（§4.2）同码同 retryable 口径。共存时 retryable:true 仅指主码忙等待
- *   （等 active 释放后重查）：orphan 残留仍在、届时回 `ORPHAN_START`，Task 8
- *   不得把共存回执当纯 busy 无限重试。G4 按区间逐个报（§8.1 逐区间跑管线），
+ *   `(ORPHAN_START)` 随行）；仅 orphan 时 `ORPHAN_START`。与 adapter
+ *   锁门同码同 retryable 口径。共存时 retryable:true 仅指主码忙等待
+ *   （等 active 释放后重查）：orphan 残留仍在、届时回 `ORPHAN_START`，
+ *   不得把共存回执当纯 busy 无限重试。事务锁门按区间逐个报，
  *   同锁多区间各报一次。
- * - G5 尾区集合复用 assessment 的 `classifyProtection` 单源（最近 K 个非
+ * - 尾区保护集合复用 assessment 的 `classifyProtection` 单源（最近 K 个非
  *   检查点非 standing 块 + 最新检查点块 + standing 块按 key 分级：`latest-only`
- *   键只保表面最新一块、表外键全保，standing 分级设计 §4.4），不在门内复制第二
+ *   键只保表面最新一块、表外键全保），不在门内复制第二
  *   份派生（standing 不占 K；被取代的旧块可压但不得跨过其同键最新块，2026-12-12）。
- * - G6 源量代理与三分判定（§5.3.1）：常数与 `summaryFloorChars` 单源于
+ * - 摘要成色（摘要下限）源量代理与三分判定：常数与 `summaryFloorChars` 单源于
  *   `types.ts`（本文件仅 re-export 保既有 import 路径零破坏）。Snapshot 无
  *   原文字符数，只有块 tokens，源字符数以 `tokens×4` 估算（与核心计量
  *   `ceil(len/4)` 互逆；真实链路 tokens 含宿主 framing 开销，代理偏高 →
  *   下限偏严，fail-safe 方向）。下限 `floor = max(50, ceil(源字符×1%))`，
- *   摘要长度取 `trim()` 后字符数；以比值计三分：`< G6_WARNING_RATE (0.65)`
+ *   摘要长度取 `trim()` 后字符数；以比值计三分：`< SUMMARY_WARNING_RATE (0.65)`
  *   硬拒、警告带内放行并产 `SUMMARY_NEAR_FLOOR`、`≥1` 干净放行；长于源量
  *   严格大于才警告（`SUMMARY_LONGER_THAN_SOURCE`），等于不警告，与近失警告
- *   互斥（先近失）。区间不可解析（G8 主责）时 G6 只判 50 字符绝对下限、
+ *   互斥（先近失）。区间不可解析（引用新鲜度门主责）时摘要成色门只判 50 字符绝对下限、
  *   不报警告。
- * - G3/G8 分工：未解析（块号畸形/不存在/重复/空 span）的越界根因单码主归
- *   G8 `STALE_REF`（避免同因双报）；G3 只判已解析区间的 `RANGE_INVERTED`
+ * - 区间自洽门与引用新鲜度门分工：未解析（块号畸形/不存在/重复/空 span）的越界根因单码主归
+ *   引用新鲜度门 `STALE_REF`（避免同因双报）；区间自洽门只判已解析区间的 `RANGE_INVERTED`
  *   与区间间 `RANGE_OVERLAP`（重复区间计入重叠，报在后出现的 rangeIndex）。
- * - G2 node0：构建器已把 node0 system 豁免出块表（§5.1），任何块对齐
+ * - 受保护节点门与 node0：构建器已把 node0 system 豁免出块表，任何块对齐
  *   区间结构性不可能含 node0；门再做防御性检查——手工损坏快照若混入
  *   `kind:'system'` 块（BlockKind 之外）命中即 `PROTECTED_NODE`。
- *   user/developer/checkpoint 显式包含不由本门拒绝（处置归 G5/G9，§8.5 G2）。
+ *   user/developer/checkpoint 显式包含不由本门拒绝（处置归尾区保护门与未知节点门）。
  */
 import type { PluginConfig } from '../config.js';
 import {
@@ -90,14 +89,14 @@ import type {
   SurfaceBlockId,
 } from './types.js';
 import {
-  G6_WARNING_RATE,
+  SUMMARY_WARNING_RATE,
   MIN_SUMMARY_CHARS,
   SOURCE_CHARS_PER_TOKEN,
   summaryFloorChars,
 } from './types.js';
 
-/** 校验门编号（管线顺序即 §8.5 表序）。 */
-export type GateId = 'G1' | 'G2' | 'G3' | 'G4' | 'G5' | 'G6' | 'G7' | 'G8' | 'G9';
+/** 校验门标识（管线顺序即注册表顺序）。 */
+export type GateId = 'edge-pairing' | 'protected-node' | 'range-coherence' | 'transaction-lock' | 'tail-protection' | 'summary-quality' | 'pairing-completeness' | 'reference-freshness' | 'unknown-block';
 
 /** 一条门失败（runGates 聚合单元）。 */
 export interface GateFailure {
@@ -106,7 +105,7 @@ export interface GateFailure {
   result: GateResult;
 }
 
-/** 一条门警告（独立通道，永不阻断；Task 7 定案见文件头）。 */
+/** 一条门警告（独立通道，永不阻断；定案见文件头）。 */
 export interface GateWarning {
   rangeIndex: number;
   gate: GateId;
@@ -119,22 +118,22 @@ export type RunGatesResult =
   | { ok: true; warnings: GateWarning[] }
   | { ok: false; failures: GateFailure[]; warnings: GateWarning[] };
 
-/** G6 常数与下限函数单源于 types.ts（§5.3.1）；此处 re-export 保既有 import 路径（`core/gates.js`）零破坏。 */
-export { G6_FLOOR_RATE, G6_WARNING_RATE, MIN_SUMMARY_CHARS, SOURCE_CHARS_PER_TOKEN, summaryFloorChars } from './types.js';
+/** 摘要成色门常数与下限函数单源于 types.ts；此处 re-export 保既有 import 路径（`core/gates.js`）零破坏。 */
+export { SUMMARY_FLOOR_RATE, SUMMARY_WARNING_RATE, MIN_SUMMARY_CHARS, SOURCE_CHARS_PER_TOKEN, summaryFloorChars } from './types.js';
 
 /** 单区间解析结果（runGates 预计算后供各门共享，避免逐门重复找块）。 */
 export interface RangeResolution {
   fromIndex?: number;
   toIndex?: number;
-  /** 两端皆解析成功但 from>to（G3 主责）。 */
+  /** 两端皆解析成功但 from>to（区间自洽门主责）。 */
   inverted: boolean;
-  /** 端点不可解析的原因串（G8 主责，含畸形/不存在/重复/空 span）；可解析时为空。 */
+  /** 端点不可解析的原因串（引用新鲜度门主责，含畸形/不存在/重复/空 span）；可解析时为空。 */
   problems: string[];
   /** 可解析且非 inverted 时的区间块切片（surface 序）；否则空数组（各门跳过块级判定）。 */
   blocks: SurfaceBlock[];
 }
 
-/** 单门上下文：只读快照 + 本区间解析 + 全区间解析（G3 跨区间判重叠用）。 */
+/** 单门上下文：只读快照 + 本区间解析 + 全区间解析（区间自洽门跨区间判重叠用）。 */
 export interface GateContext {
   snapshot: Snapshot;
   config: PluginConfig;
@@ -143,7 +142,7 @@ export interface GateContext {
   range: CompressRangeInput;
   resolution: RangeResolution;
   resolutions: readonly RangeResolution[];
-  /** G5 两级保护派生（硬/软/waitFor，单源于 render 的 `classifyProtection`）。 */
+  /** 尾区保护的两级保护派生（硬/软/waitFor，单源于 render 的 `classifyProtection`）。 */
   tiers: ProtectionTiers;
 }
 
@@ -153,7 +152,7 @@ export interface GateOutcome {
   warnings: Array<{ code: string; detail: string }>;
 }
 
-/** 一道校验门：纯函数式判定，无副作用（§4.3）。 */
+/** 一道校验门：纯函数式判定，无副作用。 */
 export interface Gate {
   id: GateId;
   run: (ctx: GateContext) => GateOutcome;
@@ -215,28 +214,28 @@ export function resolveRange(snapshot: Snapshot, range: CompressRangeInput): Ran
   return { fromIndex: from.index, toIndex: to.index, inverted, problems, blocks };
 }
 
-/** 新鲜块表紧凑串（G8 拒绝时附在 detail；编排层回执可复用同一格式）。 */
+/** 新鲜块表紧凑串（引用新鲜度门拒绝时附在 detail；编排层回执可复用同一格式）。 */
 export function formatFreshBlockTable(snapshot: Snapshot): string {
   if (snapshot.surfaceBlocks.length === 0) return '(none)';
   return snapshot.surfaceBlocks.map((b) => `${b.id}:${b.kind}:${b.tokens}tok`).join(' ');
 }
 
 // ---------------------------------------------------------------------------
-// G1 配对视图助手已迁入层 A（assessment.ts，P1 §4.1）：本文件只消费
+// 边缘平衡配对视图助手已迁入层 A（assessment.ts）：本文件只消费
 // `toolPairingBalancedBefore/After`（近似镜像的假设域与盲区登记见 assessment
-// 与文件头）；唯 §8.5 明文的「seq 不在 surface 时抛错」语义由助手忠实实现，
-// G1 在此捕获映射，不外泄。
+// 与文件头）；唯「seq 不在 surface 时抛错」语义由助手忠实实现，
+// 边缘平衡门在此捕获映射，不外泄。
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// G1–G9（顺序即注册表顺序，§8.5）
+// 九门（顺序即注册表顺序，门序见文件头）
 // ---------------------------------------------------------------------------
 
-const gateG1: Gate = {
-  id: 'G1',
+const gateEdgePairing: Gate = {
+  id: 'edge-pairing',
   run(ctx) {
     const { blocks } = ctx.resolution;
-    if (blocks.length === 0) return outcome(); // 不可解析归 G8、inverted 归 G3
+    if (blocks.length === 0) return outcome(); // 不可解析归引用新鲜度门、inverted 归区间自洽门
     const first = blocks[0];
     const last = blocks[blocks.length - 1];
     const firstSeq = first.seqs[0];
@@ -247,7 +246,7 @@ const gateG1: Gate = {
       before = toolPairingBalancedBefore(firstSeq, ctx.snapshot.surfaceBlocks);
       after = toolPairingBalancedAfter(lastSeq, ctx.snapshot.surfaceBlocks);
     } catch (err) {
-      // §8.5 G1：捕获助手抛错映射为结构化拒绝，不外泄异常
+      // 边缘平衡门：捕获助手抛错映射为结构化拒绝，不外泄异常
       const detail = err instanceof Error ? err.message : String(err);
       return outcome([fail('PAIRING_CHECK_FAILED', `pairing check failed for range ${ctx.rangeIndex}: ${detail}`, false)]);
     }
@@ -270,8 +269,8 @@ const gateG1: Gate = {
   },
 };
 
-const gateG2: Gate = {
-  id: 'G2',
+const gateProtectedNode: Gate = {
+  id: 'protected-node',
   run(ctx) {
     // node0 已由构建器豁免出块表（结构性不可含）；此门防御手工损坏快照：
     // BlockKind 之外的 'system' 块混入块表即命中（运行时字符串判定）。
@@ -285,8 +284,8 @@ const gateG2: Gate = {
   },
 };
 
-const gateG3: Gate = {
-  id: 'G3',
+const gateRangeCoherence: Gate = {
+  id: 'range-coherence',
   run(ctx) {
     const res = ctx.resolution;
     if (res.inverted) {
@@ -296,7 +295,7 @@ const gateG3: Gate = {
         true,
       )]);
     }
-    if (res.fromIndex === undefined || res.toIndex === undefined) return outcome(); // 越界根因归 G8
+    if (res.fromIndex === undefined || res.toIndex === undefined) return outcome(); // 越界根因归引用新鲜度门
     for (let j = 0; j < ctx.rangeIndex; j++) {
       const prev = ctx.resolutions[j];
       if (prev === undefined || prev.fromIndex === undefined || prev.toIndex === undefined || prev.inverted) continue;
@@ -312,10 +311,10 @@ const gateG3: Gate = {
   },
 };
 
-const gateG4: Gate = {
-  id: 'G4',
+const gateTransactionLock: Gate = {
+  id: 'transaction-lock',
   run(ctx) {
-    // 消费优先级（Task 4 登记）：active 主报 LOCKED，orphan 附 detail；仅 orphan 报 ORPHAN_START
+    // 消费优先级（登记于 projection.ts）：active 主报 LOCKED，orphan 附 detail；仅 orphan 报 ORPHAN_START
     const { active, orphanStart } = ctx.snapshot.lock;
     if (active !== undefined) {
       let detail = `compaction ${active.compactionId} in flight (seq ${active.seq})`;
@@ -335,16 +334,16 @@ const gateG4: Gate = {
   },
 };
 
-const gateG5: Gate = {
-  id: 'G5',
+const gateTailProtection: Gate = {
+  id: 'tail-protection',
   run(ctx) {
     const { blocks } = ctx.resolution;
-    if (blocks.length === 0) return outcome(); // 不可解析归 G8、inverted 归 G3
+    if (blocks.length === 0) return outcome(); // 不可解析归引用新鲜度门、inverted 归区间自洽门
     const { hard, soft, waitFor } = ctx.tiers;
     const hardHits = blocks.filter((b) => hard.has(b.id));
     const softHits = blocks.filter((b) => soft.has(b.id));
     if (hardHits.length === 0 && (softHits.length === 0 || ctx.range.force === true)) return outcome();
-    // B3.1 四段式：违规块身份 → 合法切分建议 → 分级专属说明。切分建议是纯展示
+    // 四段式：违规块身份 → 合法切分建议 → 分级专属说明。切分建议是纯展示
     // 派生（不参与判定）；全受阻时不给假建议。
     const segments = legalRangeSegments(blocks, (b) => hard.has(b.id) || soft.has(b.id));
     const legal =
@@ -374,15 +373,15 @@ const gateG5: Gate = {
   },
 };
 
-const gateG6: Gate = {
-  id: 'G6',
+const gateSummaryQuality: Gate = {
+  id: 'summary-quality',
   run(ctx) {
     const raw = typeof ctx.range.summary === 'string' ? ctx.range.summary : '';
     const trimmedLen = raw.trim().length;
     const { blocks, problems, inverted } = ctx.resolution;
     const resolvable = blocks.length > 0 && problems.length === 0 && !inverted;
     if (!resolvable) {
-      // 不可解析归 G8、inverted 归 G3：此处只判无条件 50 字符绝对下限
+      // 不可解析归引用新鲜度门、inverted 归区间自洽门：此处只判无条件 50 字符绝对下限
       if (trimmedLen < MIN_SUMMARY_CHARS) {
         return outcome([fail(
           'SUMMARY_TOO_SHORT',
@@ -395,10 +394,10 @@ const gateG6: Gate = {
     const sourceTokens = blocks.reduce((sum, b) => sum + b.tokens, 0);
     const sourceCharsEst = sourceTokens * SOURCE_CHARS_PER_TOKEN;
     const floor = summaryFloorChars(sourceTokens);
-    // 硬拒 iff trimmedLen / floor < G6_WARNING_RATE；用交叉乘法整数比较
+    // 硬拒 iff trimmedLen / floor < SUMMARY_WARNING_RATE；用交叉乘法整数比较
     // （trimmedLen*1000 < floor*650，等价于 ratio < 0.65）避免浮点边界误差，
     // 如 floor=100 时 64 拒、65 进警告带，floor=50 时 32 拒、33 进警告带。
-    const warningNumerator = Math.round(G6_WARNING_RATE * 1000);
+    const warningNumerator = Math.round(SUMMARY_WARNING_RATE * 1000);
     if (trimmedLen * 1000 < floor * warningNumerator) {
       const why = trimmedLen === 0 ? 'summary is empty; ' : '';
       return outcome([fail(
@@ -424,8 +423,8 @@ const gateG6: Gate = {
   },
 };
 
-const gateG7: Gate = {
-  id: 'G7',
+const gatePairingCompleteness: Gate = {
+  id: 'pairing-completeness',
   run(ctx) {
     // 无主 tool-result 代理判定（见文件头）：unknown 块前一块为 assistant 时
     // 必非 tool-result（会被构建器并入 assistant 块），不报；其余 unknown 块报。
@@ -446,8 +445,8 @@ const gateG7: Gate = {
   },
 };
 
-const gateG8: Gate = {
-  id: 'G8',
+const gateReferenceFreshness: Gate = {
+  id: 'reference-freshness',
   run(ctx) {
     const { problems, blocks, inverted } = ctx.resolution;
     if (problems.length > 0) {
@@ -457,7 +456,7 @@ const gateG8: Gate = {
         true,
       )]);
     }
-    // B2 身份校验：模型附带的「必须落在此范围内」的 seq 与解析结果不符 → 拒，
+    // 身份校验：模型附带的「必须落在此范围内」的 seq 与解析结果不符 → 拒，
     // 并回显实际解析出的块身份（这是唯一能让模型发现自己记错块号的通道）。
     // 2026-12-13：断言句改说「不是任一解析块的节点 seq」——旧文案
     // `is not inside b6..b29(seq 43..161, …)` 把被拒的 seq 圈进了自称的范围里，
@@ -473,8 +472,8 @@ const gateG8: Gate = {
   },
 };
 
-const gateG9: Gate = {
-  id: 'G9',
+const gateUnknownBlock: Gate = {
+  id: 'unknown-block',
   run(ctx) {
     const hits = ctx.resolution.blocks.filter((b) => b.kind === 'unknown');
     if (hits.length === 0) return outcome();
@@ -486,21 +485,21 @@ const gateG9: Gate = {
   },
 };
 
-/** 有序门注册表（§8.5 表序 G1–G9；新增门只在此注册 + 补用例）。 */
+/** 有序门注册表（按文件头九门顺序；新增门只在此注册 + 补用例）。 */
 export const GATES: readonly Gate[] = [
-  gateG1,
-  gateG2,
-  gateG3,
-  gateG4,
-  gateG5,
-  gateG6,
-  gateG7,
-  gateG8,
-  gateG9,
+  gateEdgePairing,
+  gateProtectedNode,
+  gateRangeCoherence,
+  gateTransactionLock,
+  gateTailProtection,
+  gateSummaryQuality,
+  gatePairingCompleteness,
+  gateReferenceFreshness,
+  gateUnknownBlock,
 ];
 
 /**
- * 门上下文共享构造器（P1 §4.2）：`runGates` 与 `assessRangeShape` 共用同一
+ * 门上下文共享构造器：`runGates` 与 `assessRangeShape` 共用同一
  * 构造路径，门函数体一行不改——两条调用面的失败码/detail 构造上同源。
  */
 export function buildGateContext(
@@ -519,7 +518,7 @@ export function buildGateContext(
   return { snapshot, config, ranges, rangeIndex, range, resolution, resolutions, tiers };
 }
 
-/** `runGatesOn` 单门产出（带 gate 身份，P1 §4.2）。 */
+/** `runGatesOn` 单门产出（带 gate 身份）。 */
 export interface RunGatesOnEntry {
   gate: GateId;
   failures: GateResult[];
@@ -528,7 +527,7 @@ export interface RunGatesOnEntry {
 
 /**
  * 对单个已构造上下文跑指定门子集（按 GATES 注册序输出，与 ids 入参顺序无关）。
- * 门内异常只有 G1 助手抛错被捕获映射（§8.5 G1），其余门抛错原样穿透。
+ * 门内异常只有边缘平衡门助手抛错被捕获映射，其余门抛错原样穿透。
  */
 export function runGatesOn(
   ids: readonly GateId[],
@@ -545,13 +544,13 @@ export function runGatesOn(
 }
 
 /**
- * 形状域门集（P1 §4.2）：只依赖快照与区间入参（端点 + force + expectSeq，
- * 不含 summary）的七门。G4 是快照锁、G6 是摘要文本属性，均不在域内。
+ * 形状域门集：只依赖快照与区间入参（端点 + force + expectSeq，
+ * 不含 summary）的七门。事务锁门是快照锁、摘要成色门是摘要文本属性，均不在域内。
  * 零漂移政策：新增门默认不进形状域；要进必须在此登记并补子集 vs 全门对拍测试。
  */
-export const SHAPE_GATE_IDS: readonly GateId[] = ['G1', 'G2', 'G3', 'G5', 'G7', 'G8', 'G9'];
+export const SHAPE_GATE_IDS: readonly GateId[] = ['edge-pairing', 'protected-node', 'range-coherence', 'tail-protection', 'pairing-completeness', 'reference-freshness', 'unknown-block'];
 
-/** 形状判定的区间入参（= 提交入参去掉 summary；G6 不在形状域）。 */
+/** 形状判定的区间入参（= 提交入参去掉 summary；摘要成色门不在形状域）。 */
 export type RangeShapeInput = Omit<CompressRangeInput, 'summary'>;
 
 export type RangeShapeResult =
@@ -559,8 +558,8 @@ export type RangeShapeResult =
   | { ok: false; failures: GateFailure[] };
 
 /**
- * 单区间形状判定（P1 §4.2）：与全门 `runGates` 共用同一批门函数与上下文构造。
- * 不变量 A1：ok ⇔ 全门 failures 不含 SHAPE_GATE_IDS 项；单区间批时 detail 逐字相等。
+ * 单区间形状判定：与全门 `runGates` 共用同一批门函数与上下文构造。
+ * 约束：ok ⇔ 全门 failures 不含 SHAPE_GATE_IDS 项；单区间批时 detail 逐字相等。
  */
 export function assessRangeShape(
   snapshot: Snapshot,
@@ -584,8 +583,8 @@ export function assessRangeShape(
 /**
  * 对全部区间跑一遍门管线（纯函数，无副作用）。
  * failures 按 rangeIndex 聚合、区间序 × 门序排列，单区间多门失败全报；
- * warnings 独立通道（G6 长于源量/近失下限），成功/失败两侧均携带、永不阻断。
- * 空 ranges 真空通过。实现 = buildGateContext + 全门 runGatesOn + 聚合（P1 §4.2）。
+ * warnings 独立通道（摘要成色门长于源量/近失下限），成功/失败两侧均携带、永不阻断。
+ * 空 ranges 真空通过。实现 = buildGateContext + 全门 runGatesOn + 聚合。
  */
 export function runGates(
   snapshot: Snapshot,

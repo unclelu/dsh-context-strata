@@ -1,54 +1,50 @@
 /**
- * 宿主适配层（设计 §4.1/§4.2；Task 6 落地）：唯一解释宿主契约的层，
+ * 宿主适配层：唯一解释宿主契约的层，
  * 除本文件与入口层（index.ts 的 createUserMessage/Service 基类、
  * tools/compress.ts 的检查点消息组装）外，任何 src 文件不得 import
  * `dsh-*`（测试除外）。核心层只见译文类型。入口层组装检查点的依据是
- * §4.2 M-8 定案（UserMessage 由入口层在调用点构造、宿主类型只许出现于
+ * 入口层转换点单源定案（UserMessage 由入口层在调用点构造、宿主类型只许出现于
  * 入口/适配边界）；本层五动作不变，落盘只经 `appendBatch`。
- * §16 只读检测面（Task 8 增补，非落盘动作）：`isSelectorPrunerPresent`。
- * Task 9 只读扩面（§4.3：新读面先扩 adapter 再消费）：`getOriginTexts`
+ * 同装双压只读检测面（增补，非落盘动作）：`isSelectorPrunerPresent`。
+ * 只读扩面（新读面先扩 adapter 再消费）：`getOriginTexts`
  * 返回投影 unit `apply` 折叠期捕获的节点原文 seq→text 易失索引（side-map
  * 捕获面）；未就绪（未注册 / 未走完一遍 apply / 检查点恢复前缀缺失）返回
  * undefined，工具层据此回 INDEX_REBUILDING——原文永不进 ProjectionState
- * 或持久 checkpoint（§10）。
+ * 或持久 checkpoint。
  *
- * 五动作定案签名（Task 3 §4.2）：
+ * 五动作定案签名：
  * - `getSnapshot(session, agent?, intent?, reuseCalibrateTokens?)` — 一份不可变快照；
  *   `intent='step'`（默认）增量计量，`'calibrate'` 在快照构建内调一次全量
  *   `measure()`；传入 `reuseCalibrateTokens` 时复用该已铸品牌总量、不再调
- *   `measure()`（判定轮同源复用）。校准触发点登记修订（锚定计量设计 §6.4，
- *   取代 M-8「校准触发归快照构建」单点定案）：`sampleAnchor()` 为新的校准
+ *   `measure()`（判定轮同源复用）。校准触发点登记修订（取代「校准触发归快照构建」单点定案）：`sampleAnchor()` 为新的校准
  *   触发点，每 pre-step 至多一次 `measure()` 由采样面承担，命中档位后的
  *   calibrate 快照以复用入参同源总量构建；调用方永不单独调 `measure()`，
  *   两个触发点之外无第三处，不留双定案。
  *   一处签名扩展登记：返回 `SnapshotResult = Snapshot | (GateResult & {ok:false})`
- *   ——§4.1 硬规则 3（错误只以结构化回执越界）+ Task 6 M1 裁决（锚点缺失须回
- *   结构化失败而非裸抛/错误块表）要求此通道；原定案裸 `Snapshot` 无法表达。
+ *   ——错误只以结构化回执越界，锚点缺失须回结构化失败而非裸抛/错误块表，此通道由此要求；原定案裸 `Snapshot` 无法表达。
  * - `appendBatch(session, inputs)` — 过适配层锁门（LOCKED/ORPHAN_START，
  *   foldCompactionLock 同口径）后一次 `session.append` 批量落盘；
- *   §10 适配层锁门归属（S4b：Session.append 零校验）。
+ *   锁门归属适配层（Session.append 本身零校验）。
  * - `injectNudge(session, msg)` — 经 `ctx.agents.get(session.id)` 解析 agent
  *   后 `agent.inject(msg)`；Session 本身无 inject（0.3.0-rc.1 实测），agent 未找到
- *   时 fire-and-forget 静默跳过（§4.2 义务登记）。
+ *   时 fire-and-forget 静默跳过。
  * - `getRoute(session, agent?)` — 定义为 `getSnapshot(...).route`（单源，
  *   第二信源直查禁止）；双缺失 → null，调用方落盘前拒 NO_ROUTE。
  * - `registerProjectionUnit()` — 初始化时 await 注册 host-only unit
  *   （key `context-strata:blocks`，stateVersion 以 projection-unit.ts 单源为准，plain JSON）。
  *
- * 宿主事件 → CoreEvent 翻译（`translateSessionEvent`，M5 契约）：
+ * 宿主事件 → CoreEvent 翻译（`translateSessionEvent` 契约）：
  * 分段权威字段是译文 `nodeKind`（见 core/projection.ts 文件头登记）。
- * 节点资格唯一权威为宿主 surface eligibility（`isSurfaceEligibleType`，
- * 见 docs/superpowers/specs/2026-12-11-ptc-surface-classification-design.md
- * §5.1/§5.2）：非 eligible 类型无论 payload 形状或 surfaceOp 一律不成节点；
+ * 节点资格唯一权威为宿主 surface eligibility（`isSurfaceEligibleType`）：非 eligible 类型无论 payload 形状或 surfaceOp 一律不成节点；
  * 五种已知 eligible 类型按映射译已知 kind；eligible 但 strata 未知的新类型
- * → `nodeKind: 'unknown'` fail-closed（G9 兜底链的译文端）。
+ * → `nodeKind: 'unknown'` fail-closed（未知节点门兜底链的译文端）。
  * 检查点识别：消息 source.kind === 'compact-checkpoint'（与宿主
  * `isCompactCheckpointSource` 同口径的 kind 判定，适配层内解释一次）。
  * standing 识别：user/message 且 source.kind ∈ {agent-instructions,
  * runtime-context, skill-catalog}（宿主环境注入白名单，恒受保护；
  * producer 可见性去重机理见 translateSessionEvent 分支注释）。
  *
- * M4 计量接线：翻译期对节点消息调用宿主 `tokenMeter.estimateMessage`
+ * 计量接线：翻译期对节点消息调用宿主 `tokenMeter.estimateMessage`
  * 定价写入 `CoreEvent.tokens`，与 `measure().nodes[].heuristicTokens`
  * 逐块同口径（surface-fold 的 planSurfaceTokens 同式）；tokenMeter 未装配
  * 时 tokens 缺失，reducer 回退占位口径（纯测试路径）。
@@ -97,7 +93,7 @@ export type SurfaceEligibilityPredicate = (type: string) => boolean;
 /** 批量落盘输入：宿主 append 元组 `[type, data, intent?]`（意图含 surfaceOp/sourceEventSeqs）。 */
 export type AppendInput = readonly [type: string, data: unknown, intent?: unknown];
 
-/** appendBatch 五动作回执（§4.2 定案形状）。 */
+/** appendBatch 五动作回执（定案形状）。 */
 export type AppendResult = { ok: true; seqs: number[] } | (GateResult & { ok: false });
 
 /** getSnapshot 回执（签名扩展登记见文件头）。 */
@@ -118,19 +114,19 @@ export interface SessionLike {
 }
 
 /**
- * §16 同装双压检测信号（Task 8 定案）：improved 选择器 pruner 注册的检索工具名。
+ * 同装双压检测信号（定案）：improved 选择器 pruner 注册的检索工具名。
  * 取证：上游 README 公开面（`dsh-context-compression-improved` 注册
  * `context_compression_retrieve`）；真实同装环境未在本机复现，信号登记为
  * 「上游公开注册名」口径，局限见检测方法注释。
  */
 export const SELECTOR_PRUNER_TOOL_NAME = 'context_compression_retrieve';
 
-/** §16 拒执行错误码（Task 8 定案，登记报告供设计 §8.5/§16 回填）。 */
+/** 同装双压拒执行错误码。 */
 export const SELECTOR_PRUNER_PRESENT_CODE = 'SELECTOR_PRUNER_PRESENT';
 
 /**
  * 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。
- * P2 §5.3：带 `kind`（非 compress）时在前缀后插种类段 `strata:<kind>:`，供投影按
+ * 带 `kind`（非 compress）时在前缀后插种类段 `strata:<kind>:`，供投影按
  * `classifyStrataKind` 判别 retire/rewrite/restore；无参/`compress` 保持既有形状逐字不变。
  */
 export function mintStrataCompactionId(kind?: StrataTransactionKind): string {
@@ -202,10 +198,10 @@ function extractText(message: Record<string, unknown> | null): string {
 }
 
 /**
- * 宿主事件 → CoreEvent 翻译（契约解释点，adapter 测试锁定 M5 口径）。
+ * 宿主事件 → CoreEvent 翻译（契约解释点，adapter 测试锁定口径）。
  * `estimateTokens` 缺省时节点 tokens 不填（reducer 占位回退）。
  * `isEligible` 缺省为宿主谓词 `isSurfaceEligibleType`（资格唯一权威，
- * 见文件头 M5 契约登记）；谓词注入仅供未知 eligible 分支单测。
+ * 见文件头契约登记）；谓词注入仅供未知 eligible 分支单测。
  */
 export function translateSessionEvent(
   event: HostSessionEventLike,
@@ -240,7 +236,7 @@ export function translateSessionEvent(
   } else if (event.type === 'tool/result') {
     nodeKind = 'tool-result';
   } else {
-    // eligible 但 strata 未知的新类型 → unknown（G9 fail-closed 保留）
+    // eligible 但 strata 未知的新类型 → unknown（未知节点门 fail-closed 保留）
     nodeKind = 'unknown';
   }
 
@@ -271,7 +267,7 @@ export function translateSessionEvent(
     ? data.shadowedTokenCount
     : undefined;
 
-  // standing 分组键（standing 分级设计 §4.3.1）：只在判成 standing 时派生，
+  // standing 分组键（standing 分级）：只在判成 standing 时派生，
   // 其余一律不带。派生失败（理论上不会发生）时留空缺键——派生点按表外
   // `protect-all` 处理，fail-closed 不静默降级。
   const standingKey = nodeKind === 'standing' ? standingKeyOf(source) : undefined;
@@ -305,7 +301,7 @@ export function translateSessionEvent(
     ...(data.error !== undefined ? { error: true } : {}),
     ...(toolName !== undefined ? { toolName } : {}),
     ...(standingKey !== undefined ? { standingKey } : {}),
-    // sourceKind 透传（P1 §4.1）：与 standingKey 同路径自 message.source 原样搬运，
+    // sourceKind 透传：与 standingKey 同路径自 message.source 原样搬运，
     // 只透传不推断；缺失（旧日志/无 source 消息）省略，由投影按普通块处理。
     ...(sourceKind !== undefined ? { sourceKind } : {}),
     ...(tokens !== undefined ? { tokens } : {}),
@@ -318,10 +314,10 @@ export function projectionStateSchema() {
     seq: z.number(),
     kind: z.string(),
     tokens: z.number(),
-    // v5（standing 分级设计 §4.3.4，评审 B2）：恢复期 `stateSchema.parse` 会跑在
+    // v5（standing 分级）：恢复期 `stateSchema.parse` 会跑在
     // 持久化节点上，`.strict()` 下漏这个字段=「装上当天好用、重启后整片坏」。
     standingKey: z.string().optional(),
-    // v6（P1 §4.1）：sourceKind 同纪律——恢复期 parse 漏此字段会整片拒绝恢复。
+    // v6：sourceKind 同纪律——恢复期 parse 漏此字段会整片拒绝恢复。
     sourceKind: z.string().optional(),
   }).strict();
   const lockRef = z.object({ compactionId: z.string(), seq: z.number() }).strict();
@@ -352,12 +348,12 @@ export function projectionStateSchema() {
     compressCompleted: z.number(),
     nativeCompressCompleted: z.number(),
     toolCalls: z.record(z.string(), z.number()),
-    // v7（P2 §6.1）：退休检查点集合，恢复期 parse 漏此字段会整片拒绝恢复（同 sourceKind 纪律）。
+    // v7：退休检查点集合，恢复期 parse 漏此字段会整片拒绝恢复（同 sourceKind 纪律）。
     retiredCheckpointSeqs: z.array(z.number()),
     compressTransactions: z.array(z.object({
       compactionId: z.string(),
       origin: z.enum(['plugin', 'native']),
-      // v7（P2 §9.2）：台账种类，老行缺失合法。
+      // v7：台账种类，老行缺失合法。
       kind: z.enum(['compress', 'retire', 'rewrite', 'restore']).optional(),
       shadowedSeqs: z.array(z.number()),
       shadowedTokenCount: z.number().optional(),
@@ -369,7 +365,7 @@ export function projectionStateSchema() {
 /** 空历史时的共享空捕获面（覆盖真空成立，避免 undefined 误判重建期）。 */
 const EMPTY_ORIGIN_TEXTS: ReadonlyMap<number, string> = new Map();
 
-/** route 解析链（§9）：requestHeader().config（双非空）> agent.options；双缺失 undefined。 */
+/** route 解析链：requestHeader().config（双非空）> agent.options；双缺失 undefined。 */
 function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | undefined {
   try {
     const config = session.requestHeader?.()?.config as
@@ -389,20 +385,20 @@ function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | unde
 }
 
 /**
- * 宿主适配器（无状态门面：ctx 持有、session 显式传入，§4.2）。
- * 构造时可注入既有 handle（测试接缝：M1 锚点错误路径以 stub handle 锁定）；
+ * 宿主适配器（无状态门面：ctx 持有、session 显式传入）。
+ * 构造时可注入既有 handle（测试接缝：锚点错误路径以 stub handle 锁定）；
  * 正常路径经 `registerProjectionUnit()` 取得。
  */
 export class HostAdapter {
   readonly #ctx: Context;
   #handle: ProjectionHandle<ProjectionState> | undefined;
-  /** apply 折叠期捕获的原文索引（状态对象身份键；随状态链自然回收，§10 易失）。 */
+  /** apply 折叠期捕获的原文索引（状态对象身份键；随状态链自然回收，易失）。 */
   #originTexts = new WeakMap<ProjectionState, Map<number, string>>();
-  /** heal 单飞（Critical-2）：在途 heal 的合并面；完成后自清。 */
+  /** heal 单飞与 heal-on-incomplete（检查点播种会话前缀缺失时释放重注册全量重折）的在途合并面；完成后自清。 */
   #healFlight: Promise<void> | undefined;
   /** 是否曾成功注册过（heal 失败后 handle 为空时区分「从未注册」与「待重试注册」）。 */
   #everRegistered = false;
-  /** 失败吞没点告警（C-MINOR-6）：同键只报一次，如 injectNudge 投递失败。 */
+  /** 失败吞没点告警：同键只报一次，如 injectNudge 投递失败。 */
   readonly #warnOnce = createWarnOnce();
 
   constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
@@ -416,7 +412,7 @@ export class HostAdapter {
     return (this.#ctx as any).tokenMeter as any;
   }
 
-  /** 节点计量器：宿主 estimateMessage（M4）；未装配时 undefined。 */
+  /** 节点计量器：宿主 estimateMessage；未装配时 undefined。 */
   get #estimator(): MessageEstimator | undefined {
     const meter = this.#tokenMeter;
     if (meter === undefined || typeof meter.estimateMessage !== 'function') return undefined;
@@ -447,7 +443,7 @@ export class HostAdapter {
       apply: (state: ProjectionState, event: unknown): ProjectionState => {
         const core = translateSessionEvent(event as HostSessionEventLike, this.#estimator);
         const next = applyCoreEvent(state, core);
-        // side-map 捕获（§10）：nodeKind 事件原文按 seq 存入易失索引，与状态
+        // side-map 捕获：nodeKind 事件原文按 seq 存入易失索引，与状态
         // 链同行（next 继承同一 Map；内容只增、原文不可变）。applyCoreEvent
         // 抛错（锚点缺失）时先行退出、不记录。框架的检查点恢复路径若以解析
         // 态续折，前缀无捕获条目——getOriginTexts 按状态 history seqs 覆盖
@@ -470,7 +466,7 @@ export class HostAdapter {
     return this.#handle;
   }
 
-  /** 释放投影 handle（插件 dispose 路径调用；框架保留 fold 面，见 S7）。 */
+  /** 释放投影 handle（插件 dispose 路径调用；框架保留 fold 面）。 */
   async dispose(): Promise<void> {
     const handle = this.#handle;
     this.#handle = undefined;
@@ -479,7 +475,7 @@ export class HostAdapter {
   }
 
   /**
-   * PROJECTION_NOT_REGISTERED 的 detail 单源口径（终审 M-3）：heal 在途时
+   * PROJECTION_NOT_REGISTERED 的 detail 单源口径：heal 在途时
    * handle 暂空（#healFlight 标记在飞）与从未注册本态文案须可区分——前者
    * 对模型可操作（稍后重试），后者保持原指令文案。
    */
@@ -507,7 +503,7 @@ export class HostAdapter {
   }
 
   /**
-   * 步进口径单源（结构修复 Task 2）：投影表面节点 tokens 和 + tools 估算，
+   * 步进口径单源：投影表面节点 tokens 和 + tools 估算，
    * 两意图共用，`getSnapshot` 恒定携带 `stepTokens`（品牌铸造点，adapter 唯一）。
    */
   #computeStepTokens(state: ProjectionState, session: Session): StepTokens {
@@ -516,13 +512,13 @@ export class HostAdapter {
   }
 
   /**
-   * 一份快照（§4.2）：`stepTokens` 恒定携带（步进口径，`#computeStepTokens` 单源）；
+   * 一份快照：`stepTokens` 恒定携带（步进口径，`#computeStepTokens` 单源）；
    * `intent='calibrate'` 额外计算 `calibrateTokens`（全量 `measure().totalTokens`，
-   * 快照构建内校准点之一，另一触发点为 `sampleAnchor`，见文件头 §6.4 登记）。
+   * 快照构建内校准点之一，另一触发点为 `sampleAnchor`，见文件头校准触发点登记）。
    * 传入 `reuseCalibrateTokens` 时以该已铸品牌值填 `meter.calibrateTokens`、
    * 不再调 `measure()`（判定轮复用采样面同源总量）；不传时行为与既有逐字一致。
    * 窗口恒取 tokenMeter contextPressure 面（缺配/缺失 →
-   * meter 不带窗口）。锚点缺失等投影错误回结构化失败（M1），不抛裸异常、不返回错误块表。
+   * meter 不带窗口）。锚点缺失等投影错误回结构化失败，不抛裸异常、不返回错误块表。
    */
   getSnapshot(
     session: Session,
@@ -556,7 +552,7 @@ export class HostAdapter {
           // 此处不再调（至多一次不变式）；tokenMeter 缺配亦不阻断。
           calibrateTokens = reuseCalibrateTokens;
         } else {
-          // Minor-7：校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
+          // 校准面 tokenMeter 缺配回结构化失败，不裸调 measure 吞成通用错误
           if (typeof this.#tokenMeter?.measure !== 'function') {
             return {
               ok: false,
@@ -596,7 +592,7 @@ export class HostAdapter {
   }
 
   /**
-   * 锚定采样面（锚定计量设计 §5.1/§5.3）：调一次 `measure(session)`（不传
+   * 锚定采样面（锚定计量）：调一次 `measure(session)`（不传
    * header）转译为 `AnchorSample`；measure-only，不依赖投影 handle。
    * 返回粒度定案：`measure` 缺配（非函数）或抛错、`totalTokens` 非有限 →
    * 整样本 `null`；样本结构成立但 usage 某桶非有限或 rho 分母不可用 →
@@ -604,7 +600,7 @@ export class HostAdapter {
    * 提取四桶（cache 字段 `?? 0`），prompt 侧量（input+cacheRead+cacheWrite，
    * 三桶有限时）存 `usagePromptTokens`；`rhoAnchor` 仅 `kind='usage'` 且
    * 分母 > 0 时定义：usageTotal / ((surfaceTokens-surfaceDeltaTokens) +
-   * toolsTokensNow)（与官方 guard 同配对，§5.3）。adapter 只给原始值，
+   * toolsTokensNow)（与官方 guard 同配对）。adapter 只给原始值，
    * rho 净化/clamp 在核心层。宿主面经计量解析边界（measurement.ts）收窄：
    * `logRevision` 非有限/异型 → 整样本 `null`（脏值不再穿透核心层）。不抛异常。
    */
@@ -635,7 +631,7 @@ export class HostAdapter {
   }
 
   /**
-   * 最近请求压力比（结构修复 Task 2，紧急档信号源）：以投影读 `contextPressure()`
+   * 最近请求压力比（紧急档信号源）：以投影读 `contextPressure()`
    * 算 `pressureTokens / contextWindow`。缺配/无窗/无样本/非有限负值/
    * `contextPressure()` 抛错一律 `undefined`（调用方据此关紧急档走常规档）。
    * 样本为最近一次请求口径，compress 后不回落（陈旧性由核心层抑制窗处置）。
@@ -654,7 +650,7 @@ export class HostAdapter {
   }
 
   /**
-   * route 单源（§4.2）：定义为 getSnapshot(session, agent).route。
+   * route 单源：定义为 getSnapshot(session, agent).route。
    * 快照构建失败时回 null（调用方 NO_ROUTE 前置拒绝）。
    */
   getRoute(session: Session, agent?: AgentLike): SnapshotRoute | null {
@@ -664,17 +660,17 @@ export class HostAdapter {
   }
 
   /**
-   * 原文易失索引只读面（Task 9，§4.3 扩 adapter 先行）：触发一次 `stateOf`
+   * 原文易失索引只读面：触发一次 `stateOf`
    * 折叠后返回捕获的 seq→原文 Map（活引用，只读消费；内容随后续折叠只增）。
    *
-   * heal-on-incomplete（Critical-2，Task 9 修复轮）：检查点行播种会话的
+   * heal-on-incomplete：检查点行播种会话的
    * 前缀 apply 被框架跳过（restore/hydrate 行播种语义），捕获面永久缺
    * 前缀——覆盖不足时释放当前注册并以同 unit 定义重注册：框架对新注册
    * 在首次 `stateOf` 全量重折日志（buildCell），apply 覆盖整日志后捕获
    * 完整，后续调用走覆盖命中快路径。覆盖判定与既有消费口径一致：当前
    * 状态 history 视图（historyChunks 经 iterChunks 展平）每条 seq 均在捕获
    * Map 中（history 块 seq 并集 ≡ history 视图 seqs）。heal 失败（含同步面/注册面不可达）fail-closed
-   * 回 undefined，消费方回 INDEX_REBUILDING，永不残缺（§10）。
+   * 回 undefined，消费方回 INDEX_REBUILDING，永不残缺。
    */
   async getOriginTexts(session: Session): Promise<ReadonlyMap<number, string> | undefined> {
     if (this.#healFlight !== undefined) {
@@ -710,7 +706,7 @@ export class HostAdapter {
   }
 
   /**
-   * 单飞 heal（Critical-2）：释放旧注册 → 同 unit 重注册。框架 acquire 对
+   * 单飞 heal：释放旧注册 → 同 unit 重注册。框架 acquire 对
    * refs=0 的既有 Registration 建全新 cells（WeakMap），首次 stateOf 触碰
    * 即全量重折——旧 Registration 对任何会话的 cells 不再可达、由懒重折
    * 自然恢复（其他会话下次触碰时同样全量重建捕获）。并发调用合并同一
@@ -744,8 +740,8 @@ export class HostAdapter {
   }
 
   /**
-   * 批量落盘（§4.2/§10 锁门归属）：落盘前以投影 fold 锁状态过门——
-   * active → LOCKED（可重试）；orphanStart → ORPHAN_START（G4，不自补）；
+   * 批量落盘（锁门归属适配层）：落盘前以投影 fold 锁状态过门——
+   * active → LOCKED（可重试）；orphanStart → ORPHAN_START（事务锁门，不自补）；
    * 过门后一次 `session.append` 批量提交（宿主整批校验，失败零落盘）。
    */
   appendBatch(session: Session, inputs: readonly AppendInput[]): AppendResult {
@@ -791,7 +787,7 @@ export class HostAdapter {
       const seqs = events.map((e) => Number((e as { seq: unknown }).seq));
       return { ok: true, seqs };
     } catch (err) {
-      // Minor-3：与第一段对称——投影锚点错误归 PROJECTION_ANCHOR_MISSING
+      // 与第一段对称——投影锚点错误归 PROJECTION_ANCHOR_MISSING
       if (err instanceof ProjectionAnchorError) {
         return { ok: false, code: 'PROJECTION_ANCHOR_MISSING', detail: err.message, retryable: false };
       }
@@ -801,7 +797,7 @@ export class HostAdapter {
   }
 
   /**
-   * §16 同装双压检测（Task 8 定案：拒执行提示）：经 `ctx.tools.getAll(agent)`
+   * 同装双压检测（拒执行提示）：经 `ctx.tools.getAll(agent)`
    * 枚举当前 agent 可直调的根注册表条目（0.3.0-rc.1 起 `definitions()` 已移除，
    * 改用 getAll：原生根下列出该 agent 的全部可见工具，尊重 preset restrict），
    * 任一工具名为 improved 的 `context_compression_retrieve` 即判定选择器在场；
@@ -815,7 +811,8 @@ export class HostAdapter {
    * (2) 若 improved 工具被 preset restrict 对当前 agent 隐藏，声明集枚举不到
    * → false negative（双压风险残存，靠 unhide 场景自然显形）；(3) global 补检
    * 可能在 agent-restricted 场景偏严（工具全局注册但当前 agent 不可见时误判
-   * 在场）——偏严方向与 §16「防叠加伤害」目标一致，取舍登记报告；
+   * 在场）——偏严方向与「防叠加伤害」目标一致，取舍登记报告；
+   * 在场）——偏严方向与「防叠加伤害」目标一致；
    * (4) PTC 根下 getAll 只含 `run_code` 入口，程序内绑定不可见 → false negative
    * （0.3.0-rc.1 无列举 PTC 绑定的公开面，接受残存风险）。
    */
@@ -858,7 +855,7 @@ export class HostAdapter {
   }
 
   /**
-   * nudge 注入（§4.2；wrapper around agent.inject）：经 agents 注册表以
+   * nudge 注入（wrapper around agent.inject）：经 agents 注册表以
    * 共享 agent/session id 解析 agent；Session 无 inject（0.3.0-rc.1 实测）；
    * agent 未找到（探针/无 agent 会话）时静默跳过——fire-and-forget 义务登记。
    */
@@ -869,7 +866,7 @@ export class HostAdapter {
         | undefined;
       agent?.inject?.(message);
     } catch (err) {
-      // 投递失败不阻断主流程（fire-and-forget），但告警一次留可观测痕迹（C-MINOR-6）
+      // 投递失败不阻断主流程（fire-and-forget），但告警一次留可观测痕迹。
       this.#warnOnce('adapter.injectNudge', err);
     }
   }

@@ -1,5 +1,5 @@
 /**
- * Task 9 — side-map 重建契约测试（设计 §8.3/§8.4、§10；M4 出口）。
+ * side-map 重建契约测试。
  *
  * 真实宿主会话（harness，无真实模型调用）：
  * - adapter 在投影 unit `apply` 折叠期捕获节点原文形成易失 side-map
@@ -13,7 +13,7 @@
  *   标注存活表面块号。
  * - 重建期：stub handle 绕过 apply 捕获（状态直出无原文索引）→
  *   `getOriginTexts` 为 undefined → 工具回 `INDEX_REBUILDING` 结构化
- *   回执，永不残缺（§10）。
+ *   回执，永不残缺。
  * - 注册面：installStrata 经共用 `when` 出口注册两工具——父/fork/subagent
  *   会话 resolve 声明集均含 `context_retrieve`/`context_search`（结构修复后
  *   子会话同权，when 恒放行；验收走 resolve+definitions）。
@@ -71,8 +71,8 @@ async function makeAdapterOnMeterStack() {
   return { host, ctx, adapter, dispose };
 }
 
-const USER_ORIG = 'SM1-orig-user-alpha needle-sm';
-const SUMMARY_TEXT = 'SM1 summary zeta-marker';
+const USER_ORIG = 'SIDEMAP-orig-user-alpha needle-sm';
+const SUMMARY_TEXT = 'SIDEMAP summary zeta-marker';
 
 /** 种子：system + header + turn0（ex1 将被压，ex2 存活）+ turn/end，返回 ex1 seqs。 */
 function seedSession(session: any, host: HostBundle) {
@@ -83,13 +83,13 @@ function seedSession(session: any, host: HostBundle) {
     turn: 0, step: 1, userText: USER_ORIG, assistantText: LONG_TEXT,
   });
   const ex2 = appendExchange(session, host, {
-    turn: 0, step: 2, userText: 'SM1-live-user', assistantText: 'SM1-live-assistant',
+    turn: 0, step: 2, userText: 'SIDEMAP-live-user', assistantText: 'SIDEMAP-live-assistant',
   });
   append1(session, ['turn/end', { turn: 0 }]);
   return { ex1, ex2 };
 }
 
-describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () => {
+describe('side-map rebuild over real sessions (不变量)', () => {
   it('真实四连事务压后：adapter 原文捕获逐字恢复 shadowed 原文，hN 压后不变', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
@@ -103,7 +103,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
       expect(hAsstPre).toBeDefined();
 
       appendOurTransaction(session, host, {
-        compactionId: 'sm1-tx-1',
+        compactionId: 'sidemap-tx-1',
         shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
         turn: null,
         summaryText: SUMMARY_TEXT,
@@ -125,7 +125,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
       expect(texts?.get(ex1.userSeq)).toBe(USER_ORIG);
       expect(texts?.get(ex1.assistantSeq)).toBe(LONG_TEXT);
 
-      // 纯核心 buildSideMap 对日志译文流的逐块拼接与原文逐字一致（M4 出口断言）
+      // 纯核心 buildSideMap 对日志译文流的逐块拼接与原文逐字一致（出口断言）
       const coreEvents = session.snapshotEvents().map((e: any) => translateSessionEvent(e));
       const sideMap = buildSideMap(coreEvents);
       expect(sideMap.get(hUserPre!)).toBe(USER_ORIG);
@@ -136,7 +136,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
         const expected = hb.seqs.map((s) => texts?.get(s) ?? '').join('');
         expect(sideMap.get(hb.id), hb.id).toBe(expected);
       }
-      probeLog('[T9] side-map verbatim rebuild incl shadowed originals; hN stable across real transaction');
+      probeLog('side-map verbatim rebuild incl shadowed originals; hN stable across real transaction');
     } finally {
       await dispose();
     }
@@ -148,7 +148,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
       const { session } = await createProbeSession('t9-tools');
       const { ex1 } = seedSession(session, host);
       appendOurTransaction(session, host, {
-        compactionId: 'sm1-tx-2',
+        compactionId: 'sidemap-tx-2',
         shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
         turn: null,
         summaryText: SUMMARY_TEXT,
@@ -189,7 +189,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
         surfaceRef: 'b0',
         shadowed: false,
       });
-      probeLog('[T9] tools over real adapter: shadowed retrieve verbatim; search annotates state');
+      probeLog('tools over real adapter: shadowed retrieve verbatim; search annotates state');
     } finally {
       await dispose();
     }
@@ -221,7 +221,7 @@ describe('side-map rebuild over real sessions (§10 不变量 + M4 出口)', () 
     expect(rv.code).toBe('INDEX_REBUILDING');
     expect(rv.retryable).toBe(true);
     expect(rv.content).toBeUndefined();
-    probeLog('[T9] rebuilding receipt locked when origin capture unavailable');
+    probeLog('rebuilding receipt locked when origin capture unavailable');
   });
 });
 
@@ -265,7 +265,7 @@ describe('unconditional registration (subagent included after structural fix)', 
         expect(namesFor(childAgent), `fork:${name}`).toContain(name);
         expect(namesFor(subAgent), `subagent:${name}`).toContain(name);
       }
-      probeLog('[T9] unconditional visibility: parent+fork+subagent all contain retrieve/search');
+      probeLog('unconditional visibility: parent+fork+subagent all contain retrieve/search');
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
@@ -299,7 +299,7 @@ describe('unconditional registration (subagent included after structural fix)', 
       // 再灌越线增量 → 次轮 pre-step 发出 nudge 到该子会话 surface
       appendExchange(subSession, host, { turn: 0, step: 2, userText: LONG_TEXT, assistantText: LONG_TEXT });
       await inst.handlePreStep({ agent: { session: subSession }, step: 11 } as never, async (p: unknown) => p);
-      // 注入先落 agent inbox（S5 落点语义）：驱动该子 agent 的真实 loop 再跑一步，
+      // 注入先落 agent inbox（投递落点语义）：驱动该子 agent 的真实 loop 再跑一步，
       // 提醒才 spliced 进子会话正规事件（不可用 sessions.create 无活 agent 冒充）。
       (subAgent as any).followup?.(host.createUserMessage({
         source: { kind: 'user' }, content: [{ type: 'text', text: 'continue work' }],
@@ -309,11 +309,11 @@ describe('unconditional registration (subagent included after structural fix)', 
       const nudges = events.filter((e) => e.type === 'user/message' && e.data?.source?.kind === 'strata-nudge');
       expect(nudges.length).toBeGreaterThanOrEqual(1);
       const text = nudges.map((e) => JSON.stringify(e.data?.content ?? '')).join('\n');
-      // P1 §7.2 新提醒形态不含工具名（纪律归常驻 section）：以标题标记验投递
+      // 新提醒形态不含工具名（纪律归常驻 section）：以标题标记验投递
       expect(text).toContain('Context growth reminder');
-      // P1（2026-12-16）：真实子会话（origin='subagent'）的提醒必带续接事实行
+      // 真实子会话（origin='subagent'）的提醒必带续接事实行
       expect(text).toContain('This session is a subagent session a parent can resume');
-      probeLog('[T9-fix] subagent nudge delivered into real sub session surface, count=', nudges.length);
+      probeLog('[fix] subagent nudge delivered into real sub session surface, count=', nudges.length);
       await subHandle.dispose?.();
       await inst.dispose();
     } finally {
@@ -341,7 +341,7 @@ describe('unconditional registration (subagent included after structural fix)', 
       expect(inst.store.get(id)).toBeDefined();
       detach();
       expect(inst.store.get(id)).toBeUndefined();
-      probeLog('[T9-fix] subagent session detach emission reclaims scheduling state');
+      probeLog('[fix] subagent session detach emission reclaims scheduling state');
       await inst.dispose();
     } finally {
       await stack.dispose();
@@ -350,7 +350,7 @@ describe('unconditional registration (subagent included after structural fix)', 
 });
 
 /**
- * Critical-2 — 行播种后 heal-on-incomplete（§10：重建完成 = 冷重放返回）。
+ * 行播种后 heal-on-incomplete（重建完成 = 冷重放返回）。
  * 以 sessionData 状态注册表 `restoreFromCheckpoint(session, 行@中段 seq)` 播种
  * （0.3.0-rc.1，旧 registry.hydrate 已删除）：行内状态经 schema 解析 + 后缀
  * 折叠安装，前缀 apply 被跳过（宿主 restore 语义）。
@@ -363,7 +363,7 @@ async function makeHydratedSetup(label: string) {
   const { session } = await createProbeSession(label);
   const { ex1 } = seedSession(session, host);
   appendOurTransaction(session, host, {
-    compactionId: 'sm1-tx-heal',
+        compactionId: 'sidemap-tx-heal',
     shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
     turn: null,
     summaryText: SUMMARY_TEXT,
@@ -398,7 +398,7 @@ function hydratedDeps(adapter: HostAdapter) {
   };
 }
 
-describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
+describe('heal-on-incomplete over hydrate-seeded sessions', () => {
   it('行播种后 retrieve/search 经 heal 全量重折逐字成功（含已压原文与摘要）', async () => {
     const s = await makeHydratedSetup('t9-heal');
     try {
@@ -423,7 +423,7 @@ describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
 
       const sv2 = (await searchTool.execute({ query: 'zeta-marker' }, exec)) as ContextSearchValue;
       expect(sv2.hits?.[0]).toMatchObject({ historyRef: hSummary, surfaceRef: 'b0', shadowed: false });
-      probeLog('[T9-fix] hydrate-seeded session healed: verbatim retrieve/search after refold');
+      probeLog('[fix] hydrate-seeded session healed: verbatim retrieve/search after refold');
     } finally {
       await s.dispose();
     }
@@ -442,7 +442,7 @@ describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
 
       append1(s.session, ['turn/start', { turn: 1 }]);
       const ex3 = appendExchange(s.session, s.host, {
-        turn: 1, step: 1, userText: 'SM1-late-user', assistantText: 'SM1-late-asst',
+        turn: 1, step: 1, userText: 'SIDEMAP-late-user', assistantText: 'SIDEMAP-late-asst',
       });
       append1(s.session, ['turn/end', { turn: 1 }]);
 
@@ -450,20 +450,20 @@ describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
       const hLate = snap.historyBlocks.find((b) => b.seqs.includes(ex3.userSeq))!.id;
       const rv = (await retrieveTool.execute({ ref: hLate }, exec)) as ContextRetrieveValue;
       expect(rv.ok, JSON.stringify(rv)).toBe(true);
-      expect(rv.content).toBe('SM1-late-user');
+      expect(rv.content).toBe('SIDEMAP-late-user');
 
       const texts = await s.adapter.getOriginTexts(s.session);
       expect(texts).toBeDefined();
       for (const hb of snap.historyBlocks) {
         for (const seq of hb.seqs) expect(texts?.has(seq), `${hb.id}@${seq}`).toBe(true);
       }
-      probeLog('[T9-fix] post-heal appends keep incremental capture complete');
+      probeLog('[fix] post-heal appends keep incremental capture complete');
     } finally {
       await s.dispose();
     }
   });
 
-  it('终审 M-3：heal 在途时 NOT_REGISTERED detail 为 rebuilding 文案；未注册本态文案不变', async () => {
+  it('heal 在途时 NOT_REGISTERED detail 为 rebuilding 文案；未注册本态文案不变', async () => {
     const s = await makeHydratedSetup('t10-heal-window');
     try {
       // 未注册本态（新 adapter 从未 register）：原文案锁定
@@ -488,14 +488,14 @@ describe('heal-on-incomplete over hydrate-seeded sessions (Critical-2)', () => {
       await flight;
       // 成功面无 ok 字段（既有 asSnap 口径）：heal 完成后快照恢复可读
       expect(asSnap(s.adapter.getSnapshot(s.session)).historyBlocks.length).toBeGreaterThan(0);
-      probeLog('[T10-fix] heal-window NOT_REGISTERED detail distinguished; unregistered wording unchanged');
+      probeLog('[fix] heal-window NOT_REGISTERED detail distinguished; unregistered wording unchanged');
     } finally {
       await s.dispose();
     }
   });
 });
 
-describe('output schema vs host dispatch validation (Critical-1)', () => {
+describe('output schema vs host dispatch validation', () => {
   it('validateJsonSchemaValue 对真实回执恒零违规（nextOffset=null / 数值、surfaceRef null/有值）', async () => {
     const { host, adapter, dispose } = await makeAdapterOnMeterStack();
     try {
@@ -508,7 +508,7 @@ describe('output schema vs host dispatch validation (Critical-1)', () => {
       const { session } = await createProbeSession('t9-schema');
       const { ex1 } = seedSession(session, host);
       appendOurTransaction(session, host, {
-        compactionId: 'sm1-tx-schema',
+        compactionId: 'sidemap-tx-schema',
         shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
         turn: null,
         summaryText: SUMMARY_TEXT,
@@ -541,7 +541,7 @@ describe('output schema vs host dispatch validation (Critical-1)', () => {
       const svB0 = (await searchTool.execute({ query: 'zeta-marker' }, exec)) as ContextSearchValue;
       expect(svB0.hits?.[0].surfaceRef).toBe('b0');
       expect(validate(searchTool.output.schema, svB0)).toEqual([]);
-      probeLog('[T9-fix] host value validation clean for null-valued receipt fields');
+      probeLog('[fix] host value validation clean for null-valued receipt fields');
     } finally {
       await dispose();
     }
@@ -571,14 +571,14 @@ describe('output schema vs host dispatch validation (Critical-1)', () => {
       expect(markerCount).toBeGreaterThanOrEqual(2);
       expect(second).not.toContain('ToolOutputError');
       expect(second).not.toContain('must be a number');
-      probeLog('[T9-fix] real dispatch of non-truncated retrieve reaches model cleanly');
+      probeLog('[fix] real dispatch of non-truncated retrieve reaches model cleanly');
     } finally {
       await stack.dispose();
     }
   });
 });
 
-describe('session/disposed wiring (Important-2)', () => {
+describe('session/disposed wiring', () => {
   it('session/disposed 订阅接线：事件 → store 两表回收，后续同 id 调用重建', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't9-disposed' });
@@ -605,7 +605,7 @@ describe('session/disposed wiring (Important-2)', () => {
       const rebuilt = inst.store.getOrCreate('sess-disp-1', inst.config, mintStepTokens(0), 1);
       expect(rebuilt).toBeDefined();
       await inst.dispose();
-      probeLog('[T9-fix] session/disposed subscription reclaims both store tables');
+      probeLog('[fix] session/disposed subscription reclaims both store tables');
     } finally {
       await stack.dispose();
     }
@@ -633,12 +633,12 @@ describe('session/disposed wiring (Important-2)', () => {
       inst.store.setOriginIndex(id, { texts: new Map([[1, 'x']]), ready: true });
       expect(inst.store.get(id)).toBeDefined();
       expect(inst.store.getOriginIndex(id)).toBeDefined();
-      probeLog('[T9-fix-real] pre-detach tables populated', id, 'originReady=', inst.store.isOriginIndexReady(id));
+      probeLog('[fix] pre-detach tables populated', id, 'originReady=', inst.store.isOriginIndexReady(id));
 
       // 真实销毁：detach disposer 同步进 SessionStore.detachEntered 发射
       // session/disposed（载荷为真实 Session 对象）；本用例不触 handler 本身。
       detach();
-      probeLog('[T9-fix-real] after detach live=', String(stack.ctx.sessions.get(prepared.id)), 'runtime=', String(inst.store.get(id)), 'origin=', String(inst.store.getOriginIndex(id)));
+      probeLog('[fix] after detach live=', String(stack.ctx.sessions.get(prepared.id)), 'runtime=', String(inst.store.get(id)), 'origin=', String(inst.store.getOriginIndex(id)));
       expect(stack.ctx.sessions.get(prepared.id)).toBeUndefined();
       expect(inst.store.get(id)).toBeUndefined();
       expect(inst.store.getOriginIndex(id)).toBeUndefined();
@@ -646,7 +646,7 @@ describe('session/disposed wiring (Important-2)', () => {
       const rebuilt = inst.store.getOrCreate(id, inst.config, mintStepTokens(0), 1);
       expect(rebuilt).toBeDefined();
       await inst.dispose();
-      probeLog('[T9-fix-real] real session/disposed emission reclaims both store tables');
+      probeLog('[fix] real session/disposed emission reclaims both store tables');
     } finally {
       await stack.dispose();
     }

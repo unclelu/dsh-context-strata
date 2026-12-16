@@ -1,25 +1,25 @@
 /**
- * Task 8 红测 — `context_compress` 编排（设计 §8.1/§8.5/§9/§16；Task 8 定案）。
+ * 红测 — `context_compress` 编排（定案）。
  *
  * 锁定：
  * - 一份快照走到底（step 意图）→ runGates → 倒序构建 → 一次 appendBatch 整批落盘；
  *   任一区间被拒 → 整批零落盘（appendBatch 零调用）；warnings 双侧消费：成功回执
  *   透出、失败回执不丢弃（独立通道，永不阻断）；
  * - route 双缺失：门过后构建前 `NO_ROUTE` 整批结构化拒（retryable=false）；
- * - 同批第二次调用：于已落盘的收缩快照上旧块号 → G8 `STALE_REF` 附新鲜块表
- *   （以 stub 快照队列模拟落盘后块表迁移；真实宿主新鲜度判定归 G8）；
- * - M-7 前置条件：非 G1 门抛错（损坏快照穿透 runGates）于工具入口被 try/catch
+ * - 同批第二次调用：于已落盘的收缩快照上旧块号 → 引用新鲜度门 `STALE_REF` 附新鲜块表
+ *   （以 stub 快照队列模拟落盘后块表迁移；真实宿主新鲜度判定归引用新鲜度门）；
+ * - 入口兜底前置条件：非边缘平衡门抛错（损坏快照穿透 runGates）于工具入口被 try/catch
  *   捕获 → 结构化 `COMPRESS_INTERNAL_ERROR`（retryable=false）回执，裸异常不越界；
  *   `TxBuildError` 原码透传（NO_ROUTE 不被内部错误吞没）；
  * - 成功回执 `results` 按 rangeIndex 升序（compactionId / 落盘后新块号 / gross / net /
  *   summaryTokens）；落盘后快照失败不推翻成功，新块号降级 null；
- * - §16 同装双压定案：检测到 improved 选择器后 `SELECTOR_PRUNER_PRESENT`
+ * - 同装双压定案：检测到 improved 选择器后 `SELECTOR_PRUNER_PRESENT`
  *   拒执行（retryable=false，落盘前、快照前），adapter 信号面 fail-open；
  * - 基线写回不在工具层：成功落盘后 runtime 对象引用与 stepBaselineTokens 不变
- *   （投影 counts 递增 + 次步 pre-step decide 游标差分消费，Task 5 契约）；
+ *   （投影 counts 递增 + 次步 pre-step decide 游标差分消费）；
  * - 入参形态：ranges 非数组/空 → `INVALID_RANGES`（retryable=true）；无 session →
  *   `NO_SESSION`；subagent 标记会话走正常路径（结构修复翻面，无防御拒）；
- * - 工具声明：exclusive（`isConcurrencySafe` 不为 true，同批串行，§8 首段）。
+ * - 工具声明：exclusive（`isConcurrencySafe` 不为 true，同批串行）。
  *
  * stub adapter 以队列快照模拟「落盘前/落盘后」两次取快照；真实宿主落盘与块号迁移
  * 由 tests/host-contract/compress-smoke.test.ts 的 FakeLlm 真会话冒烟覆盖。
@@ -171,7 +171,7 @@ const TWO_RANGES = [
   { fromBlock: 'b2', toBlock: 'b3', summary: 't'.repeat(200) },
 ];
 
-describe('工具声明（§8 并发口径 + 注册面）', () => {
+describe('工具声明（并发口径 + 注册面）', () => {
   it('名为 context_compress，exclusive（isConcurrencySafe 不为 true），output 声明齐全', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(tool.name).toBe(CONTEXT_COMPRESS_TOOL_NAME);
@@ -187,7 +187,7 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
     expect(tool.description).toContain('do not announce this compression');
   });
 
-  it('工具描述含 G6 公式句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
+  it('工具描述含摘要下限公式句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(summaryFloorCharsFromGates).toBe(summaryFloorCharsFromTypes);
     const expected = ` Summary length floor scales with range size: at least max(50, ~1% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorCharsFromTypes(80000)} chars; shorter summaries near the floor are accepted with a warning.`;
@@ -195,7 +195,7 @@ describe('工具声明（§8 并发口径 + 注册面）', () => {
   });
 });
 
-describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
+describe('成功落盘路径（一批一快照一 appendBatch）', () => {
   it('双区间：warnings=[]、results 按序含新块号与 gross/net、一次整批落盘且倒序四连', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [cleanSnap(), postSnap()];
@@ -316,14 +316,14 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     expect(value.warnings).toHaveLength(1);
     expect(value.warnings[0]).toMatchObject({
       rangeIndex: 0,
-      gate: 'G6',
+      gate: 'summary-quality',
       code: 'SUMMARY_LONGER_THAN_SOURCE',
     });
     expect(value.text).toContain('SUMMARY_LONGER_THAN_SOURCE');
     const cpWarn = `${'s'.repeat(500)}\n\n[originals: h0 · context_retrieve]`;
     expect(value.results?.[0]).toMatchObject({
       grossTokens: 100,
-      summaryTokens: estimateNodeTokens(cpWarn), // 计检查点实文；G6 警告仍只判模型摘要 500 字
+      summaryTokens: estimateNodeTokens(cpWarn), // 计检查点实文；摘要下限警告仍只判模型摘要 500 字
       netTokens: 100 - estimateNodeTokens(cpWarn),
       historyRefs: ['h0'],
     });
@@ -348,7 +348,7 @@ describe('成功落盘路径（§8.1 一批一快照一 appendBatch）', () => {
     expect(value.ok).toBe(true);
     expect(adapter.appendCalls).toHaveLength(1);
     expect(value.warnings).toHaveLength(1);
-    expect(value.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+    expect(value.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
     expect(value.text).toContain('SUMMARY_NEAR_FLOOR');
     expect(value.results?.[0]).toMatchObject({
       grossTokens: 100,
@@ -429,7 +429,7 @@ describe('整批拒绝（零落盘 + warnings 不丢）', () => {
     expect(adapter.appendCalls).toHaveLength(0);
   });
 
-  it('同批第二次调用（落盘后收缩块表）→ G8 STALE_REF 附新鲜块表', async () => {
+  it('同批第二次调用（落盘后收缩块表）→ 引用新鲜度门 STALE_REF 附新鲜块表', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [cleanSnap(), postSnap(), postSnap()];
     const { tool } = makeTool(adapter);
@@ -490,8 +490,8 @@ describe('整批拒绝（零落盘 + warnings 不丢）', () => {
   });
 });
 
-describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
-  it('非 G1 门抛错穿透 runGates（损坏快照）→ COMPRESS_INTERNAL_ERROR 结构化回执，不抛裸异常', async () => {
+describe('入口层结构化兜底（入参形态 / 会话面）', () => {
+  it('非边缘平衡门抛错穿透 runGates（损坏快照）→ COMPRESS_INTERNAL_ERROR 结构化回执，不抛裸异常', async () => {
     const adapter = new FakeAdapter();
     const broken = {
       generation: 0,
@@ -555,7 +555,7 @@ describe('入口层结构化兜底（M-7 / 入参形态 / 会话面）', () => {
   });
 });
 
-describe('§16 同装双压（拒执行提示定案）', () => {
+describe('同装双压（拒执行提示定案）', () => {
   it('selector pruner 在场：快照前拒执行 SELECTOR_PRUNER_PRESENT（retryable=false），零落盘', async () => {
     const adapter = new FakeAdapter();
     adapter.selectorPresent = true;
@@ -607,7 +607,7 @@ describe('§16 同装双压（拒执行提示定案）', () => {
   });
 });
 
-describe('B4 回执回显块身份（设计 §8.1，压前快照解析）', () => {
+describe('回执回显块身份（压前快照解析）', () => {
   it('成功回执逐范围带 identity/compressedBlockIds，文本回显身份且保留落盘后新块号', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [cleanSnap(), postSnap()];

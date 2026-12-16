@@ -1,5 +1,5 @@
 /**
- * G5 保护分级（2026-12-12 块引用身份化设计 B3 + standing 分级设计 §4.4）：硬/软拆分与
+ * 尾区保护分级（standing 分级）：硬/软拆分与
  * `waitFor` 数学。
  *
  * 硬 = `protect-all` standing 块 + 各 `latest-only` 键的表面最新块 + 最新检查点
@@ -17,7 +17,7 @@ interface BlockSpec {
   seqs: number[];
   tokens?: number;
   tier?: number;
-  /** standing 分组键（§4.1 派生）；缺省 = 表外，按 protect-all 处理。 */
+  /** standing 分组键（派生）；缺省 = 表外，按 protect-all 处理。 */
   standingKey?: string;
 }
 
@@ -65,7 +65,7 @@ function mixedSnap(): Snapshot {
   ]);
 }
 
-describe('classifyProtection（B3 硬/软分级）', () => {
+describe('classifyProtection（硬/软分级）', () => {
   it('硬保护 = 全部 standing + 最新检查点；软保护 = 最近 K 个非检查点非 standing 块', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1] },
@@ -133,15 +133,15 @@ describe('classifyProtection（B3 硬/软分级）', () => {
 });
 
 /**
- * standing 保护分级（standing 分级设计 §4.4，测试矩阵 1–5、11）：`latest-only`
+ * standing 保护分级：`latest-only`
  * 键只保表面最后一块，被取代的旧块转可压但**仍不占最近-K 名额**；`protect-all`
  * 键（含表外、含缺键）全部恒保。`hard` 是唯一派生点，union 面零改动。
  */
-describe('classifyProtection：按 standing key 分级（§4.4）', () => {
+describe('classifyProtection：按 standing key 分级', () => {
   const snapKey = (key: string | undefined, seqs: number[]): BlockSpec =>
     ({ kind: 'standing', seqs, ...(key !== undefined ? { standingKey: key } : {}) });
 
-  it('矩阵 1：runtime-context:snapshot 两块 → 旧块可压、最新块硬保护', () => {
+  it('runtime-context:snapshot 两块 → 旧块可压、最新块硬保护', () => {
     const snap = makeSnap([
       snapKey('runtime-context:snapshot', [1]),
       { kind: 'user', seqs: [2] },
@@ -154,7 +154,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
       .toBe(false);
   });
 
-  it('矩阵 2：三块 → 仅最后一块硬保护；重算不缓存（块号漂移后仍只保最后一块）', () => {
+  it('三块 → 仅最后一块硬保护；重算不缓存（块号漂移后仍只保最后一块）', () => {
     const specs: BlockSpec[] = [
       snapKey('runtime-context:snapshot', [1]),
       snapKey('runtime-context:snapshot', [2]),
@@ -167,7 +167,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
     expect([...classifyProtection(drifted, cfg()).hard]).toEqual(['b2']);
   });
 
-  it('矩阵 3：skill-catalog:catalog 两块 → 同规则（只保最新）', () => {
+  it('skill-catalog:catalog 两块 → 同规则（只保最新）', () => {
     const snap = makeSnap([
       snapKey('skill-catalog:catalog', [1]),
       { kind: 'assistant', seqs: [2, 3] },
@@ -176,7 +176,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
     expect([...classifyProtection(snap, cfg({ preserveRecentBlocks: 0 })).hard]).toEqual(['b2']);
   });
 
-  it('矩阵 4：某 latest-only 键只有一块 → 该块硬保护（唯一块不得被当可压）', () => {
+  it('某 latest-only 键只有一块 → 该块硬保护（唯一块不得被当可压）', () => {
     const snap = makeSnap([
       snapKey('runtime-context:snapshot', [1]),
       snapKey('skill-catalog:catalog', [2]),
@@ -186,7 +186,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
       .toEqual(['b0', 'b1']);
   });
 
-  it('矩阵 5：agent-instructions baseline/delta 各两块 → 全部硬保护（首版不放开）', () => {
+  it('agent-instructions baseline/delta 各两块 → 全部硬保护（首版不放开）', () => {
     const snap = makeSnap([
       snapKey('agent-instructions:baseline', [1]),
       snapKey('agent-instructions:baseline', [2]),
@@ -198,7 +198,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
       .toEqual(['b0', 'b1', 'b2', 'b3']);
   });
 
-  it('矩阵 6：无 form 形态（runtime-context:unknown）与未登记 form 并列 → 各自全保，不抢 snapshot 名额', () => {
+  it('无 form 形态（runtime-context:unknown）与未登记 form 并列 → 各自全保，不抢 snapshot 名额', () => {
     const snap = makeSnap([
       snapKey('runtime-context:unknown', [1]),
       snapKey('runtime-context:notice', [2]),
@@ -209,7 +209,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
       .toEqual(['b0', 'b1', 'b3']);
   });
 
-  it('矩阵 7：表外键与缺键 standing 块 → 全保（fail-closed）', () => {
+  it('表外键与缺键 standing 块 → 全保（fail-closed）', () => {
     const snap = makeSnap([
       snapKey('method-x:whatever', [1]),
       snapKey(undefined, [2]),
@@ -220,7 +220,7 @@ describe('classifyProtection：按 standing key 分级（§4.4）', () => {
       .toEqual(['b0', 'b1', 'b3']);
   });
 
-  it('矩阵 11：被取代块落在尾区也无任何保护；最新 standing 与最新检查点相邻两种顺序互不影响', () => {
+  it('被取代块落在尾区也无任何保护；最新 standing 与最新检查点相邻两种顺序互不影响', () => {
     const tail = makeSnap([
       { kind: 'user', seqs: [1] },
       snapKey('runtime-context:snapshot', [2]),

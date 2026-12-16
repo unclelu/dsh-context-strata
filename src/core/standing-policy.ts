@@ -1,5 +1,5 @@
 /**
- * standing key 派生与可降级登记表（standing 保护分级设计 §4.1/§4.2）。
+ * standing key 派生与可降级登记表。
  *
  * 纯核心层（零宿主 import）：`standingKeyOf` 只做字段拼装、不做策略判断，
  * 「能否只保最新一块」全看 `STANDING_POLICY` 表——新增 kind/form 只在表里
@@ -50,7 +50,7 @@ export interface StandingSourceLike {
 }
 
 /**
- * 从宿主 `source` 派生 standing key（§4.1 表）：
+ * 从宿主 `source` 派生 standing key（下表）：
  *
  * | source.kind | 条件 | key |
  * |---|---|---|

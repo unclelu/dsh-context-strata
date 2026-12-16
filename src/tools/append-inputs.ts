@@ -1,5 +1,5 @@
 /**
- * 入口层转换点单源（§4.2 M-8）：纯构建载荷（`TransactionPayload[]`，落盘序
+ * 入口层转换点单源：纯构建载荷（`TransactionPayload[]`，落盘序
  * 倒序）→ 宿主 append 元组序列。compress 与 lifecycle（retire/rewrite）
  * 共用此一拼法，不复制第二份组装逻辑。
  *

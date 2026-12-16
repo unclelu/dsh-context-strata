@@ -1,5 +1,5 @@
 /**
- * 投影状态 schema 与 v5 恢复路径（standing 分级设计 §4.3.4，评审 B2）。
+ * 投影状态 schema 与 v5 恢复路径。
  *
  * 注册面 node schema 是 `.strict()`：v5 行里节点多出 `standingKey` 时，
  * 恢复期 `stateSchema.parse` 会抛错——表现是「装上当天好用、重启后整片坏」。
@@ -25,7 +25,7 @@ function roundTripViaSchema(events: Parameters<typeof reduceEvents>[0]) {
   return { restored, parsed: projectionStateSchema().parse(restored) };
 }
 
-describe('投影状态 schema 接受 standingKey（B2）', () => {
+describe('投影状态 schema 接受 standingKey', () => {
   it('带 key 的 v5 节点通过 .strict() schema，key 原样保留', () => {
     const { parsed } = roundTripViaSchema([
       makeSystem(0, 'sys!!!'),
@@ -55,8 +55,8 @@ describe('投影状态 schema 接受 standingKey（B2）', () => {
   });
 });
 
-/** v7（P2 §6.1）：retiredCheckpointSeqs 与台账 kind 进严格 schema，缺字段在恢复期显形。 */
-describe('投影状态 schema 接受 v7 退休集合与台账 kind（P2）', () => {
+/** v7：retiredCheckpointSeqs 与台账 kind 进严格 schema，缺字段在恢复期显形。 */
+describe('投影状态 schema 接受 v7 退休集合与台账 kind', () => {
   it('带退休集合与 kind 的 v7 状态往返 parse 不抛且字段保留', () => {
     const { restored, parsed } = roundTripViaSchema([
       makeSystem(0, 'sys!!!'),

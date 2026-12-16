@@ -1,6 +1,6 @@
 /**
- * S4 — compaction lock, three scenes.
- * §13.2 Then: (a) right after our own transaction the native engine sees a
+ * Compaction lock, three scenes.
+ * Then: (a) right after our own transaction the native engine sees a
  * free lock (no double-compaction, no interleave); (b) while a native
  * transaction is in flight our gated writer refuses; (c) a forged
  * unmatched compaction/start is detected as orphan, native rejects with
@@ -30,15 +30,15 @@ function freshSignal(): any {
   return new (globalThis as any).AbortController().signal;
 }
 
-describe('S4a native right after our transaction', () => {
+describe('Native right after our transaction', () => {
   it('below threshold: compactIfNeeded is a no-op (no double compaction); above: exactly one native tx', async () => {
-    const { host, session } = await createProbeSession('s4a');
+    const { host, session } = await createProbeSession('lock-a');
     appendSystem(session);
     appendRequestHeader(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]); // turn stays open
     const ex1 = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
     appendOurTransaction(session, host, {
-      compactionId: 'probe-s4a-ours',
+      compactionId: 'probe-lock-a-ours',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       turn: 0,
       summaryText: 'our small summary',
@@ -78,19 +78,19 @@ describe('S4a native right after our transaction', () => {
     expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
   });
 
-  it('CONCERNS-1 deterministic repro: first pass commits, retry on checkpoint-only span throws shrink guard', async () => {
+  it('deterministic repro: first pass commits, retry on checkpoint-only span throws shrink guard', async () => {
     // Threshold far below the post-compaction total (≈718 with the retained
     // tail) forces compactPressure into a second attempt. The retry selects
     // the checkpoint node alone; framed summary tokens (103) tie its route
     // price (103), so the shrink guard throws — AFTER the first transaction
     // is already durably committed. Review fix I2.
-    const { host, session } = await createProbeSession('s4a-concerns1');
+    const { host, session } = await createProbeSession('lock-a-concerns1');
     appendSystem(session);
     appendRequestHeader(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex1 = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
     appendOurTransaction(session, host, {
-      compactionId: 'probe-s4a-concerns1-ours',
+      compactionId: 'probe-concerns1-ours',
       shadowedSeqs: [ex1.userSeq, ex1.assistantSeq],
       turn: 0,
       summaryText: 'our small summary',
@@ -128,41 +128,41 @@ describe('S4a native right after our transaction', () => {
   });
 });
 
-describe('S4b native transaction in flight', () => {
+describe('Native transaction in flight', () => {
   it('folded lock reports held, gated writer refuses, raw append would still succeed (host has no lock check)', async () => {
-    const { host, session } = await createProbeSession('s4b-gated');
+    const { host, session } = await createProbeSession('lock-b-gated');
     appendSystem(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex = appendExchange(session, host, { turn: 0, step: 0, userText: 'q in flight', assistantText: 'a in flight' });
     // native in-flight: unmatched compaction/start
     appendAndFold(session, host, [
-      'compaction/start', { compactionId: host.CompactionId('probe-s4b-native'), turn: 0 },
+      'compaction/start', { compactionId: host.CompactionId('probe-lock-b-native'), turn: 0 },
     ]);
     expect(foldCompactionLock(session.snapshotEvents())).toEqual({
-      state: 'held', compactionId: 'probe-s4b-native', startSeq: session.seq - 1,
+      state: 'held', compactionId: 'probe-lock-b-native', startSeq: session.seq - 1,
     });
 
     const seqBefore = session.seq;
     const gated = appendOurTransactionGated(session, host, {
-      compactionId: 'probe-s4b-ours',
+      compactionId: 'probe-lock-b-ours',
       shadowedSeqs: [ex.userSeq, ex.assistantSeq],
       turn: 0,
       summaryText: 'must not land',
     });
     expect(gated.ok).toBe(false);
-    expect(gated.reason).toContain('probe-s4b-native');
+    expect(gated.reason).toContain('probe-lock-b-native');
     expect(session.seq).toBe(seqBefore); // refused before any append
 
     // control session: raw Session.append does NOT enforce the lock
-    const control = await createProbeSession('s4b-raw');
+    const control = await createProbeSession('lock-b-raw');
     appendSystem(control.session);
     appendAndFold(control.session, host, ['turn/start', { turn: 0 }]);
     const exRaw = appendExchange(control.session, host, { turn: 0, step: 0, userText: 'raw q', assistantText: 'raw a' });
     appendAndFold(control.session, host, [
-      'compaction/start', { compactionId: host.CompactionId('probe-s4b-raw-native'), turn: 0 },
+      'compaction/start', { compactionId: host.CompactionId('probe-lock-b-raw-native'), turn: 0 },
     ]);
     const raw = appendOurTransaction(control.session, host, {
-      compactionId: 'probe-s4b-raw-ours',
+      compactionId: 'probe-lock-b-raw-ours',
       shadowedSeqs: [exRaw.userSeq, exRaw.assistantSeq],
       turn: 0,
       summaryText: 'raw landed despite lock',
@@ -171,18 +171,18 @@ describe('S4b native transaction in flight', () => {
   });
 });
 
-describe('S4c forged orphan compaction/start', () => {
+describe('Forged orphan compaction/start', () => {
   it('detected as held, native compactRegion rejects busy, session/end-seed restores free', async () => {
-    const { host, session } = await createProbeSession('s4c-orphan');
+    const { host, session } = await createProbeSession('lock-c-orphan');
     appendSystem(session);
     appendRequestHeader(session);
     appendAndFold(session, host, ['turn/start', { turn: 0 }]);
     const ex = appendExchange(session, host, { turn: 0, step: 0, userText: LONG_TEXT, assistantText: LONG_TEXT });
     appendAndFold(session, host, [
-      'compaction/start', { compactionId: host.CompactionId('probe-s4c-orphan'), turn: 0 },
+      'compaction/start', { compactionId: host.CompactionId('probe-lock-c-orphan'), turn: 0 },
     ]);
     const lock = foldCompactionLock(session.snapshotEvents());
-    expect(lock).toEqual({ state: 'held', compactionId: 'probe-s4c-orphan', startSeq: session.seq - 1 });
+    expect(lock).toEqual({ state: 'held', compactionId: 'probe-lock-c-orphan', startSeq: session.seq - 1 });
 
     const { engine } = await createProbeEngine(host, {
       config: { thresholdRatio: 0.8, headroomTokens: 1024, retainTokens: 10 },

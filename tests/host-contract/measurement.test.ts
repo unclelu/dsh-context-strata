@@ -1,6 +1,5 @@
 /**
- * 宿主计量面解析边界（2026-12-14 设计 docs/superpowers/specs/
- * 2026-12-14-measurement-parse-boundary-design.md §3/§6）脏矩阵：
+ * 宿主计量面解析边界脏矩阵：
  * 解析器逐字对齐现行散装校验口径，仅 logRevision 与校准面两处脏值收紧。
  */
 import { describe, expect, it } from 'vitest';

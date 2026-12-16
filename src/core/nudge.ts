@@ -1,5 +1,5 @@
 /**
- * 层 D：提醒分级（P1 设计 §6.4，B4）——建议 vs 指令的固定规则分类。
+ * 层 D：提醒分级——建议 vs 指令的固定规则分类。
  * 零额外模型调用：只读 decide 出口与新运行态。不改变触发条件，只改措辞
  * 与紧迫度。turn 阶段行已于 2026-12-14 删除（用户定案：该判断几乎恒判
  * tool-loop 且只产出一句可被用作推迟借口的文案，信号无存在价值）。
@@ -17,7 +17,7 @@ export interface NudgeSignals {
   candidateCount: number;
   /**
    * 入口 runtime 是否有未响应的 `defer.pending`（接线层在 decide 前捕获，
-   * §6.4 规则原文的「入口 runtime」口径）。不能用 newRuntime.pending 代替：
+   * 入口 runtime 口径）。不能用 newRuntime.pending 代替：
    * emit 每轮都在 newRuntime 里新建 pending，它在场只说明刚发了提醒，
    * 不是未响应的证据。缺省 = 无。
    */
@@ -32,7 +32,7 @@ export interface NudgeSignals {
 export const DIRECTIVE_STREAK_THRESHOLD = 2;
 
 /**
- * intent 分级（§6.4 固定规则）：
+ * intent 分级（固定规则）：
  * - 紧急档 → `directive`；
  * - 常规档 ∧（`newRuntime.defer.streak ≥ DIRECTIVE_STREAK_THRESHOLD(2)` ∨ 入口 pending 未响应）
  *   → `directive`（已在升级线上，不再允许「随便忽略」）；

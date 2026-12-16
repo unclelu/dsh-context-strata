@@ -1,13 +1,13 @@
 /**
- * Retrieval-index contract probe (design §7 step 0 / plan Task 1).
+ * Retrieval-index contract probe (step 0).
  *
  * Question: does the host accept, in ONE appendBatch, a transaction whose
  * `compaction/summary` event carries the pure model summary while the
  * `user/message` checkpoint carries divergent text (summary + suffix line)?
  * Current production code always writes identical text to both. This probe
  * is the gate for the checkpoint-suffix design: PASS → build suffix into
- * the checkpoint; FAIL → pre-registered A2-only fallback (receipt field
- * only), per design §5.5/§6.3. Never relax assertions to make it pass.
+ * the checkpoint; FAIL → pre-registered fallback only (receipt field
+ * only). Never relax assertions to make it pass.
  */
 import { describe, expect, it } from 'vitest';
 import { formatHistoryRefs } from '../../src/core/txbuilder.js';
@@ -75,7 +75,7 @@ describe('retrieval-index divergent checkpoint contract', () => {
   it('(b) native compactRegion crosses the divergent checkpoint', async () => {
     const { host, session, ourCheckpointSeq } = await setupDivergent();
 
-    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' A2' });
+    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' assistant-two' });
     const seqBeforeNative = session.seq;
 
     const { engine, summarizeCalls } = await createProbeEngine(host, {
@@ -116,7 +116,7 @@ function parseOriginals(text: string): string[] {
   return out;
 }
 
-describe('retrieval-index final-form checkpoint (Task 5)', () => {
+describe('retrieval-index final-form checkpoint', () => {
   const FINAL_IDS = ['h0', 'h1', 'h2'] as HistoryBlockId[];
   const FINAL_TEXT = `${PURE}\n\n[originals: ${formatHistoryRefs(FINAL_IDS)} · context_retrieve]`;
 
@@ -155,7 +155,7 @@ describe('retrieval-index final-form checkpoint (Task 5)', () => {
   it('(b) native compactRegion crosses the final-form checkpoint', async () => {
     const { host, session, ourCheckpointSeq } = await setupFinalForm();
 
-    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' A2' });
+    const ex2 = appendExchange(session, host, { turn: 0, step: 1, userText: LONG_TEXT + ' U2', assistantText: LONG_TEXT + ' assistant-two' });
     const seqBeforeNative = session.seq;
     const { engine, summarizeCalls } = await createProbeEngine(host, {
       config: { thresholdRatio: 0.8, headroomTokens: 1024, retainTokens: 10 },

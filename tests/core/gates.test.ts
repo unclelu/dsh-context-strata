@@ -1,16 +1,16 @@
 /**
- * Task 7 红测 — 校验门管线 G1–G9（设计 §8.5、§4.3 注册表驱动）。
+ * 红测 — 校验门管线（注册表驱动，九门）。
  *
- * 每门一正一负（≥18 例），逐门要点（brief 步骤 1）：
- * - G1 截断配对拒 / 完整配对放；toolPairingBalanced* 抛错在门内捕获不穿透
- * - G2 node0 不可构造（块表不含 node0）且 user/developer 显式包含放行
- * - G3 重叠 / 重复 / from>to 拒，相邻不重叠放行
- * - G4 active 拒（LOCKED）且 orphan 检出码正确（ORPHAN_START）；同存时 active 主码
- * - G5 触尾区拒；检查点密集区不误挡但最新检查点仍受保护
- * - G6 低于公式下限拒；高于源量只警告不拒（独立 warnings 通道，不混入 failures）
- * - G7 无主 tool-result 拒（快照代理信号见 gates.ts 头注定案）
- * - G8 过期块号拒并附新鲜块表
- * - G9 unknown 节点拒
+ * 每门一正一负（≥18 例），逐门要点：
+ * - 边缘平衡：截断配对拒 / 完整配对放；toolPairingBalanced* 抛错在门内捕获不穿透
+ * - 受保护节点：node0 不可构造（块表不含 node0）且 user/developer 显式包含放行
+ * - 区间自洽：重叠 / 重复 / from>to 拒，相邻不重叠放行
+ * - 事务锁：active 拒（LOCKED）且 orphan 检出码正确（ORPHAN_START）；同存时 active 主码
+ * - 尾区保护：触尾区拒；检查点密集区不误挡但最新检查点仍受保护
+ * - 摘要成色：低于公式下限拒；高于源量只警告不拒（独立 warnings 通道，不混入 failures）
+ * - 配对完整：无主 tool-result 拒（快照代理信号见 gates.ts 头注定案）
+ * - 引用新鲜度：过期块号拒并附新鲜块表
+ * - 未知节点：unknown 节点拒
  * 多区间一次校验：failures 按 rangeIndex 聚合、单区间多门失败全报（不短路）。
  *
  * 全部用真实 reducer/snapshot 或手工 Snapshot 构造（零宿主 import）。
@@ -18,8 +18,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } from '../../src/config.js';
 import {
-  G6_FLOOR_RATE,
-  G6_WARNING_RATE,
+  SUMMARY_FLOOR_RATE,
+  SUMMARY_WARNING_RATE,
   GATES,
   MIN_SUMMARY_CHARS,
   SOURCE_CHARS_PER_TOKEN,
@@ -43,8 +43,8 @@ import type {
   SurfaceBlockId,
 } from '../../src/core/types.js';
 import {
-  G6_FLOOR_RATE as G6_FLOOR_RATE_FROM_TYPES,
-  G6_WARNING_RATE as G6_WARNING_RATE_FROM_TYPES,
+  SUMMARY_FLOOR_RATE as SUMMARY_FLOOR_RATE_FROM_TYPES,
+  SUMMARY_WARNING_RATE as SUMMARY_WARNING_RATE_FROM_TYPES,
   MIN_SUMMARY_CHARS as MIN_SUMMARY_CHARS_FROM_TYPES,
   SOURCE_CHARS_PER_TOKEN as SOURCE_CHARS_PER_TOKEN_FROM_TYPES,
   mintStepTokens,
@@ -81,7 +81,7 @@ interface BlockSpec {
   seqs: number[];
   tokens?: number;
   tier?: number;
-  /** standing 分组键（§4.1）；缺省 = 表外，protect-all。 */
+  /** standing 分组键；缺省 = 表外，protect-all。 */
   standingKey?: string;
 }
 
@@ -141,18 +141,18 @@ function failuresOf(r: RunGatesResult): Failure[] {
 const gateCodes = (r: RunGatesResult, gate: GateId): string[] =>
   failuresOf(r).filter((f) => f.gate === gate).map((f) => f.result.code);
 
-describe('GATES registry (§4.3 注册表驱动)', () => {
-  it('有序注册 G1–G9，每门带 run 函数', () => {
-    expect(GATES.map((g) => g.id)).toEqual(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9']);
+describe('GATES registry (注册表驱动)', () => {
+  it('有序注册九门，每门带 run 函数', () => {
+    expect(GATES.map((g) => g.id)).toEqual(['edge-pairing', 'protected-node', 'range-coherence', 'transaction-lock', 'tail-protection', 'summary-quality', 'pairing-completeness', 'reference-freshness', 'unknown-block']);
     for (const g of GATES) expect(typeof g.run).toBe('function');
   });
 });
 
-describe('G1 边缘平衡', () => {
+describe('边缘平衡', () => {
   it('完整配对放行：assistant 块含其 tool-result，区间覆盖整块', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(true);
-    expect(gateCodes(r, 'G1')).toEqual([]);
+    expect(gateCodes(r, 'edge-pairing')).toEqual([]);
   });
 
   it('截断配对拒绝：区间起点落在无主 tool-result 代理块（其 call 不在区间内）', () => {
@@ -164,7 +164,7 @@ describe('G1 边缘平衡', () => {
     ]);
     const r = runGates(snap, [range('b1', 'b2')], cfg());
     expect(r.ok).toBe(false);
-    expect(gateCodes(r, 'G1')).toContain('PAIRING_TRUNCATED');
+    expect(gateCodes(r, 'edge-pairing')).toContain('PAIRING_TRUNCATED');
   });
 
   it('toolPairingBalanced* 抛错（seq 不在 surface / 重复）在门内捕获映射，不穿透', () => {
@@ -179,7 +179,7 @@ describe('G1 边缘平衡', () => {
     let r: RunGatesResult | undefined;
     expect(() => { r = runGates(snap, [range('b0', 'b1')], cfg()); }).not.toThrow();
     expect(r?.ok).toBe(false);
-    expect(gateCodes(r as RunGatesResult, 'G1')).toContain('PAIRING_CHECK_FAILED');
+    expect(gateCodes(r as RunGatesResult, 'edge-pairing')).toContain('PAIRING_CHECK_FAILED');
   });
 
   it('助手函数直测：seq 不在 surface 时抛错；Before/After 对配对两侧的判定', () => {
@@ -192,7 +192,7 @@ describe('G1 边缘平衡', () => {
     expect(toolPairingBalancedAfter(3, blocks)).toBe(true);
   });
 
-  it('镜像盲区锁定（复审 I-1）：单 seq assistant 块 After 现行返回 true，与宿主在途 call 计数分歧', () => {
+  it('镜像盲区锁定：单 seq assistant 块 After 现行返回 true，与宿主在途 call 计数分歧', () => {
     const blocks = makeSnap([
       { kind: 'assistant', seqs: [2] },
       { kind: 'user', seqs: [3] },
@@ -206,7 +206,7 @@ describe('G1 边缘平衡', () => {
   });
 });
 
-describe('G2 受保护节点（node0 system 头节点）', () => {
+describe('受保护节点（node0 system 头节点）', () => {
   it('node0 不可构造：真实快照块表不含 system 头节点，首块即可压', () => {
     const snap = buildSnapshot(reduceEvents([
       makeSystem(0, 'sys-head'),
@@ -220,10 +220,10 @@ describe('G2 受保护节点（node0 system 头节点）', () => {
     expect(snap.surfaceBlocks.some((b) => b.kind === 'system' as BlockKind)).toBe(false);
     const r = runGates(snap, [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(true);
-    expect(gateCodes(r, 'G2')).toEqual([]);
+    expect(gateCodes(r, 'protected-node')).toEqual([]);
   });
 
-  it('user/developer 显式包含时放行（不再整类拒绝，§8.5 G2 更正口径）', () => {
+  it('user/developer 显式包含时放行（不再整类拒绝，受保护节点门更正口径）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'developer', seqs: [2] },
@@ -232,7 +232,7 @@ describe('G2 受保护节点（node0 system 头节点）', () => {
     ]);
     const r = runGates(snap, [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(true);
-    expect(gateCodes(r, 'G2')).toEqual([]);
+    expect(gateCodes(r, 'protected-node')).toEqual([]);
   });
 
   it('手工损坏快照含 system 块时 fail-closed 拒（PROTECTED_NODE）', () => {
@@ -244,11 +244,11 @@ describe('G2 受保护节点（node0 system 头节点）', () => {
     ]);
     const r = runGates(snap, [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(false);
-    expect(gateCodes(r, 'G2')).toContain('PROTECTED_NODE');
+    expect(gateCodes(r, 'protected-node')).toContain('PROTECTED_NODE');
   });
 });
 
-describe('G3 区间自洽', () => {
+describe('区间自洽', () => {
   it('相邻不重叠区间放行', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(100)), range('b1', 'b2', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(true);
@@ -257,7 +257,7 @@ describe('G3 区间自洽', () => {
   it('重叠区间拒：报在后出现的 rangeIndex', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1'), range('b1', 'b2')], cfg());
     expect(r.ok).toBe(false);
-    const f = failuresOf(r).filter((x) => x.gate === 'G3');
+    const f = failuresOf(r).filter((x) => x.gate === 'range-coherence');
     expect(f).toHaveLength(1);
     expect(f[0].rangeIndex).toBe(1);
     expect(f[0].result.code).toBe('RANGE_OVERLAP');
@@ -265,18 +265,18 @@ describe('G3 区间自洽', () => {
 
   it('重复区间拒（同起同止）', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1'), range('b0', 'b1')], cfg());
-    expect(gateCodes(r, 'G3')).toContain('RANGE_OVERLAP');
-    expect(failuresOf(r).find((x) => x.gate === 'G3')?.rangeIndex).toBe(1);
+    expect(gateCodes(r, 'range-coherence')).toContain('RANGE_OVERLAP');
+    expect(failuresOf(r).find((x) => x.gate === 'range-coherence')?.rangeIndex).toBe(1);
   });
 
   it('from>to 拒（RANGE_INVERTED）', () => {
     const r = runGates(cleanSnap(), [range('b2', 'b0', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(false);
-    expect(gateCodes(r, 'G3')).toContain('RANGE_INVERTED');
+    expect(gateCodes(r, 'range-coherence')).toContain('RANGE_INVERTED');
   });
 });
 
-describe('G4 事务锁与 orphan', () => {
+describe('事务锁与 orphan', () => {
   it('无锁放行', () => {
     expect(runGates(cleanSnap(), [range('b0', 'b1')], cfg()).ok).toBe(true);
   });
@@ -285,7 +285,7 @@ describe('G4 事务锁与 orphan', () => {
     const snap = cleanSnap({ active: { compactionId: 'compaction-active', seq: 9 } });
     const r = runGates(snap, [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(false);
-    const f = failuresOf(r).filter((x) => x.gate === 'G4');
+    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
     expect(f).toHaveLength(1);
     expect(f[0].result).toMatchObject({ code: 'LOCKED', retryable: true });
     expect(f[0].result.detail).toContain('compaction-active');
@@ -294,19 +294,19 @@ describe('G4 事务锁与 orphan', () => {
   it('仅 orphanStart 拒：ORPHAN_START 码、不可重试（等宿主清理，不自补 end-seed）', () => {
     const snap = cleanSnap({ orphanStart: { compactionId: 'compaction-orphan', seq: 7 } });
     const r = runGates(snap, [range('b0', 'b1')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'G4');
+    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
     expect(f).toHaveLength(1);
     expect(f[0].result).toMatchObject({ code: 'ORPHAN_START', retryable: false });
     expect(f[0].result.detail).toContain('compaction-orphan');
   });
 
-  it('active 与 orphan 同存：主码 LOCKED（Task 4 登记优先级），orphan 信息附在 detail', () => {
+  it('active 与 orphan 同存：主码 LOCKED（登记优先级），orphan 信息附在 detail', () => {
     const snap = cleanSnap({
       active: { compactionId: 'compaction-active', seq: 9 },
       orphanStart: { compactionId: 'compaction-orphan', seq: 7 },
     });
     const r = runGates(snap, [range('b0', 'b1')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'G4');
+    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
     expect(f).toHaveLength(1);
     expect(f[0].result.code).toBe('LOCKED');
     expect(f[0].result.detail).toContain('compaction-active');
@@ -314,21 +314,21 @@ describe('G4 事务锁与 orphan', () => {
     expect(f[0].result.detail).toContain('(ORPHAN_START)');
   });
 
-  it('多区间同锁：G4 按区间逐个重复报（锁定报告定案「同锁多区间各报一次」）', () => {
+  it('多区间同锁：事务锁门按区间逐个重复报（同锁多区间各报一次）', () => {
     const snap = cleanSnap({ active: { compactionId: 'compaction-active', seq: 9 } });
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b1', 'b2', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(false);
-    const f = failuresOf(r).filter((x) => x.gate === 'G4');
+    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
     expect(f.map((x) => x.rangeIndex)).toEqual([0, 1]);
     expect(f.every((x) => x.result.code === 'LOCKED')).toBe(true);
   });
 });
 
-describe('G5 尾区保护', () => {
+describe('尾区保护', () => {
   it('不触尾区放行；触尾区拒（TAIL_PROTECTED）', () => {
     expect(runGates(cleanSnap(), [range('b0', 'b1')], cfg()).ok).toBe(true);
     const r = runGates(cleanSnap(), [range('b3', 'b4')], cfg());
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(r, 'tail-protection')).toContain('TAIL_PROTECTED');
   });
 
   it('检查点密集区不误挡：较早的检查点块可压（检查点不计入 K、仅最新检查点受保护）', () => {
@@ -344,10 +344,10 @@ describe('G5 尾区保护', () => {
     const c = cfg({ preserveRecentBlocks: 2 }); // 保护 b6,b5（最近非检查点）+ b3（最新检查点）
     const ok = runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c);
     expect(ok.ok).toBe(true);
-    expect(gateCodes(ok, 'G5')).toEqual([]);
+    expect(gateCodes(ok, 'tail-protection')).toEqual([]);
   });
 
-  it('最新检查点块仍受保护：含 b3 的区间拒（B3 起报 HARD_PROTECTED、不可 force）', () => {
+  it('最新检查点块仍受保护：含 b3 的区间拒（报 HARD_PROTECTED、不可 force）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'checkpoint', seqs: [2], tier: 1 },
@@ -358,13 +358,13 @@ describe('G5 尾区保护', () => {
       { kind: 'user', seqs: [7] },
     ]);
     const r = runGates(snap, [range('b2', 'b3', 's'.repeat(100))], cfg({ preserveRecentBlocks: 2 }));
-    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED');
-    const f = failuresOf(r).find((x) => x.gate === 'G5');
+    expect(gateCodes(r, 'tail-protection')).toContain('HARD_PROTECTED');
+    const f = failuresOf(r).find((x) => x.gate === 'tail-protection');
     expect(f?.result.retryable).toBe(false);
     expect(f?.result.detail).toContain('b3(seq 4, checkpoint');
   });
 
-  it('尾块为检查点、preserve=1 时前一块 user 仍受保护（检查点不占 K 名额，复审 M-3 判别构型）', () => {
+  it('尾块为检查点、preserve=1 时前一块 user 仍受保护（检查点不占 K 名额，判别构型）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'user', seqs: [2] },
@@ -372,13 +372,13 @@ describe('G5 尾区保护', () => {
       { kind: 'checkpoint', seqs: [4], tier: 1 }, // 尾块且最新检查点
     ]);
     // 保护集 = {最近 1 个非检查点块 b2, 最新检查点 b3}；朴素「最后 1 块」读法只保 b3 会误放行 b2
-    expect(gateCodes(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], cfg()), 'G5')).toEqual([]);
+    expect(gateCodes(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], cfg()), 'tail-protection')).toEqual([]);
     const r = runGates(snap, [range('b2', 'b2', 's'.repeat(100))], cfg());
-    expect(gateCodes(r, 'G5')).toContain('TAIL_PROTECTED');
-    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
+    expect(gateCodes(r, 'tail-protection')).toContain('TAIL_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'tail-protection')?.result.detail).toContain('b2');
   });
 
-  it('preserve=0 时门层仅保护最新检查点块（非检查点尾块全放行，复审 M-3）', () => {
+  it('preserve=0 时门层仅保护最新检查点块（非检查点尾块全放行）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'checkpoint', seqs: [2], tier: 1 },
@@ -390,8 +390,8 @@ describe('G5 尾区保护', () => {
     expect(runGates(snap, [range('b3', 'b4', 's'.repeat(100))], c).ok).toBe(true);
     expect(runGates(snap, [range('b0', 'b1', 's'.repeat(100))], c).ok).toBe(true);
     const r = runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c);
-    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED'); // b2 = 最新检查点（B3 起归硬保护）
-    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b2');
+    expect(gateCodes(r, 'tail-protection')).toContain('HARD_PROTECTED'); // b2 = 最新检查点（归硬保护）
+    expect(failuresOf(r).find((x) => x.gate === 'tail-protection')?.result.detail).toContain('b2');
   });
 
   it('standing 块恒受保护（preserve=0 亦拒）且不占 K 名额', () => {
@@ -403,22 +403,22 @@ describe('G5 尾区保护', () => {
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0);
-    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED'); // standing 属硬保护（B3）
-    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b0');
+    expect(gateCodes(r, 'tail-protection')).toContain('HARD_PROTECTED'); // standing 属硬保护
+    expect(failuresOf(r).find((x) => x.gate === 'tail-protection')?.result.detail).toContain('b0');
     const c1 = cfg({ preserveRecentBlocks: 1 });
     expect(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1).ok).toBe(true);
-    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'tail-protection')).toContain('TAIL_PROTECTED');
   });
 
-  it('standing 在区间中部时整区间拒（G5 detail 点名 standing 块，硬保护码）', () => {
+  it('standing 在区间中部时整区间拒（尾区保护门 detail 点名 standing 块，硬保护码）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'standing', seqs: [2] },
       { kind: 'user', seqs: [3] },
     ]);
     const r = runGates(snap, [range('b0', 'b2', 's'.repeat(100))], cfg());
-    expect(gateCodes(r, 'G5')).toContain('HARD_PROTECTED');
-    expect(failuresOf(r).find((x) => x.gate === 'G5')?.result.detail).toContain('b1');
+    expect(gateCodes(r, 'tail-protection')).toContain('HARD_PROTECTED');
+    expect(failuresOf(r).find((x) => x.gate === 'tail-protection')?.result.detail).toContain('b1');
   });
 
   it('尾部 standing 不占 K 且多 standing 并存：preserve=1 名额落到其前最近 user，standing 全恒保护', () => {
@@ -431,19 +431,19 @@ describe('G5 尾区保护', () => {
     const c1 = cfg({ preserveRecentBlocks: 1 });
     // 保护集 = {全部 standing b1/b3, 最近非检查点非 standing 块 b2}；b0 放行
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c1).ok).toBe(true);
-    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'G5')).toContain('TAIL_PROTECTED');
-    expect(gateCodes(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1), 'G5')).toContain('HARD_PROTECTED');
-    expect(gateCodes(runGates(snap, [range('b3', 'b3', 's'.repeat(100))], c1), 'G5')).toContain('HARD_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b2', 'b2', 's'.repeat(100))], c1), 'tail-protection')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b1', 'b1', 's'.repeat(100))], c1), 'tail-protection')).toContain('HARD_PROTECTED');
+    expect(gateCodes(runGates(snap, [range('b3', 'b3', 's'.repeat(100))], c1), 'tail-protection')).toContain('HARD_PROTECTED');
     // preserve=0 时仅全部 standing 受保护，user 块全放行
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100)), range('b2', 'b2', 's'.repeat(100))], c0).ok).toBe(true);
   });
 
   /**
-   * standing 分级后的 G5 交互（standing 分级设计测试矩阵 9/10）：被取代块转可压，
+   * standing 分级后的尾区保护交互：被取代块转可压，
    * 但「跨过某键最新块」仍是整区间拒绝——这条无法通过本设计消除，故单列观察。
    */
-  it('矩阵 9：同区间含某键旧块 + 最新块 → 整区间 HARD_PROTECTED（retryable=false），合法子范围只到旧块', () => {
+  it('同区间含某键旧块 + 最新块 → 整区间 HARD_PROTECTED（retryable=false），合法子范围只到旧块', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
       { kind: 'user', seqs: [2] },
@@ -451,7 +451,7 @@ describe('G5 尾区保护', () => {
     ]);
     const c0 = cfg({ preserveRecentBlocks: 0 });
     const r = runGates(snap, [range('b0', 'b2', 's'.repeat(300))], c0);
-    const g5 = failuresOf(r).find((x) => x.gate === 'G5');
+    const g5 = failuresOf(r).find((x) => x.gate === 'tail-protection');
     expect(g5?.result.code).toBe('HARD_PROTECTED');
     expect(g5?.result.retryable).toBe(false);
     expect(g5?.result.detail).toContain('b2');
@@ -460,7 +460,7 @@ describe('G5 尾区保护', () => {
     expect(g5?.result.detail).toContain('legal sub-ranges: b0..b1');
   });
 
-  it('矩阵 10：区间只含被取代块 → 通过；force:true 对被取代块无额外影响（它本就无保护）', () => {
+  it('区间只含被取代块 → 通过；force:true 对被取代块无额外影响（它本就无保护）', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
       { kind: 'user', seqs: [2] },
@@ -470,11 +470,11 @@ describe('G5 尾区保护', () => {
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0).ok).toBe(true);
     expect(runGates(snap, [{ ...range('b0', 'b0', 's'.repeat(100)), force: true }], c0).ok).toBe(true);
     // 最新块 force 也越不过
-    expect(gateCodes(runGates(snap, [{ ...range('b2', 'b2', 's'.repeat(100)), force: true }], c0), 'G5'))
+    expect(gateCodes(runGates(snap, [{ ...range('b2', 'b2', 's'.repeat(100)), force: true }], c0), 'tail-protection'))
       .toContain('HARD_PROTECTED');
   });
 
-  it('矩阵 10（身份面）：expectSeq 与区间块身份不一致 → 仍是 G8 RANGE_IDENTITY_MISMATCH（被取代块与最新块同规则）', () => {
+  it('身份面：expectSeq 与区间块身份不一致 → 仍是引用新鲜度门 RANGE_IDENTITY_MISMATCH（被取代块与最新块同规则）', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
       { kind: 'user', seqs: [2] },
@@ -482,29 +482,29 @@ describe('G5 尾区保护', () => {
     ]);
     const c0 = cfg({ preserveRecentBlocks: 0 });
     const g8 = (from: string, to: string, expectSeq: number) =>
-      gateCodes(runGates(snap, [{ ...range(from, to, 's'.repeat(300)), expectSeq }], c0), 'G8');
+      gateCodes(runGates(snap, [{ ...range(from, to, 's'.repeat(300)), expectSeq }], c0), 'reference-freshness');
     // 区间只含被取代块、却声称身份是新块 seq → 拒
     expect(g8('b0', 'b0', 3)).toContain('RANGE_IDENTITY_MISMATCH');
     // 区间只含最新块、却声称身份是被取代块 seq → 拒
     expect(g8('b2', 'b2', 1)).toContain('RANGE_IDENTITY_MISMATCH');
-    // 身份一致 → 不报 G8
+    // 身份一致 → 不报引用新鲜度门
     expect(g8('b0', 'b0', 1)).not.toContain('RANGE_IDENTITY_MISMATCH');
   });
 
-  it('矩阵 9（文案）：硬保护尾句按新口径说明，不再声称 standing 块全不可 force', () => {
+  it('文案：硬保护尾句按新口径说明，不再声称 standing 块全不可 force', () => {
     const snap = makeSnap([
       { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
       { kind: 'standing', seqs: [2], standingKey: 'runtime-context:snapshot' },
     ]);
     const detail = failuresOf(runGates(snap, [range('b1', 'b1', 's'.repeat(300))], cfg({ preserveRecentBlocks: 0 })))
-      .find((x) => x.gate === 'G5')?.result.detail ?? '';
+      .find((x) => x.gate === 'tail-protection')?.result.detail ?? '';
     expect(detail).toContain('cannot be forced');
     expect(detail).toContain('latest-only');
     expect(detail).not.toContain('standing blocks and the latest checkpoint cannot be forced');
   });
 });
 
-describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + waitFor + 合法子范围）', () => {
+describe('两级保护的动作面（尾区保护：硬不可 force、软可 force + waitFor + 合法子范围）', () => {
   /** 五块全 user：C=5，K=3 时软区 = b2(rank3,wait1)、b3(rank2,wait2)、b4(rank1,wait3)。 */
   const fiveUsers = (): Snapshot =>
     makeSnap([1, 2, 3, 4, 5].map((seq) => ({ kind: 'user', seqs: [seq] })));
@@ -512,7 +512,7 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
   it('软保护默认拒 TAIL_PROTECTED（retryable、逐块身份、waitFor 区间、force 提示），force:true 放行', () => {
     const c = cfg({ preserveRecentBlocks: 3 });
     const r = runGates(fiveUsers(), [range('b2', 'b3')], c);
-    const f = failuresOf(r).find((x) => x.gate === 'G5');
+    const f = failuresOf(r).find((x) => x.gate === 'tail-protection');
     expect(f?.result.code).toBe('TAIL_PROTECTED');
     expect(f?.result.retryable).toBe(true);
     expect(f?.result.detail).toContain('b2(seq 3, user, 100 tokens)');
@@ -520,7 +520,7 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
     expect(f?.result.detail).toContain('needs 1..2 more non-checkpoint block(s)');
     expect(f?.result.detail).toContain('force:true');
     const forced = runGates(fiveUsers(), [{ ...range('b2', 'b3'), force: true }], c);
-    expect(gateCodes(forced, 'G5')).toEqual([]);
+    expect(gateCodes(forced, 'tail-protection')).toEqual([]);
     expect(forced.ok).toBe(true);
   });
 
@@ -531,7 +531,7 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
       { kind: 'user', seqs: [3] },
     ]);
     const r = runGates(snap, [{ ...range('b1', 'b1'), force: true }], cfg({ preserveRecentBlocks: 0 }));
-    const f = failuresOf(r).find((x) => x.gate === 'G5');
+    const f = failuresOf(r).find((x) => x.gate === 'tail-protection');
     expect(f?.result.code).toBe('HARD_PROTECTED');
     expect(f?.result.retryable).toBe(false);
     expect(f?.result.detail).toContain('b1(seq 2, standing, 100 tokens)');
@@ -540,7 +540,7 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
 
   it('waitFor 可执行：追加相应数量的非检查点块后同一块放行', () => {
     const c = cfg({ preserveRecentBlocks: 3 });
-    expect(gateCodes(runGates(fiveUsers(), [range('b2', 'b2')], c), 'G5')).toContain('TAIL_PROTECTED');
+    expect(gateCodes(runGates(fiveUsers(), [range('b2', 'b2')], c), 'tail-protection')).toContain('TAIL_PROTECTED');
     const after = makeSnap([1, 2, 3, 4, 5, 6].map((seq) => ({ kind: 'user', seqs: [seq] })));
     expect(runGates(after, [range('b2', 'b2')], c).ok).toBe(true);
     // 再追加一个块后仍放行（保护窗只前移，不回卷）
@@ -557,28 +557,28 @@ describe('G5 两级保护的动作面（B3：硬不可 force、软可 force + wa
     ]);
     const c = cfg({ preserveRecentBlocks: 1 }); // 软区 = b3（最近 1 个非检查点非 standing）
     const partial = runGates(snap, [range('b0', 'b3')], c);
-    const detail = failuresOf(partial).find((x) => x.gate === 'G5')?.result.detail ?? '';
+    const detail = failuresOf(partial).find((x) => x.gate === 'tail-protection')?.result.detail ?? '';
     expect(detail).toContain('legal sub-ranges: b0, b2');
     const allBlocked = runGates(snap, [range('b3', 'b3')], c);
-    const allBlockedDetail = failuresOf(allBlocked).find((x) => x.gate === 'G5')?.result.detail ?? '';
+    const allBlockedDetail = failuresOf(allBlocked).find((x) => x.gate === 'tail-protection')?.result.detail ?? '';
     expect(allBlockedDetail).toContain('no legal sub-range inside this range');
     expect(allBlockedDetail).not.toContain('legal sub-ranges:');
   });
 });
 
-describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
+describe('引用新鲜度门的身份校验（expectSeq 与解析结果对账）', () => {
   const fiveUsers = (): Snapshot =>
     makeSnap([1, 2, 3, 4, 5].map((seq) => ({ kind: 'user', seqs: [seq] })));
   const c = cfg({ preserveRecentBlocks: 0 });
 
   it('expectSeq 落在解析块 seq 并集内放行（未给时同样放行，既有行为零变化）', () => {
     expect(runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 3 }], c).ok).toBe(true);
-    expect(gateCodes(runGates(fiveUsers(), [range('b1', 'b2')], c), 'G8')).toEqual([]);
+    expect(gateCodes(runGates(fiveUsers(), [range('b1', 'b2')], c), 'reference-freshness')).toEqual([]);
   });
 
   it('expectSeq 不在范围内 → RANGE_IDENTITY_MISMATCH（retryable），detail 回显实际块身份', () => {
     const r = runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 9 }], c);
-    const f = failuresOf(r).find((x) => x.gate === 'G8');
+    const f = failuresOf(r).find((x) => x.gate === 'reference-freshness');
     expect(f?.result.code).toBe('RANGE_IDENTITY_MISMATCH');
     expect(f?.result.retryable).toBe(true);
     expect(f?.result.detail).toContain('expectSeq 9');
@@ -589,7 +589,7 @@ describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
 
   it('断言句只说「不是任一解析块的节点 seq」，不再声称「不在范围内」（跨度含非节点事件）', () => {
     const detail = failuresOf(runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 9 }], c))
-      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+      .find((x) => x.gate === 'reference-freshness')?.result.detail ?? '';
     expect(detail).toContain('is not a node seq of any resolved block');
     expect(detail).not.toContain('is not inside');
   });
@@ -600,7 +600,7 @@ describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
       { kind: 'assistant', seqs: [89, 91] },
     ]);
     const detail = failuresOf(runGates(snap, [{ ...range('b1', 'b1'), expectSeq: 90 }], c))
-      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+      .find((x) => x.gate === 'reference-freshness')?.result.detail ?? '';
     expect(detail).toContain('expectSeq 90 is not a node seq of any resolved block');
     expect(detail).toContain('b1(seq [89,91], assistant, 100 tokens)');
     expect(detail).not.toContain('89..91');
@@ -611,28 +611,28 @@ describe('G8 身份校验（B2：expectSeq 与解析结果对账）', () => {
       Array.from({ length: 24 }, (_, i) => ({ kind: 'user' as const, seqs: [i + 1] })),
     );
     const detail = failuresOf(runGates(snap, [{ ...range('b0', 'b23'), expectSeq: 99 }], c))
-      .find((x) => x.gate === 'G8')?.result.detail ?? '';
+      .find((x) => x.gate === 'reference-freshness')?.result.detail ?? '';
     expect(detail).toContain('resolved range b0..b23(span 1..24 nodes=24, 2400 tokens, 24 blocks)');
     expect(detail.split(' tokens)').length - 1).toBe(24);
   });
 
   it('不可解析区间只报 STALE_REF，不叠报身份不一致', () => {
     const r = runGates(fiveUsers(), [{ ...range('b9', 'b9'), expectSeq: 1 }], c);
-    expect(gateCodes(r, 'G8')).toEqual(['STALE_REF']);
+    expect(gateCodes(r, 'reference-freshness')).toEqual(['STALE_REF']);
   });
 });
 
-describe('G6 摘要成色', () => {
+describe('摘要成色', () => {
   it('summaryFloorChars 纯函数（types 单源、gates re-export 同一引用）：0→50、2500→100、83797→3352', () => {
     expect(summaryFloorCharsFromTypes(0)).toBe(50);
     expect(summaryFloorCharsFromTypes(2500)).toBe(100);
     expect(summaryFloorCharsFromTypes(83797)).toBe(3352);
     expect(summaryFloorChars).toBe(summaryFloorCharsFromTypes);
-    expect(G6_WARNING_RATE).toBe(0.65);
-    expect(G6_WARNING_RATE_FROM_TYPES).toBe(0.65);
+    expect(SUMMARY_WARNING_RATE).toBe(0.65);
+    expect(SUMMARY_WARNING_RATE_FROM_TYPES).toBe(0.65);
     expect(MIN_SUMMARY_CHARS).toBe(MIN_SUMMARY_CHARS_FROM_TYPES);
     expect(SOURCE_CHARS_PER_TOKEN).toBe(SOURCE_CHARS_PER_TOKEN_FROM_TYPES);
-    expect(G6_FLOOR_RATE).toBe(G6_FLOOR_RATE_FROM_TYPES);
+    expect(SUMMARY_FLOOR_RATE).toBe(SUMMARY_FLOOR_RATE_FROM_TYPES);
   });
 
   it('达下限放行且无警告', () => {
@@ -648,7 +648,7 @@ describe('G6 摘要成色', () => {
     ]);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(64))], cfg());
     expect(r.ok).toBe(false);
-    expect(gateCodes(r, 'G6')).toContain('SUMMARY_TOO_SHORT');
+    expect(gateCodes(r, 'summary-quality')).toContain('SUMMARY_TOO_SHORT');
     expect(r.warnings).toEqual([]);
   });
 
@@ -661,7 +661,7 @@ describe('G6 摘要成色', () => {
       const r = runGates(snap, [range('b0', 'b0', 's'.repeat(len))], cfg());
       expect(r.ok).toBe(true);
       expect(r.warnings).toHaveLength(1);
-      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
       expect(r.warnings[0].detail).toContain(String(len));
       expect(r.warnings[0].detail).toContain('100');
       expect(r.warnings[0].detail).toContain(ratio);
@@ -684,7 +684,7 @@ describe('G6 摘要成色', () => {
       const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
       expect(r.ok).toBe(true);
       expect(r.warnings).toHaveLength(1);
-      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_NEAR_FLOOR' });
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
       expect(r.warnings[0].detail).toContain(String(len));
       expect(r.warnings[0].detail).toContain('50');
     }
@@ -697,14 +697,14 @@ describe('G6 摘要成色', () => {
     for (const len of [32, 24]) {
       const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
       expect(r.ok).toBe(false);
-      expect(gateCodes(r, 'G6')).toContain('SUMMARY_TOO_SHORT');
+      expect(gateCodes(r, 'summary-quality')).toContain('SUMMARY_TOO_SHORT');
     }
   });
 
   it('空摘要与纯空白摘要拒', () => {
-    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1', '')], cfg()), 'G6'))
+    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1', '')], cfg()), 'summary-quality'))
       .toContain('SUMMARY_TOO_SHORT');
-    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1', ' '.repeat(60))], cfg()), 'G6'))
+    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1', ' '.repeat(60))], cfg()), 'summary-quality'))
       .toContain('SUMMARY_TOO_SHORT');
   });
 
@@ -717,7 +717,7 @@ describe('G6 摘要成色', () => {
     expect(r.ok).toBe(true);
     expect('failures' in r).toBe(false);
     expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_LONGER_THAN_SOURCE' });
+    expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_LONGER_THAN_SOURCE' });
   });
 
   it('等于源量不警告（“高于”严格大于）', () => {
@@ -744,17 +744,17 @@ describe('G6 摘要成色', () => {
     expect(r.ok).toBe(false);
     const failures = failuresOf(r);
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ rangeIndex: 1, gate: 'G6' });
+    expect(failures[0]).toMatchObject({ rangeIndex: 1, gate: 'summary-quality' });
     expect(failures[0].result.code).toBe('SUMMARY_TOO_SHORT');
     expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'G6', code: 'SUMMARY_LONGER_THAN_SOURCE' });
+    expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_LONGER_THAN_SOURCE' });
   });
 });
 
-describe('G7 配对完整', () => {
+describe('配对完整', () => {
   it('配对完整放行（tool-result 已随 assistant 块进入区间）', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1')], cfg());
-    expect(gateCodes(r, 'G7')).toEqual([]);
+    expect(gateCodes(r, 'pairing-completeness')).toEqual([]);
   });
 
   it('无主 tool-result 拒（ORPHAN_TOOL_RESULT）', () => {
@@ -765,10 +765,10 @@ describe('G7 配对完整', () => {
       { kind: 'user', seqs: [4] },
     ]);
     const r = runGates(snap, [range('b0', 'b2')], cfg());
-    expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');
+    expect(gateCodes(r, 'pairing-completeness')).toContain('ORPHAN_TOOL_RESULT');
   });
 
-  it('首块 unknown（无前块）代理判无主：G7 拒（复审 M-4 无前块分支锁定）', () => {
+  it('首块 unknown（无前块）代理判无主：配对完整门拒（无前块分支锁定）', () => {
     const snap = makeSnap([
       { kind: 'unknown', seqs: [1] },
       { kind: 'user', seqs: [2] },
@@ -776,10 +776,10 @@ describe('G7 配对完整', () => {
       { kind: 'user', seqs: [4] },
     ]);
     const r = runGates(snap, [range('b0', 'b2')], cfg());
-    expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');
+    expect(gateCodes(r, 'pairing-completeness')).toContain('ORPHAN_TOOL_RESULT');
   });
 
-  it('assistant 之后的 unknown 块不误报 G7（必为真 unknown 节点——tool-result 会被并入 assistant 块）', () => {
+  it('assistant 之后的 unknown 块不误报配对完整门（必为真 unknown 节点——tool-result 会被并入 assistant 块）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'assistant', seqs: [2] },
@@ -788,12 +788,12 @@ describe('G7 配对完整', () => {
       { kind: 'user', seqs: [5] },
     ]);
     const r = runGates(snap, [range('b0', 'b3')], cfg());
-    expect(gateCodes(r, 'G7')).toEqual([]);
-    expect(gateCodes(r, 'G9')).toContain('UNKNOWN_BLOCK');
+    expect(gateCodes(r, 'pairing-completeness')).toEqual([]);
+    expect(gateCodes(r, 'unknown-block')).toContain('UNKNOWN_BLOCK');
   });
 });
 
-describe('G8 引用新鲜度', () => {
+describe('引用新鲜度', () => {
   it('新鲜块号放行', () => {
     expect(runGates(cleanSnap(), [range('b0', 'b1')], cfg()).ok).toBe(true);
   });
@@ -801,7 +801,7 @@ describe('G8 引用新鲜度', () => {
   it('过期块号拒并附新鲜块表（STALE_REF，detail 含全部现存块号）', () => {
     const r = runGates(cleanSnap(), [range('b99', 'b1')], cfg());
     expect(r.ok).toBe(false);
-    const f = failuresOf(r).filter((x) => x.gate === 'G8');
+    const f = failuresOf(r).filter((x) => x.gate === 'reference-freshness');
     expect(f).toHaveLength(1);
     expect(f[0].result.code).toBe('STALE_REF');
     expect(f[0].result.retryable).toBe(true);
@@ -811,7 +811,7 @@ describe('G8 引用新鲜度', () => {
 
   it('畸形块号拒（非 bN 形态）', () => {
     const r = runGates(cleanSnap(), [range('x1', 'b1')], cfg());
-    expect(gateCodes(r, 'G8')).toContain('STALE_REF');
+    expect(gateCodes(r, 'reference-freshness')).toContain('STALE_REF');
   });
 
   it('快照内 id 重复（映射不到唯一 span）拒', () => {
@@ -822,7 +822,7 @@ describe('G8 引用新鲜度', () => {
       { id: 'b2', kind: 'user', seqs: [4] },
     ]);
     const r = runGates(snap, [range('b0', 'b1')], cfg());
-    expect(gateCodes(r, 'G8')).toContain('STALE_REF');
+    expect(gateCodes(r, 'reference-freshness')).toContain('STALE_REF');
   });
 
   it('空 seqs 块无法映射 span 拒', () => {
@@ -833,7 +833,7 @@ describe('G8 引用新鲜度', () => {
       { kind: 'user', seqs: [4] },
     ]);
     const r = runGates(snap, [range('b0', 'b1')], cfg());
-    expect(gateCodes(r, 'G8')).toContain('STALE_REF');
+    expect(gateCodes(r, 'reference-freshness')).toContain('STALE_REF');
   });
 
   it('formatFreshBlockTable 给出紧凑块表（含 kind 与 tokens）', () => {
@@ -843,9 +843,9 @@ describe('G8 引用新鲜度', () => {
   });
 });
 
-describe('G9 未知节点 fail-closed', () => {
+describe('未知节点 fail-closed', () => {
   it('无 unknown 块放行', () => {
-    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1')], cfg()), 'G9')).toEqual([]);
+    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1')], cfg()), 'unknown-block')).toEqual([]);
   });
 
   it('区间含 unknown 块拒（UNKNOWN_BLOCK，不可重试）', () => {
@@ -857,7 +857,7 @@ describe('G9 未知节点 fail-closed', () => {
       { kind: 'user', seqs: [5] },
     ]);
     const r = runGates(snap, [range('b0', 'b3')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'G9');
+    const f = failuresOf(r).filter((x) => x.gate === 'unknown-block');
     expect(f).toHaveLength(1);
     expect(f[0].result).toMatchObject({ code: 'UNKNOWN_BLOCK', retryable: false });
     expect(f[0].result.detail).toContain('b2');
@@ -865,16 +865,16 @@ describe('G9 未知节点 fail-closed', () => {
 });
 
 describe('多区间聚合与纯度', () => {
-  it('单区间多门失败全报不短路：G5+G6+G7+G9 按门序聚合在同一 rangeIndex', () => {
+  it('单区间多门失败全报不短路：尾区保护、摘要成色、配对完整与未知节点四门按门序聚合在同一 rangeIndex', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
-      { kind: 'unknown', seqs: [2] }, // 前块 user → G7 代理无主 + G9
-      { kind: 'user', seqs: [3] }, // preserve=1 时为尾区 → G5
+      { kind: 'unknown', seqs: [2] }, // 前块 user → 配对完整门代理判无主 + 未知节点门
+      { kind: 'user', seqs: [3] }, // preserve=1 时为尾区 → 尾区保护门
     ]);
     const r = runGates(snap, [range('b0', 'b2', 'short')], cfg());
     expect(r.ok).toBe(false);
     const mine = failuresOf(r).filter((x) => x.rangeIndex === 0);
-    expect(mine.map((x) => x.gate)).toEqual(['G5', 'G6', 'G7', 'G9']);
+    expect(mine.map((x) => x.gate)).toEqual(['tail-protection', 'summary-quality', 'pairing-completeness', 'unknown-block']);
   });
 
   it('多区间失败按 rangeIndex 分组；干净区间不产生失败', () => {
@@ -885,7 +885,7 @@ describe('多区间聚合与纯度', () => {
     expect(r.ok).toBe(false);
     const failures = failuresOf(r);
     expect(failures.every((x) => x.rangeIndex === 1)).toBe(true);
-    expect(failures.map((x) => x.gate)).toContain('G8');
+    expect(failures.map((x) => x.gate)).toContain('reference-freshness');
   });
 
   it('空 ranges 真空通过（ok 且无警告）', () => {
@@ -902,7 +902,7 @@ describe('多区间聚合与纯度', () => {
     expect(r1).toEqual(r2);
   });
 
-  it('构建器快照端到端：无主 tool-result 经真实 reducer 落 unknown 块并被 G7/G9 检出', () => {
+  it('构建器快照端到端：无主 tool-result 经真实 reducer 落 unknown 块并被配对完整门与未知节点门检出', () => {
     const snap = buildSnapshot(reduceEvents([
       makeSystem(0, 'sys'),
       makeUser(1, 'u'.repeat(64)),
@@ -912,12 +912,12 @@ describe('多区间聚合与纯度', () => {
     ]), { stepTokens: mintStepTokens(100) });
     expect(snap.surfaceBlocks[1]).toMatchObject({ kind: 'unknown', seqs: [2] });
     const r = runGates(snap, [range('b0', 'b2')], cfg());
-    expect(gateCodes(r, 'G7')).toContain('ORPHAN_TOOL_RESULT');
-    expect(gateCodes(r, 'G9')).toContain('UNKNOWN_BLOCK');
+    expect(gateCodes(r, 'pairing-completeness')).toContain('ORPHAN_TOOL_RESULT');
+    expect(gateCodes(r, 'unknown-block')).toContain('UNKNOWN_BLOCK');
   });
 });
 
-describe('resolveGrowthMeasurement（锚定计量地基，规格 §5.7）', () => {
+describe('resolveGrowthMeasurement（锚定计量地基）', () => {
   it('resolveGrowthMeasurement: explicit heuristic only, anchor otherwise (flipped default)', () => {
     expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'anchor' })).toBe('anchor');
     expect(resolveGrowthMeasurement({ ...BASE, growthMeasurement: 'heuristic' })).toBe('heuristic');

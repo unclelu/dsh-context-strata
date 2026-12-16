@@ -1,8 +1,8 @@
 /**
- * 投影 `sourceKind` 透传与升版（P1 设计 §4.1/§4.3 A3、§10.1）：
+ * 投影 `sourceKind` 透传与升版：
  * - adapter 从宿主消息 `source.kind` 透传到 CoreEvent（只透传不推断）；
  * - reducer 节点保留、buildSnapshot 块透传；同序列升版前后块边界/kind 逐位相同；
- * - PROJECTION_STATE_VERSION 升至 6（P1），P2 再升至 7（退休集合与台账 kind）；注册面 node schema 接受 sourceKind 可选字段。
+ * - PROJECTION_STATE_VERSION 升至 6，再升至 7（退休集合与台账 kind）；注册面 node schema 接受 sourceKind 可选字段。
  */
 import { describe, expect, it } from 'vitest';
 import { reduceEvents } from '../../src/core/projection.js';
@@ -42,7 +42,7 @@ describe('adapter 透传 sourceKind', () => {
   });
 });
 
-describe('投影/快照透传与升版不变性（A3）', () => {
+describe('投影/快照透传与升版不变性', () => {
   it('reduceEvents → buildSnapshot：nudge 节点块带 sourceKind，块边界/kind 与无 sourceKind 时逐位相同', () => {
     const withKind: CoreEvent[] = [
       { seq: 1, type: 'user/message', nodeKind: 'user', text: 'task' },

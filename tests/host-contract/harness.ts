@@ -1,5 +1,6 @@
 /**
- * Host-contract probe harness (Task 2 S1–S6 / Task 3 S7–S12, M1 Spike).
+ * Host-contract probe harness (transaction/surface/compaction probes and
+ * retrieval checks).
  *
  * Loads the installed DSH 0.3.0-rc.2 host packages by absolute file URL (the
  * project intentionally has no host dependencies in package.json) and
@@ -7,10 +8,12 @@
  * surface / compaction-engine surfaces. No real model is ever called:
  * summarizers are subclass stubs (createProbeEngine) or the native
  * summarize path wired to a recording fake llm (createSummarizerProbe,
- * S6/S9), and agent-stack probes (S5/S8/S9/S12) use a fake LlmRuntime
+ * for provider/model resolution probes), and agent-stack probes
+ * (delivery-point, PTC sub-call, dual-listener and section-registration
+ * checks) use a fake LlmRuntime
  * service (createAgentStack).
  *
- * Host root resolution (Task 10 hygiene, mirrors vitest.config.ts):
+ * Host root resolution (hygiene, mirrors vitest.config.ts):
  * generated tsconfig.host.json (scripts/gen-host-paths.mjs) first, then env
  * DSH_HOST_MODULES; both missing -> explicit throw. No machine-absolute
  * fallback remains (pnpm test/typecheck run the generator first).
@@ -216,7 +219,8 @@ export function appendExchange(
       turn: opts.turn,
       step: opts.step,
       // 真实宿主 assistant 消息 source 恒带 provider/model（createAssistantMessage）；
-      // 缺字段时 rc.1 compaction answered-route 折叠会空读崩溃（S6 实测）——保真补齐。
+      // 缺字段时 rc.1 compaction answered-route 折叠会空读崩溃（provider/model
+      // 取值探针实测）——保真补齐。
       message: {
         role: 'assistant', content: [{ type: 'text', text: opts.assistantText }],
         source: { kind: 'model', provider: opts.assistantProvider ?? PROBE_PROVIDER, model: opts.assistantModel ?? PROBE_MODEL },
@@ -275,13 +279,13 @@ export interface FourConnectedOptions {
   /**
    * 'native' mirrors dsh-compaction-basic: sourceEventSeqs =
    * [compaction/start seq, compaction/summary seq, ...shadowed].
-   * 'shadowed-only' carries only the shadowed seqs (design §9.3 spelling).
+   * 'shadowed-only' carries only the shadowed seqs (spelling).
    * Both are accepted by Session validation (probe-verified).
    */
   variant?: 'native' | 'shadowed-only';
 }
 
-/** Build the four-connected transaction inputs (design §8.1 / native region.ts spelling). */
+/** Build the four-connected transaction inputs (native region.ts spelling). */
 export function buildFourConnected(opts: FourConnectedOptions): AppendInput[] {
   const { host } = opts;
   const provider = opts.provider ?? PROBE_PROVIDER;
@@ -337,7 +341,7 @@ export function appendOurTransaction(
  * exactly two branches — turn/start ⇒ openTurn = turn, turn/end ⇒ closed.
  * tool/call is ignored (no branch), and the scan does NOT stop at
  * session/end-seed (the seed seq is only recorded for the lock check).
- * Review fix C1: the earlier tool/call-aware dual fold was a mislabel —
+ * The earlier tool/call-aware dual fold was a mislabel —
  * native has no tool/call branch (0.3.0-rc.1 region.ts 逐行核对一致）。
  */
 export function foldOpenTurn(events: readonly any[]): number | null {
@@ -389,7 +393,8 @@ export interface GatedResult {
 /**
  * Probe-side adapter gate mirroring the future strata writer: refuse to
  * open a second transaction while the folded lock is held. The host
- * Session.append itself performs NO lock check (S4b evidence), so this
+ * Session.append itself performs NO lock check (transaction-lock probe
+ * evidence), so this
  * gate is load-bearing.
  */
 export function appendOurTransactionGated(
@@ -464,9 +469,10 @@ export interface SummarizerProbeHandle {
  * Build an engine with the NATIVE summarize path intact (no subclass
  * override) wired to a fake llm whose `stream` records the exact options
  * the native summarizeWithLlm passes (lib/index.js:323) and returns a
- * fixed short summary. Used by S6 to measure the real target chain:
+ * fixed short summary. Used by the provider/model resolution probe to
+ * measure the real target chain:
  * config.summarizationProvider/Model ?? session.requestHeader().config
- * ?? agent.options — requestContext plays no part (review fix C2).
+ * ?? agent.options — requestContext plays no part.
  */
 export async function createSummarizerProbe(
   host: HostBundle,
@@ -525,9 +531,10 @@ export interface AgentStackOptions {
  * Stand up the real agent stack (sessionProjections, sessions,
  * systemPrompt, tools + executor, agents, agent-loop) with a fake
  * LlmRuntime service. The fake llm counts calls and records each
- * request's message texts; zero real inference. Used by S5 (native,
- * default reply), S8/S12 (ptc executor + scripted tool-call streams),
- * and S9 (native + scripted long replies).
+ * request's message texts; zero real inference. Used by the delivery-point
+ * checks (native, default reply), PTC sub-call and section-registration
+ * checks (ptc executor + scripted tool-call streams), and the
+ * dual-listener checks (native + scripted long replies).
  */
 export async function createAgentStack(host: HostBundle, opts: AgentStackOptions = {}): Promise<{
   ctx: any;
@@ -576,7 +583,7 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
     // TokenMeter._routeImagePricing calls ctx.get('llm')?.imageRequestPricing(...)
     // unguarded on the method: without it measure() throws inside the
     // native engine's pre-step listener and compaction silently never
-    // fires (S9 probe-verified). Text-only fake: no image pricing.
+    // fires (dual-listener probe-verified). Text-only fake: no image pricing.
     imageRequestPricing() { return undefined; }
     stream(options: AnyRecord) { return gen(options); }
   }
@@ -592,7 +599,8 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   await ctx.plugin(toolsMod.default ?? toolsMod.ToolsService);
   await ctx.plugin(agentMod.default ?? agentMod.AgentRegistry);
   await ctx.plugin(FakeLlm);
-  // TokenMeter resident (S9's native engine injects it; harmless elsewhere).
+  // TokenMeter resident (the dual-listener checks' native engine injects
+  // it; harmless elsewhere).
   await ctx.plugin(host.TokenMeter);
   let ptcMod: any;
   if (opts.executor === 'ptc') {
@@ -611,7 +619,7 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   }
   await ctx.plugin(loopMod.default ?? loopMod.AgentLoop);
 
-  const id = host.SessionId(`${opts.label ?? 'probe-s5'}-${Date.now()}`);
+  const id = host.SessionId(`${opts.label ?? 'probe-delivery'}-${Date.now()}`);
   const agent = await ctx.agentLoop.create(id, { provider: PROBE_PROVIDER, model: PROBE_MODEL }, {});
   if (ptcMod !== undefined) ptcMod.apply(agent.ctx, {});
   const dispose = async () => {
@@ -650,7 +658,8 @@ export function makeProbeToolDef(
 
 /**
  * Bare ctx with the projection registry + TokenMeter plugin awaited
- * (S10 proper meter face). Unlike createProbeEngine (which constructs
+ * (pressure-signal probe's proper meter face). Unlike createProbeEngine
+ * (which constructs
  * TokenMeter directly on a ctx without a registry), this mounts the
  * registry first so TokenMeter.init can register its units and both
  * measure() and contextPressure() answer from real projection state.

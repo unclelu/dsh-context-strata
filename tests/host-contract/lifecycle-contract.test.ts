@@ -1,15 +1,14 @@
 /**
- * Task 8 真栈契约 — `context_retire` / `context_rewrite` 生命周期事务四连
- * （spec §9.2/§10.1/§12 R1；计划 Task 8 Step 1 清单）。FakeLlm 真栈，零真实模型调用。
+ * 真栈契约 — `context_retire` / `context_rewrite` 生命周期事务四连。FakeLlm 真栈，零真实模型调用。
  *
  * 建史法复用 compress-smoke.test.ts（stage 表 + 生成期实时快照挑块）与
  * ptc-compress.test.ts（PTC executor 子调用面）。逐条：
  * - retire 真栈四连：真 compress 落盘的检查点块经 retire 后表面该位置成指针
  *   检查点（post tokens < pre tokens，差值与回执 netTokens 同量级断言、不写
  *   等式）；按指针 refs 与原摘要两层 hN 经 `context_retrieve` 工具逐字取回；
- *   restore 后文本与原摘要一致（剥索引行比较）且可再 retire（G-P2-3 闭环）。
- *   **本例即 spec §12 R1 短指针探针**：指针文本设计 ≥50 字符，宿主落盘面若另有
- *   最小长度/形态校验，此例首跑即暴露，按 §12 R1 改指针加固定说明句并在此登记
+ *   restore 后文本与原摘要一致（剥索引行比较）且可再 retire（闭环）。
+ *   **本例即短指针探针**：指针文本设计 ≥50 字符，宿主落盘面若另有
+ *   最小长度/形态校验，此例首跑即暴露，按短指针口径改指针加固定说明句并在此登记
  *   更正（缺省形态见 txbuilder buildRetirePointerText）。
  * - rewrite 最新检查点成功（最新块无 compress 面可达，生命周期面放行）。
  * - 经 adapter 真快照读 `compressTransactions[].kind` 四类逐值相等——四类事务
@@ -130,7 +129,7 @@ async function driveAsks(agent: any, host: HostBundle, count: number): Promise<v
   }
 }
 
-describe('P2 lifecycle contract (FakeLlm real stack, zero real model calls)', () => {
+describe('Checkpoint lifecycle contract (FakeLlm real stack, zero real model calls)', () => {
   it('retire 真栈四连：指针落盘 + 两层 hN 取回 + restore 一致 + 可再 retire（R1 短指针探针）', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {

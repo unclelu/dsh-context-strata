@@ -1,5 +1,5 @@
 /**
- * 层 A：共享块级判据（P1 设计 §3/§4.1）。
+ * 层 A：共享块级判据。
  *
  * 单一口径：保护分级（`classifyProtection`/`computeProtectedBlocks`，原在
  * render.ts）、配对助手（原在 gates.ts）、逐块事实（`assessSurface`）全部
@@ -8,8 +8,8 @@
  * gates 从这里取 tiers 与配对助手，候选规划（candidates.ts）从这里取
  * 逐块事实；任何反向 import 都是缺陷。
  *
- * `classifyProtection` 的判定逻辑自 render.ts 原样迁入（不变量 A2：对同一
- * 快照逐位相同，由保护分级既有测试矩阵对拍锁定）。
+ * `classifyProtection` 的判定逻辑自 render.ts 原样迁入（一致性约束：对同一
+ * 快照逐位相同，由保护分级既有测试对拍锁定）。
  */
 import type { PluginConfig } from '../config.js';
 import { policyFor } from './standing-policy.js';
@@ -19,7 +19,7 @@ import type { LockState, Snapshot, SurfaceBlock, SurfaceBlockId } from './types.
 export const STRATA_NUDGE_SOURCE_KIND = 'strata-nudge';
 
 /**
- * G5 保护分级（2026-12-12 块引用身份化设计 B3 + standing 分级设计 §4.4）：
+ * 尾区保护分级（2026-12-12 块引用身份化 + standing 分级）：
  * 硬（`protect-all` standing / `latest-only` 键的最新块 / 最新检查点，`force`
  * 不可越）与软（最近 K 个非检查点非 standing 块，`force` 可越）。
  */
@@ -29,7 +29,7 @@ export interface ProtectionTiers {
   /** 软保护：最近 `preserveRecentBlocks` 个非检查点、非 standing 块。 */
   soft: ReadonlySet<SurfaceBlockId>;
   /**
-   * 被取代的 standing 块（`latest-only` 键的非最新块，standing 分级设计 §4.5）：
+   * 被取代的 standing 块（`latest-only` 键的非最新块）：
    * 既不在 `hard` 也不占 `soft` 名额——属**无保护**可压块，观测面单列一级标记。
    * 不进 `computeProtectedBlocks`（union 面仍是 hard ∪ soft）。
    */
@@ -55,11 +55,11 @@ export function classifyProtection(snapshot: Snapshot, config: PluginConfig): Pr
       break;
     }
   }
-  // 硬保护之二：standing 块按 key 分级（standing 分级设计 §4.4）。
+  // 硬保护之二：standing 块按 key 分级。
   // `latest-only` 键（登记表里已证实「producer 只认表面最新一份」的键）只保
   // surface 序最后一块；其余键（含表外、含 `:unknown`、含缺键）全部恒保。
   //
-  // 前提与引理（同 §4.3.6，勿删）：
+  // 前提与引理（勿删）：
   // 1) `segmentNodes` 对 standing 节点一律每节点自成一块，故 standing 块恒单节点、
   //    块键良定义（`buildSnapshot` 取块内首节点键）；
   // 2) append 单调 + replace 为保序连续 span ⇒ surface 上 standing 块的相对顺序
@@ -77,7 +77,7 @@ export function classifyProtection(snapshot: Snapshot, config: PluginConfig): Pr
     const key = block.standingKey;
     if (key !== undefined && policyFor(key) === 'latest-only') {
       if (lastByKey.get(key) === block.id) hard.add(block.id);
-      else superseded.add(block.id); // 被取代：可压，观测面单列第四级标记（§4.5）
+      else superseded.add(block.id); // 被取代：可压，观测面单列第四级标记
     } else {
       hard.add(block.id); // protect-all：表外 key、未验证 form、缺键一律恒保（fail-closed）
     }
@@ -99,7 +99,7 @@ export function classifyProtection(snapshot: Snapshot, config: PluginConfig): Pr
   return { hard, soft, waitFor, superseded };
 }
 
-/** G5 保护集（调用面兼容）：`classifyProtection` 的 hard ∪ soft。 */
+/** 尾区保护集（调用面兼容）：`classifyProtection` 的 hard ∪ soft。 */
 export function computeProtectedBlocks(
   snapshot: Snapshot,
   config: PluginConfig,
@@ -111,11 +111,11 @@ export function computeProtectedBlocks(
 }
 
 // ---------------------------------------------------------------------------
-// G1 配对视图助手（自 gates.ts 迁入，P1 §4.1）：`toolPairingBalanced*` 是
+// 边缘平衡配对视图助手（自 gates.ts 迁入）：`toolPairingBalanced*` 是
 // Snapshot 块表数据面上的近似镜像，仅在假设域内与宿主累计计数语义等价——
 // 盲区登记见 gates.ts 文件头（镜像域登记）。派生规则：assistant 块
 // seq[0]=caller、seq[1..]=其 tool-result，unknown 块 seq 为无主代理信号。
-// 重复 seq 无法唯一定义边缘，同样抛错——由 G1 捕获映射，不外泄。
+// 重复 seq 无法唯一定义边缘，同样抛错——由边缘平衡门捕获映射，不外泄。
 // ---------------------------------------------------------------------------
 
 export interface PairingEntry {
@@ -166,7 +166,7 @@ export function toolPairingBalancedAfter(seq: number, blocks: readonly SurfaceBl
 }
 
 // ---------------------------------------------------------------------------
-// 逐块事实（P1 §4.1）：保护分级 + 可压性 + 配对边界事实 + 候选保守化事实。
+// 逐块事实：保护分级 + 可压性 + 配对边界事实 + 候选保守化事实。
 // ---------------------------------------------------------------------------
 
 export type BlockProtectionTier = 'hard' | 'soft' | 'superseded' | 'none';
@@ -177,14 +177,14 @@ export interface BlockAssessment {
   /** 仅 soft：还需新增几个非检查点块才解除（沿用现公式）。 */
   waitFor?: number;
   /**
-   * 退休指针块（P2 §7.1）：块 `retired` 为真。退休块恒不可压——再圈进压缩只会
-   * 产生「指针的指针」；`compressibleTokens` 随之只计非退休量（P1 BelowFloor
+   * 退休指针块：块 `retired` 为真。退休块恒不可压——再圈进压缩只会
+   * 产生「指针的指针」；`compressibleTokens` 随之只计非退休量（BelowFloor
    * 三源文案以此总量为真值，口径与本式一致，见 candidates.ts 同步登记）。
    */
   retired: boolean;
-  /** 非 hard、非 soft、kind !== 'unknown'、非 retired（与 render 汇总口径一致，P2 收紧）。 */
+  /** 非 hard、非 soft、kind !== 'unknown'、非 retired（与 render 汇总口径一致，此为收紧后的口径）。 */
   compressible: boolean;
-  /** 以本块首 seq 为区间起点是否配对平衡（镜像域内对候选首块恒 true，见 §4.1 镜像域登记）。 */
+  /** 以本块首 seq 为区间起点是否配对平衡（镜像域内对候选首块恒 true，见 gates.ts 文件头镜像域登记）。 */
   pairBefore: boolean;
   /** 以本块末 seq 为区间终点是否配对平衡（镜像域内对候选末块恒 true）。 */
   pairAfter: boolean;
@@ -192,7 +192,7 @@ export interface BlockAssessment {
   singleSeqAssistant: boolean;
   /** 本块是插件自己的提醒（sourceKind === 'strata-nudge'）。 */
   isNudge: boolean;
-  /** 本块任一 seq 在 surface 上出现次数不为恰一次（G1 助手抛错域）。 */
+  /** 本块任一 seq 在 surface 上出现次数不为恰一次（边缘平衡助手抛错域）。 */
   ambiguous: boolean;
 }
 
@@ -203,7 +203,7 @@ export interface SurfaceAssessment {
   /** 可压块 token 总和（观测/日志用，不参与判定）。 */
   compressibleTokens: number;
   /**
-   * 源快照只读引用（P1 阶段 2 扩展）：候选自校验（assessRangeShape）与锁阻断
+   * 源快照只读引用（扩展）：候选自校验（assessRangeShape）与锁阻断
    * 派生都以它为据；planner 签名不带快照入参，评估结果即其持有者。
    */
   snapshot: Snapshot;

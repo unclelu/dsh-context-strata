@@ -1,6 +1,5 @@
 /**
- * 宿主计量面解析边界（2026-12-14 设计
- * docs/superpowers/specs/2026-12-14-measurement-parse-boundary-design.md）：
+ * 宿主计量面解析边界（2026-12-14）：
  * tokenMeter 返回值的唯一收窄点。adapter 五入口（estimateMessage /
  * contextPressure 窗口 / measure 校准 / measure 锚定 / contextPressure 压力比）
  * 全部经此解析，脏值在入口被归一为 `null` / `undefined`，不再穿透到核心层
@@ -33,7 +32,7 @@ export function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** parseTokenMeasurement 的收窄结果（§3 接口）：字段缺失即该派生量不可信。 */
+/** parseTokenMeasurement 的收窄结果：字段缺失即该派生量不可信。 */
 export interface ParsedMeasurement {
   totalTokens: number;
   logRevision: number | undefined;

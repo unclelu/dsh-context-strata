@@ -24,7 +24,7 @@ function snapshotOf(events: Parameters<typeof reduceEvents>[0], route?: { provid
   return buildSnapshot(reduceEvents(events), { stepTokens: mintStepTokens(123), contextWindow: 200000 }, route);
 }
 
-describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unknown', () => {
+describe('segmentation: node0, self-blocks, assistant+tool-result, unknown', () => {
   it('segments surface and history identically before any replace', () => {
     const snap = snapshotOf([
       makeSystem(0, t('sys')),
@@ -46,14 +46,14 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
       { id: 'b2', kind: 'assistant', seqs: [5], tokens: 2, tier: 0 },
       { id: 'b3', kind: 'developer', seqs: [6], tokens: 2, tier: 0 },
       { id: 'b4', kind: 'user', seqs: [7], tokens: 2, tier: 0 },
-      // P2 §6.2：检查点块新增 sourceSeqs/originHistoryIds 派生（其余块恒无此二字段）
+      // 检查点块新增 sourceSeqs/originHistoryIds 派生（其余块恒无此二字段）
       {
         id: 'b5', kind: 'checkpoint', seqs: [8], tokens: 0, tier: 1,
         sourceSeqs: [1, 2, 3, 4, 5, 6, 7],
         originHistoryIds: ['h0', 'h1', 'h2', 'h3', 'h4'],
       },
       { id: 'b6', kind: 'unknown', seqs: [9], tokens: 2, tier: 0 },
-      // unpaired tool-result: own unknown block (no-master signal preserved for G9, I1)
+      // unpaired tool-result: own unknown block (no-master signal preserved for the unknown-node gate)
       { id: 'b7', kind: 'unknown', seqs: [10], tokens: 2, tier: 0 },
     ]);
     // node0 is exempt: first block is the user at seq 1, not the system head
@@ -94,7 +94,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
   it('freezes snapshot blocks so consumers cannot mutate the shared read face', () => {
     // bridge entries/values cannot be frozen inside a Map; the ReadonlyMap
     // type is the constraint there (enforced by tsc) — every other
-    // reachable container must be frozen (M3)
+    // reachable container must be frozen
     const snap = buildSnapshot(
       reduceEvents([
         makeUser(1, t('u1')),
@@ -117,7 +117,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
     expect(Object.isFrozen(snap.bridge.get('b0'))).toBe(true);
   });
 
-  it('marks unclassifiable nodes kind=unknown so G9 can fail closed', () => {
+  it('marks unclassifiable nodes kind=unknown so the unknown-node gate can fail closed', () => {
     const snap = snapshotOf([makeUser(1, t('u1')), makeUnknown(2, t('x1'))]);
 
     expect(snap.surfaceBlocks[1]).toMatchObject({ kind: 'unknown', seqs: [2] });
@@ -125,7 +125,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
   });
 });
 
-describe('bridge: dual-view mapping (§5.1)', () => {
+describe('bridge: dual-view mapping', () => {
   it('is 1:1 while the surface is untouched', () => {
     const snap = snapshotOf([
       makeSystem(0, t('sys')),
@@ -181,7 +181,7 @@ describe('bridge: dual-view mapping (§5.1)', () => {
   });
 });
 
-describe('sourceEventSeqs full coverage (§5.2)', () => {
+describe('sourceEventSeqs full coverage', () => {
   it('shadowed-only spelling: filtered sourceEventSeqs and shadowed history seqs both equal the pre-replace span set exactly', () => {
     const pre = [
       makeUser(1, t('u1')),
@@ -232,7 +232,7 @@ describe('sourceEventSeqs full coverage (§5.2)', () => {
   });
 });
 
-describe('tier derivation (§5.4): checkpoint tier = 1 + max source history tier', () => {
+describe('tier derivation: checkpoint tier = 1 + max source history tier', () => {
   it('derives tier 1 for a checkpoint over originals, tier 2 when it re-compresses a checkpoint', () => {
     const snap = snapshotOf([
       makeUser(1, t('u1')),
@@ -248,7 +248,7 @@ describe('tier derivation (§5.4): checkpoint tier = 1 + max source history tier
     // native-spelling extras (seq 90) map to no history block and are ignored
     expect(hCk2).toMatchObject({ kind: 'checkpoint', tier: 2 });
     expect(snap.surfaceBlocks).toEqual([
-      // P2 §6.2/§6.3：来源含原生杂 seq 90（溯源忽略）、一代检查点 seq3 展开直达 h0/h1
+      // 来源含原生杂 seq 90（溯源忽略）、一代检查点 seq3 展开直达 h0/h1
       {
         id: 'b0', kind: 'checkpoint', seqs: [5], tokens: 2, tier: 2,
         sourceSeqs: [90, 3, 4],
@@ -317,11 +317,11 @@ describe('snapshot assembly: meter, route, lock, openTurn, generation', () => {
 });
 
 /**
- * standing key 拷贝到 SurfaceBlock（standing 分级设计 §4.3.3，评审 B1）：
+ * standing key 拷贝到 SurfaceBlock：
  * surfaceBlocks 原只拷 kind/seqs/tokens/tier 且快照深冻结——漏这步则派生点读不到
  * 任何 key，全部落 protect-all，功能静默不生效而测试可能假绿。
  */
-describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
+describe('standing key 拷贝到 SurfaceBlock', () => {
   it('buildSnapshot 逐块拷贝 standingKey；非 standing 块不带该字段', () => {
     const snap = snapshotOf([
       makeUser(1, t('u1')),
@@ -341,7 +341,7 @@ describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
     expect(Object.isFrozen(snap.surfaceBlocks[1])).toBe(true);
   });
 
-  it('矩阵 7：快照侧 key 与 fold 侧逐块相等（堵「两处各拼一份」）', () => {
+  it('快照侧 key 与 fold 侧逐块相等（堵「两处各拼一份」）', () => {
     const state = reduceEvents([
       makeSystem(0, t('sys')),
       makeStanding(1, t('s1'), 'runtime-context:snapshot'),
@@ -368,10 +368,10 @@ describe('standing key 拷贝到 SurfaceBlock（§4.3.3）', () => {
 });
 
 /**
- * P2 快照派生（spec §6.2/§6.3）：检查点块携带 retired/sourceSeqs/originHistoryIds；
+ * 快照派生：检查点块携带 retired/sourceSeqs/originHistoryIds；
  * 溯源传递展开直达原文层（中间检查点层不入集）；损坏来源不挂死、命中上限整字段省略。
  */
-describe('P2 checkpoint derived fields & transitive origins (§6.2/§6.3)', () => {
+describe('Checkpoint derived fields & transitive origins', () => {
   const threeGenerations = () => [
     makeSystem(0, t('sys')),
     makeUser(1, t('u1')),

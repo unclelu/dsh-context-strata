@@ -1,9 +1,9 @@
 /**
- * Snapshot 构建（设计 §4.2、§5.1、§5.4；Task 4）。
+ * Snapshot 构建。
  *
- * `ProjectionState` → 不可变 `Snapshot`：双块表分段（§5.1 同一规则两视图）、
- * 检查点 tier 派生（§5.4）、surface↔history 桥（seq 重叠派生）。
- * 尾区保护标记不在此派生——按 brief 由 scheduler/gates 消费快照另行计算。
+ * `ProjectionState` → 不可变 `Snapshot`：双块表分段（同一规则两视图）、
+ * 检查点 tier 派生、surface↔history 桥（seq 重叠派生）。
+ * 尾区保护标记不在此派生——由 scheduler/gates 消费快照另行计算。
  */
 import {
   iterChunks,
@@ -30,12 +30,12 @@ export interface MeterSnapshot {
 }
 
 /**
- * §5.1 分段规则在 `projection.ts` 的 `segmentNodes`（单源，Task 9 下沉）：
+ * 分段规则在 `projection.ts` 的 `segmentNodes`（单源）：
  * snapshot 双视图与 `buildSideMap` 共用同一实现，hN 编号恒一致。
  */
 
 /**
- * §5.4 tier 派生：检查点块 tier = 1 + 其 `sourceEventSeqs` 对应 history 块的
+ * tier 派生：检查点块 tier = 1 + 其 `sourceEventSeqs` 对应 history 块的
  * 最高 tier（无对应块时最高 tier 记 0，即 tier 1）；非检查点块 tier 恒 0。
  * `seqTier` 是 history 侧已算出的 seq→tier 表（按 append 序逐块推进，
  * source 只会指向更早的块；指向不存在 seq 的来源——如原生拼写里的事务
@@ -57,14 +57,14 @@ function checkpointTier(
   return max + 1;
 }
 
-/** 传递溯源展开的步数上限（单块口径，P2 §6.3：定值在此，命中整字段省略不截断）。 */
+/** 传递溯源展开的步数上限（单块口径：定值在此，命中整字段省略不截断）。 */
 export const ORIGIN_EXPANSION_MAX_STEPS = 10000;
 
-/** 传递溯源展开的条目上限（单块口径，P2 §6.3）。 */
+/** 传递溯源展开的条目上限（单块口径）。 */
 export const ORIGIN_EXPANSION_MAX_ENTRIES = 2048;
 
 /**
- * 传递溯源展开（P2 §6.3）：从来源 seq 出发，沿 `checkpointSources` 逐层展开
+ * 传递溯源展开：从来源 seq 出发，沿 `checkpointSources` 逐层展开
  * 检查点块（层本身不入集），直达非检查点 history 块；按 history 序返回
  * （可能为空数组）。映射不存在的 seq 忽略（原生拼写杂 seq）；visited 防环
  * （自环/多代成环的损坏来源只在单次展开内去重，不挂死）。每 seq 至多处理
@@ -157,7 +157,7 @@ export function buildSnapshot(
   const retiredSet = new Set(state.retiredCheckpointSeqs);
   const surfaceBlocks: SurfaceBlock[] = surfaceSegments.map((seg, i) => {
     const node = seg.nodes[0];
-    // 检查点块三派生（P2 §6.2）：来源并集、退休标记、传递溯源（命中上限整字段省略）
+    // 检查点块三派生：来源并集、退休标记、传递溯源（命中上限整字段省略）
     const isCheckpoint = seg.kind === 'checkpoint';
     const sourceSeqs: number[] = [];
     if (isCheckpoint) {
@@ -182,12 +182,12 @@ export function buildSnapshot(
       tier: seg.kind === 'checkpoint'
         ? checkpointTier(seg, state.checkpointSources, seqTier)
         : 0,
-      // standing 分组键（§4.3.3，评审 B1）：segmentNodes 保证 standing 块恒单节点，
+      // standing 分组键：segmentNodes 保证 standing 块恒单节点，
       // 故取首节点即块键；漏这一步派生点读不到 key、策略静默退化为全保。
       ...(seg.kind === 'standing' && node?.standingKey !== undefined
         ? { standingKey: node.standingKey }
         : {}),
-      // sourceKind 透传（P1 §4.1）：取块首节点（standing 同纪律的逐块拷贝位）；
+      // sourceKind 透传：取块首节点（standing 同纪律的逐块拷贝位）；
       // 缺失保持省略，消费方按普通块处理（不推断）。
       ...(node?.sourceKind !== undefined ? { sourceKind: node.sourceKind } : {}),
       ...(isCheckpoint && seg.nodes.some((n) => retiredSet.has(n.seq)) ? { retired: true } : {}),
@@ -228,7 +228,7 @@ export function buildSnapshot(
         : {}),
     },
     openTurn: state.openTurn,
-    // M-1/I-2 计数与事务台账：值拷贝透传，冻结于下方收尾段（Task 6）
+    // 计数与事务台账：值拷贝透传，冻结于下方收尾段
     counts: {
       modelStepsCompleted: state.modelStepsCompleted,
       compressCompleted: state.compressCompleted,
@@ -238,7 +238,7 @@ export function buildSnapshot(
     compressTransactions: state.compressTransactions.map((t) => ({
       compactionId: t.compactionId,
       origin: t.origin,
-      // P2 §9.2（I-1）：kind 必须随快照拷贝——漏拷则台账静默读不到种类
+      // kind 必须随快照拷贝——漏拷则台账静默读不到种类
       ...(t.kind !== undefined ? { kind: t.kind } : {}),
       shadowedSeqs: [...t.shadowedSeqs],
       ...(t.shadowedTokenCount !== undefined ? { shadowedTokenCount: t.shadowedTokenCount } : {}),

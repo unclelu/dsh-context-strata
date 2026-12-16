@@ -1,5 +1,5 @@
 /**
- * B7 判定日志（P1 设计 §6.5）：`decide` 每步恒有 `reason`（优先级表）、
+ * 判定日志：`decide` 每步恒有 `reason`（优先级表）、
  * `threshold` 按路径分列（早返回四路径无值）、日志侧表 cap 120 且不进
  * SessionRuntime、status 经 `nudgeLog:true` 渲染最近 5 条。
  */
@@ -51,7 +51,7 @@ function snap(stepTokens: number, contextWindow?: number): Snapshot {
 
 const rt = (): SessionRuntime => createSessionRuntime(BASE, mintStepTokens(1000), 0);
 
-describe('decide reason 出口优先级（§6.5）', () => {
+describe('decide reason 出口优先级', () => {
   it('disabled：整轮不发，runtime 同引用透传', () => {
     const r0 = rt();
     const r = decide(snap(5000), r0, { ...BASE, enabled: false }, 20, { pressureRatio: 0.99 });
@@ -113,7 +113,7 @@ describe('decide reason 出口优先级（§6.5）', () => {
     expect(r.growthTokens).toBe(200);
   });
 
-  it('emitted-emergency：threshold 在紧急早返回路径无值（§6.1 注）', () => {
+  it('emitted-emergency：threshold 在紧急早返回路径无值', () => {
     const r = decide(snap(1200), rt(), BASE, 20, { pressureRatio: 0.99 });
     expect(r.decision).toBe('emergency');
     expect(r.reason).toBe('emitted-emergency');
@@ -158,7 +158,7 @@ function entry(step: number, patch: Partial<NudgeLogEntry> = {}): NudgeLogEntry 
   };
 }
 
-describe('B2 收益下限与锁阻断（P1 §6.2，阶段 3）', () => {
+describe('收益下限与锁阻断', () => {
   it('对照臂：增长达标时 candidates 缺省照常 emitted、达下限线 emitted、低于线 insufficient', () => {
     const bare = decide(snap(1200), rt(), BASE, 20, {});
     expect(bare.decision).toBe('regular');
@@ -175,7 +175,7 @@ describe('B2 收益下限与锁阻断（P1 §6.2，阶段 3）', () => {
     expect(below.newRuntime.stepBaselineTokens).toBe(1000);
   });
 
-  it('零候选抑制；紧急档不受 B2 约束；自定义/非法下限经 resolveTokenFloor 净化', () => {
+  it('零候选抑制；紧急档不受收益下限约束；自定义/非法下限经 resolveTokenFloor 净化', () => {
     const zero = decide(snap(1200), rt(), BASE, 20, { candidates: { tokens: 0, count: 0 } });
     expect(zero.reason).toBe('insufficient-candidates');
     const emerg = decide(snap(1200), rt(), BASE, 20, {
@@ -215,7 +215,7 @@ describe('B2 收益下限与锁阻断（P1 §6.2，阶段 3）', () => {
   });
 });
 
-describe('NudgeLogStore 侧表（§6.5：cap 120、会话隔离、不进 runtime）', () => {
+describe('NudgeLogStore 侧表（cap 120、会话隔离、不进 runtime）', () => {
   it('超 cap 删最旧：130 条后只剩最近 120 条', () => {
     const store = new NudgeLogStore();
     for (let i = 0; i < 130; i++) store.append('s1', entry(i));
@@ -247,7 +247,7 @@ describe('NudgeLogStore 侧表（§6.5：cap 120、会话隔离、不进 runtime
   });
 });
 
-describe('renderStatus nudgeLog 渲染（§6.5 暴露面）', () => {
+describe('renderStatus nudgeLog 渲染（暴露面）', () => {
   const entries = Array.from({ length: 7 }, (_, i) => entry(i + 1, { planStatus: 'ok' }));
 
   it('传入 entries 时只列最近 5 条且单行含 lastNudgeStep/baseline/reason/planStatus', () => {

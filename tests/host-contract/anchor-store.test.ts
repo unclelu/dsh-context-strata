@@ -1,5 +1,5 @@
 /**
- * AnchorStore 契约测试（锚定状态持久化设计 §7.1 第 1/2/5/6 条）：
+ * AnchorStore 契约测试：
  * 用**真**宿主 storage 服务 + json 后端（从安装路径动态加载，项目不引
  * 宿主依赖）验证单元描述符合法、per-record roundtrip、并发写不丢、
  * NaN↔null 编码、坏记录/版本不符丢弃、服务缺失降级与 dispose flush。
@@ -262,7 +262,7 @@ describe('快照纯函数（捕获/还原/守卫）', () => {
   });
 });
 
-describe('AnchorStore 只缓存成功（2026-12-16 审计 F-02）', () => {
+describe('AnchorStore 只缓存成功', () => {
   /** 伪造 storage hub：open 行为可注入计数，loadAll 返回一条真快照记录。 */
   function fakeCtx(open: () => Promise<unknown>) {
     return {
