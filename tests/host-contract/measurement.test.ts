@@ -4,7 +4,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  parseContextPressure,
   parseContextWindow,
   parseEstimateTokens,
   parseTokenMeasurement,
@@ -125,21 +124,7 @@ describe('parseTokenMeasurement: kind 归一与组装门序', () => {
   });
 });
 
-describe('parseContextPressure / parseContextWindow', () => {
-  it('pressure 两字段 finite 门：任一缺失/非有限/异型 → undefined', () => {
-    expect(parseContextPressure({ pressureTokens: 50, contextWindow: 100 }))
-      .toEqual({ pressureTokens: 50, contextWindow: 100 });
-    for (const bad of [
-      { pressureTokens: Number.NaN, contextWindow: 100 },
-      { pressureTokens: 50 },
-      { contextWindow: 100 },
-      { pressureTokens: '50', contextWindow: 100 },
-      null, undefined, 42,
-    ]) {
-      expect(parseContextPressure(bad)).toBeUndefined();
-    }
-  });
-
+describe('parseContextWindow', () => {
   it('window 单字段门：pressureTokens 缺失/脏不影响 contextWindow 可用', () => {
     expect(parseContextWindow({ contextWindow: 200_000 })).toBe(200_000);
     expect(parseContextWindow({ pressureTokens: Number.NaN, contextWindow: 200_000 })).toBe(200_000);

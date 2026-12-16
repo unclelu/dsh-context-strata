@@ -1,6 +1,6 @@
 /**
  * 配置归一单一入口（2026-12-16 审计）：宿主配置面未类型化，展开覆盖
- * 语义下 NaN/负数/百分号误填会造成永久静默、紧急连发或软保护关闭。
+ * 语义下 NaN/负数/非正下限误填会造成永久静默或软保护关闭。
  * `normalizePluginConfig` 是装配点唯一归一面：逐键按合法域净化，
  * 非法回默认值，合法值（含 0 合法的计数键）原样保留，未知键丢弃。
  */
@@ -16,9 +16,15 @@ describe('normalizePluginConfig 非对象输入回全默认值', () => {
 
   it('空对象 → 默认值；合法部分覆盖保留', () => {
     expect(normalizePluginConfig({})).toEqual({ ...DEFAULT_PLUGIN_CONFIG });
-    const out = normalizePluginConfig({ growthTokens: 12345, emergencyPct: 0.8 });
+    const out = normalizePluginConfig({ growthTokens: 12345 });
     expect(out.growthTokens).toBe(12345);
-    expect(out.emergencyPct).toBe(0.8);
+  });
+
+  it('独立紧急档已删除：输出不含 emergencyPct，旧配置键被忽略', () => {
+    expect('emergencyPct' in DEFAULT_PLUGIN_CONFIG).toBe(false);
+    const out = normalizePluginConfig({ growthTokens: 12345, emergencyPct: 0.8 } as never);
+    expect(out.growthTokens).toBe(12345);
+    expect('emergencyPct' in out).toBe(false);
   });
 });
 
@@ -28,15 +34,6 @@ describe('normalizePluginConfig 数值键合法域', () => {
       expect(normalizePluginConfig({ growthTokens: bad as never }).growthTokens).toBe(50000);
     }
     expect(normalizePluginConfig({ growthTokens: 1 }).growthTokens).toBe(1);
-  });
-
-  it('emergencyPct：[0,1] 外回默认（95 的百分号误填不得关掉紧急档；0 = 知压力即紧急，合法）', () => {
-    for (const bad of [-0.5, 1.5, 95, Number.NaN]) {
-      expect(normalizePluginConfig({ emergencyPct: bad }).emergencyPct).toBe(0.95);
-    }
-    expect(normalizePluginConfig({ emergencyPct: 1 }).emergencyPct).toBe(1);
-    expect(normalizePluginConfig({ emergencyPct: 0 }).emergencyPct).toBe(0);
-    expect(normalizePluginConfig({ emergencyPct: 0.5 }).emergencyPct).toBe(0.5);
   });
 
   it('计数键（preserveRecentBlocks/nudgeCooldownSteps/deferThreshold/maxDeferBackoff）：负数/非有限回默认，0 与小数取整保留', () => {

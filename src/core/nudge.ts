@@ -33,14 +33,13 @@ export const DIRECTIVE_STREAK_THRESHOLD = 2;
 
 /**
  * intent 分级（固定规则）：
- * - 紧急档 → `directive`；
  * - 常规档 ∧（`newRuntime.defer.streak ≥ DIRECTIVE_STREAK_THRESHOLD(2)` ∨ 入口 pending 未响应）
  *   → `directive`（已在升级线上，不再允许「随便忽略」）；
  * - 其余 → `advisory`。
  * streak 统一取 newRuntime（与渲染 streak 同源，避免同句口吻自相矛盾）；
  * pending 未响应取入口口径（见 NudgeSignals.pendingUnresponded 说明），
- * 该分支在默认冷却（5 步）下不可达、仅 `nudgeCooldownSteps ≤ 1` 或紧急
- * 连发时可达——决策表用例显式覆盖（tests/core/nudge.test.ts）。
+ * 该分支在默认冷却（5 步）下不可达、仅 `nudgeCooldownSteps ≤ 1` 时可达——
+ * 决策表用例显式覆盖（tests/core/nudge.test.ts）。
  */
 export function classifyIntent(
   decision: NudgeDecision,
@@ -48,9 +47,6 @@ export function classifyIntent(
   config: PluginConfig,
   signals: NudgeSignals,
 ): { intent: NudgeIntent; reasons: string[] } {
-  if (decision === 'emergency') {
-    return { intent: 'directive', reasons: ['emergency'] };
-  }
   if (decision === 'regular') {
     const reasons: string[] = [];
     if (newRuntime.defer.streak >= DIRECTIVE_STREAK_THRESHOLD) reasons.push('streak');

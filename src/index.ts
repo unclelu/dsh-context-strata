@@ -10,7 +10,7 @@
  *    （存量历史不回溯记 defer）；
  * 4. 投递步排除：deferSkipArmed 时从本次模型步增量扣除 1（投递落点：
  *    pre-step 投递次步可见，投递步自身完成不记 defer）；臂只在
- *    「无 pending 在途 → 本次发出」时置位，重复投递不叠加（保紧急档持续高压连带登记口径）；
+ *    「无 pending 在途 → 本次发出」时置位，重复投递不叠加；
  * 5. decide 发出时以 calibrate 快照渲染（校准口径），构造 strata-nudge
  *    消息经 adapter.injectNudge 投递；恒 `return next(payload)`。
  *
@@ -249,9 +249,8 @@ export async function installStrata(
         : plan.totalCount === 0
           ? 'empty'
           : 'ok';
-    const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, emergencySuppressed, anchorBuilding } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, {
+    const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, anchorBuilding } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, {
       increments,
-      pressureRatio: adapter.pressureRatio(session),
       anchorSample,
       ...(plan !== undefined ? { candidates: { tokens: plan.totalTokens, count: plan.totalCount } } : {}),
       ...(planStatus !== undefined ? { planStatus } : {}),
@@ -281,7 +280,6 @@ export async function installStrata(
       ...(triggerGrowth !== undefined ? { growth: triggerGrowth } : {}),
       ...(threshold !== undefined ? { threshold } : {}),
       ...(intent !== undefined ? { intent } : {}),
-      ...(emergencySuppressed === true ? { emergencySuppressed: true } : {}),
       ...(anchorBuilding === true ? { anchorBuilding: true } : {}),
       ...(plan !== undefined ? { candidateTokens: plan.totalTokens, candidateCount: plan.totalCount } : {}),
       ...(planStatus !== undefined ? { planStatus } : {}),

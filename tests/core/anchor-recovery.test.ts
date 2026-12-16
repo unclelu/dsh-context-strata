@@ -25,7 +25,6 @@ const CONFIG: PluginConfig = Object.freeze({
   enabled: true,
   growthTokens: 50_000,
   growthMeasurement: 'anchor',
-  emergencyPct: 0.95,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,
   deferThreshold: 3,
@@ -68,7 +67,6 @@ function preRestartRuntime(over: Partial<Omit<SessionRuntime, 'stepBaselineToken
   const { stepBaselineTokens = 20_500, ...rest } = over;
   return {
     stepBaselineTokens: mintStepTokens(stepBaselineTokens),
-    emergencySuppressArmed: false,
     lastNudgeStep: 3,
     defer: { streak: 0 },
     configSnapshot: CONFIG,

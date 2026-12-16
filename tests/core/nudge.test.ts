@@ -1,5 +1,5 @@
 /**
- * 分级：intent 决策表（紧急档/streak 达阈值/入口 pending
+ * 分级：intent 决策表（streak 达阈值/入口 pending
  * 未响应——后者须显式 `nudgeCooldownSteps: 1` 用例锁定可达性）与
  * （turn 阶段行已于 2026-12-14 删除——判据几乎恒判 tool-loop、信号无价值，
  * 其用例随功能一并删除。）
@@ -27,12 +27,6 @@ const rtWith = (patch: Partial<SessionRuntime>): SessionRuntime => ({
 });
 
 describe('classifyIntent 决策表', () => {
-  it('紧急档 → directive', () => {
-    const r = classifyIntent('emergency', rtWith({}), BASE, signals());
-    expect(r.intent).toBe('directive');
-    expect(r.reasons).toContain('emergency');
-  });
-
   it('常规档 ∧ newRuntime.streak ≥ deferThreshold → directive', () => {
     const rt = rtWith({ defer: { streak: 3 } });
     const r = classifyIntent('regular', rt, BASE, signals());

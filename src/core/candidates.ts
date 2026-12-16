@@ -10,7 +10,7 @@
  *
  * 纯函数：只读 assessment 与 config，不读时钟/随机数/宿主面。
  * `bestEffort` 为全部极大段（过滤下限之前、终点保守化之后）的 tokens argmax，
- * 供紧急档使用；与 listed 截断无关。
+ * 与 listed 截断无关。
  */
 import { resolveTokenFloor, type PluginConfig } from '../config.js';
 import {
@@ -84,7 +84,7 @@ export interface CandidatePlan {
   listed: CandidateRange[];
   /** ranges 中未列出的个数（cap 提示用）。 */
   overflowCount: number;
-  /** 全部极大段（过滤下限之前）tokens 最大者；无段时 undefined（紧急档用）。 */
+  /** 全部极大段（过滤下限之前）tokens 最大者；无段时 undefined。 */
   bestEffort?: CandidateRange;
   /** listed 之和（判定输入）。 */
   totalTokens: number;

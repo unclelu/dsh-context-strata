@@ -81,7 +81,6 @@ import {
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
 import { createWarnOnce } from './warn-once.js';
 import {
-  parseContextPressure,
   parseContextWindow,
   parseEstimateTokens,
   parseTokenMeasurement,
@@ -627,25 +626,6 @@ export class HostAdapter {
       return sample;
     } catch {
       return null;
-    }
-  }
-
-  /**
-   * 最近请求压力比（紧急档信号源）：以投影读 `contextPressure()`
-   * 算 `pressureTokens / contextWindow`。缺配/无窗/无样本/非有限负值/
-   * `contextPressure()` 抛错一律 `undefined`（调用方据此关紧急档走常规档）。
-   * 样本为最近一次请求口径，compress 后不回落（陈旧性由核心层抑制窗处置）。
-   */
-  pressureRatio(session: Session): number | undefined {
-    try {
-      const meter = this.#tokenMeter;
-      if (typeof meter?.contextPressure !== 'function') return undefined;
-      const pressure = parseContextPressure(meter.contextPressure(session));
-      if (pressure === undefined) return undefined;
-      if (pressure.pressureTokens < 0 || pressure.contextWindow <= 0) return undefined;
-      return pressure.pressureTokens / pressure.contextWindow;
-    } catch {
-      return undefined;
     }
   }
 

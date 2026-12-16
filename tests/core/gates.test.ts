@@ -67,7 +67,6 @@ const cfg = (patch: Partial<PluginConfig> = {}): PluginConfig => ({
 const BASE: PluginConfig = {
   enabled: true,
   growthTokens: 50000,
-  emergencyPct: 0.95,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,
   deferThreshold: 3,

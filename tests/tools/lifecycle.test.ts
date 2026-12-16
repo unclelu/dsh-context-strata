@@ -718,7 +718,7 @@ describe('context_rewrite：整调用失败通道（三列恒空）', () => {
 // ---------------------------------------------------------------------------
 
 describe('lifecycle 落盘计数 → decide 插件 compress 消费分支', () => {
-  it('retire 落盘 1 笔 → 差分 compressCompleted=1 → 清 streak/pending、arm 抑制窗、重锚基线', async () => {
+  it('retire 落盘 1 笔 → 差分 compressCompleted=1 → 清 streak/pending、重锚基线', async () => {
     const adapter = new FakeAdapter();
     adapter.snapshots = [toolSnap(), postSnapSingle()];
     const { tool } = makeTool(adapter);
@@ -754,7 +754,6 @@ describe('lifecycle 落盘计数 → decide 插件 compress 消费分支', () =>
     const consumed = decide(post, runtime, config, 11, { increments });
     expect(consumed.newRuntime.defer.streak).toBe(0);
     expect(consumed.newRuntime.defer.pending).toBeUndefined();
-    expect(consumed.newRuntime.emergencySuppressArmed).toBe(true);
     expect(consumed.newRuntime.stepBaselineTokens).toBe(post.meter.stepTokens);
 
     // 判别力对照：同运行时零增量不得误清（消费确由差分触发而非 decide 恒清）。

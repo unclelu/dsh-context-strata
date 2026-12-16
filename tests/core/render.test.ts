@@ -1,10 +1,9 @@
 /**
- * 红测 — 纯渲染（nudge 两档文案、context_status 全字段）。
+ * 红测 — 纯渲染（nudge 提醒文案、context_status 全字段）。
  *
  * renderNudgeList(snapshot, config, opts)：
- * - 常规档须含：当前压力、可压块区间清单（surface 块号 + 每块 token 量 + 保护标记）、
- *   「用一次 context_compress 批量提交」要点；
- * - 紧急档须含：触顶警示行 + 收益最大区间前置（出现在清单之前）+ 全量清单。
+ * - 提醒须含：当前压力总量（不含窗口占比）、可压块区间清单（surface 块号 +
+ *   每块 token 量 + 保护标记）、「用一次 context_compress 批量提交」要点。
  * renderStatus(snapshot, runtime, config, opts)：全字段——压力/窗口、距下次
  * nudge 增长量（阈值恒为基数，无倍数显示）、defer 计数、块表概要、最近压缩事务、锁状态；
  * 缺失标 `unknown`，含 orphan 显示。
@@ -219,7 +218,7 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(en).not.toContain('session start');
   });
 
-  it('含当前压力总量，但不含窗口与占比（常规档按增长量触发）', () => {
+  it('含当前压力总量，但不含窗口与占比（按增长量触发）', () => {
     expect(text).toContain('5000');
     expect(text).not.toContain('200000');
     expect(text).not.toContain('%');
@@ -255,36 +254,6 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(zh).toContain('候选区间');
     expect(zh).toContain('硬保护');
     expect(zh).toContain('b1');
-  });
-});
-
-describe('renderNudgeList emergency tier (紧急档)', () => {
-  it('触顶警示首行 + 候选清单（含最大段全段区间）+ 生效提示收尾', () => {
-    // b0 小、b1 巨大(user 长文本)、b2 中；preserve=0 不保护尾区以便 b1 成最大收益
-    const state = reduceEvents([
-      makeSystem(0, 'sys!'),
-      makeUser(1, 'tiny'),
-      makeUser(2, 'huge-block '.repeat(40)), // 440 chars -> 110
-      makeUser(3, 'mid-size '.repeat(10)), // 90 -> 23
-    ]);
-    const snap = buildSnapshot(state, {
-      stepTokens: mintStepTokens(96000),
-      calibrateTokens: mintCalibrateTokens(96000),
-      contextWindow: 100000,
-    });
-    const cfg = { ...CONFIG, preserveRecentBlocks: 0, minCandidateTokens: 1 };
-    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en', plan: planOf(snap, cfg) });
-    const lines = text.split('\n');
-
-    // 首行触顶语（事实句，不再命令式：「继续工作前需要先压缩」）
-    expect(lines[0].toLowerCase()).toMatch(/touch|about to|exhaust|即将触顶|触顶/);
-    // 三块连续可压成一段候选（134 tokens），候选行在生效提示之前
-    expect(text).toContain('Candidate ranges');
-    const candIdx = lines.findIndex((l) => l.includes('b0..b2'));
-    expect(candIdx).toBeGreaterThanOrEqual(0);
-    expect(lines[candIdx]).toContain('134');
-    const effIdx = lines.findIndex((l) => l.includes('takes effect from the next step'));
-    expect(effIdx).toBeGreaterThan(candIdx);
   });
 });
 
@@ -536,16 +505,16 @@ describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () 
   });
 
   it('无候选三源：评估失败 / 全低于下限 / 真无候选 各自成句', () => {
-    const failed = renderNudgeList(snap, cfg1, { decision: 'emergency', locale: 'zh' });
+    const failed = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'zh' });
     expect(failed).toContain('候选评估失败');
     const below = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, {
-      decision: 'emergency', locale: 'zh',
+      decision: 'regular', locale: 'zh',
       plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 1 }),
     });
     expect(below).toContain('低于单区间下限');
     expect(below).toContain('可压总量约 12 tokens');
     const none = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 99 }, {
-      decision: 'emergency', locale: 'zh',
+      decision: 'regular', locale: 'zh',
       plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 99 }),
     });
     expect(none).toContain('当前无可压候选');
@@ -600,7 +569,7 @@ describe('renderNudgeList 检查点处置建议行', () => {
     const [onlyId] = checkpointIds(snap);
     const cfg = { ...CONFIG, preserveRecentBlocks: 99 };
     const text = renderNudgeList(snap, cfg, {
-      decision: 'emergency', locale: 'zh', plan: planOf(snap, cfg),
+      decision: 'regular', locale: 'zh', plan: planOf(snap, cfg),
     });
     expect(text).toContain('当前无可压候选');
     expect(text).toContain('摘要偏长');
@@ -609,20 +578,10 @@ describe('renderNudgeList 检查点处置建议行', () => {
 
   it('failed 路径（无 plan）：建议行结构上不出', () => {
     const snap = longCheckpointSnapshot([1600, 2400]);
-    const text = renderNudgeList(snap, CONFIG, { decision: 'emergency', locale: 'zh' });
+    const text = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh' });
     expect(text).toContain('候选评估失败');
     expect(text).not.toContain('可退休');
     expect(text).not.toContain('context_rewrite');
-  });
-
-  it('emergency 与常规同行：emergency 档带 plan 时建议行出现', () => {
-    const snap = longCheckpointSnapshot([1600, 2400]);
-    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
-    const text = renderNudgeList(snap, cfg, {
-      decision: 'emergency', locale: 'zh', plan: planOf(snap, cfg),
-    });
-    expect(text).toContain('可退休');
-    expect(text).toContain('摘要偏长');
   });
 
   it('cap 情形：retire 只列前 3（降序），余数以「等 N 个」收尾', () => {
@@ -737,13 +696,6 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
     expect(text).not.toContain('{streak}');
   });
 
-  it('(c) emergency + streak=9 → 不含升级行', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en', streak: 9 });
-    expect(text).not.toContain('Ignored');
-    expect(text).not.toContain('nudges in a row');
-    expect(text).not.toContain('{streak}');
-  });
-
   it('(d) decision=undefined + streak=9 → 不含升级行（显式判据钉住）', () => {
     const text = renderNudgeList(snap, cfg, { locale: 'en', streak: 9 });
     expect(text).not.toContain('Ignored');
@@ -785,11 +737,6 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与部分区
     expect(text).not.toContain('{threshold}');
   });
 
-  it('紧急档保留窗口与占比（判定依据本身）', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'emergency', locale: 'en' });
-    expect(text).toContain('of window');
-    expect(text).toContain('%');
-  });
 });
 
 describe('renderNudgeList 摘要目标行（契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
@@ -1240,8 +1187,8 @@ describe('退休联动：status 块表与概要', () => {
 
 /**
  * 子会话（header.origin='subagent'，接线层以
- * subagentChild 传入）每次提醒都带续接事实行——advisory/directive/emergency
- * 三档全带，第一次提醒就带；普通会话不带。
+ * subagentChild 传入）每次提醒都带续接事实行——advisory/directive
+ * 均带，第一次提醒就带；普通会话不带。
  */
 describe('renderNudgeList 子会话续接行', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
@@ -1260,11 +1207,6 @@ describe('renderNudgeList 子会话续接行', () => {
     });
     expect(text).toContain(enLineStart);
     expect(text).toContain('shifts its cost to the first request after resumption');
-  });
-
-  it('en emergency 档同样带续接行（不分档）', () => {
-    const text = renderNudgeList(snap, CONFIG, { decision: 'emergency', locale: 'en', subagentChild: true });
-    expect(text).toContain(enLineStart);
   });
 
   it('普通会话（无标志 / 标志为 false）不带续接行', () => {

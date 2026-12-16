@@ -47,7 +47,6 @@ export interface PersistedAnchorSnapshot {
   /** 步进基线；null = 未校准的 NaN 哨兵（绝不可落 0）。 */
   stepBaselineTokens: number | null;
   lastNudgeStep: number;
-  emergencySuppressArmed: boolean;
   deferStreak: number;
   deferPending?: { step: number; turn: number | null };
   cursor?: IncrementsCursor;
@@ -76,7 +75,8 @@ const snapshotSchema = z.strictObject({
   logRevision: z.number().optional(),
   stepBaselineTokens: nullableNumber,
   lastNudgeStep: z.number(),
-  emergencySuppressArmed: z.boolean(),
+  /** 历史兼容：独立紧急档删除前落盘的状态字段，读取后剥离，新写入不产生。 */
+  emergencySuppressArmed: z.boolean().optional(),
   deferStreak: z.number(),
   deferPending: z
     .object({ step: z.number(), turn: z.union([z.number(), z.null()]) })
@@ -105,7 +105,10 @@ const snapshotSchemaStrict = snapshotSchema;
 export function parseSnapshot(raw: unknown): PersistedAnchorSnapshot | undefined {
   if (raw === undefined || raw === null) return undefined;
   const parsed = snapshotSchemaStrict.safeParse(raw);
-  return parsed.success ? (parsed.data as PersistedAnchorSnapshot) : undefined;
+  if (!parsed.success) return undefined;
+  const data: Record<string, unknown> = { ...parsed.data };
+  delete data.emergencySuppressArmed;
+  return data as unknown as PersistedAnchorSnapshot;
 }
 
 function finiteOrNull(n: number): number | null {
@@ -126,7 +129,6 @@ export function captureSnapshot(
     savedAt,
     stepBaselineTokens: finiteOrNull(runtime.stepBaselineTokens),
     lastNudgeStep: runtime.lastNudgeStep,
-    emergencySuppressArmed: runtime.emergencySuppressArmed === true,
     deferStreak: runtime.defer.streak,
     ...(runtime.defer.pending !== undefined
       ? { deferPending: { step: runtime.defer.pending.step, turn: runtime.defer.pending.turn } }
@@ -182,7 +184,6 @@ export function runtimeFromSnapshot(
         : seed.anchorGrowthTokens;
   return {
     stepBaselineTokens: mintStepTokens(baseline),
-    emergencySuppressArmed: seed.emergencySuppressArmed === true,
     lastNudgeStep: seed.lastNudgeStep,
     defer: {
       streak: seed.deferStreak,

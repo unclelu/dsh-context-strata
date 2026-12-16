@@ -60,18 +60,17 @@ pnpm run build
 | `enabled` | boolean | `true` | 是否启用自动提醒；关闭后只剩工具手动调用 |
 | `growthTokens` | number | `50000` | 上下文每增长多少 token 提醒一次模型整理 |
 | `growthMeasurement` | `'anchor' \| 'heuristic'` | `'anchor'` | 增长的计量方式：`'anchor'` 用请求 usage 锚定差分（推荐）；`'heuristic'` 用步进口径估算 |
-| `emergencyPct` | number | `0.95` | 紧急提醒的触发线（上下文压力达到窗口的该比例时发出紧急档提醒） |
 | `preserveRecentBlocks` | number | `3` | 尾部最近多少个内容块不参与自动压缩候选 |
 | `nudgeCooldownSteps` | number | `5` | 两次提醒之间的最小模型步数间隔 |
 | `deferThreshold` | number | `3` | 模型连续推迟整理达到该次数后，提醒会升级措辞 |
 | `promptLocale` | `'auto' \| 'zh' \| 'en'` | `'auto'` | 提醒文案语言：跟随会话语言，或强制中文/英文 |
 | `minCandidateTokens` | number | `300` | 单个可压区间低于该 token 数时不进候选清单 |
-| `minNudgeTokens` | number | `2000` | 一次提醒的候选总量低于该值时不发出常规提醒（紧急档不受影响） |
+| `minNudgeTokens` | number | `2000` | 一次提醒的候选总量低于该值时不发出提醒 |
 
 ## 与原生 compaction 一起使用
 
-- 原生 compaction 是防爆窗口的最后兜底，本插件是平时的主路径；两者可以同时开启，不冲突。
-- 原生自动压缩的触发点可能早于本插件的紧急线。如果希望模型先走本插件的主路径整理、原生兜底尽量晚触发，可以在原生 compaction 配置中调高 `thresholdRatio`（默认 `0.8`）或调大 `headroomTokens`（默认 `65536`）。
+- 原生 compaction 是上下文窗口的硬兜底，本插件只在增长驱动下提醒模型主动整理；两者可以同时开启，不冲突。
+- 本插件不修改原生压缩的触发条件，也不抑制或替代原生压缩；原生压缩的阈值与预算按原生配置独立生效。
 - 手动 `/compact` 命令保持可用；原生压出的检查点也可以被本插件继续处理。
 
 ## 注意事项

@@ -37,7 +37,6 @@ function runtimeWith(over: Partial<Omit<SessionRuntime, 'stepBaselineTokens'>> &
   const { stepBaselineTokens = 10_000, ...rest } = over;
   return {
     stepBaselineTokens: mintStepTokens(stepBaselineTokens),
-    emergencySuppressArmed: false,
     lastNudgeStep: 2,
     defer: { streak: 0 },
     configSnapshot: Object.freeze({ ...CONFIG }),
@@ -212,6 +211,15 @@ describe('AnchorStore 降级面', () => {
 });
 
 describe('快照纯函数（捕获/还原/守卫）', () => {
+  it('独立紧急档已删除：旧快照携带 emergencySuppressArmed 仍可解析，新快照不写该字段', () => {
+    const captured = captureSnapshot(runtimeWith(), 1);
+    expect('emergencySuppressArmed' in captured).toBe(false);
+    const parsed = parseSnapshot({ ...captured, emergencySuppressArmed: true } as never);
+    expect(parsed).toBeDefined();
+    const restored = runtimeFromSnapshot(parsed!, CONFIG, 1000);
+    expect('emergencySuppressArmed' in restored).toBe(false);
+  });
+
   it('捕获 → 还原保持字段与品牌（NaN 往返）', () => {
     const runtime = runtimeWith({ stepBaselineTokens: Number.NaN, anchorGrowthTokens: Number.NaN });
     const snap = captureSnapshot(runtime, 123);

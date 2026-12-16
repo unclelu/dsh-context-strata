@@ -1,5 +1,5 @@
 /**
- * 纯渲染（nudge 两档文案、context_status 全字段）。
+ * 纯渲染（nudge 常规档文案、context_status 全字段）。
  *
  * 入口：`renderNudgeList(snapshot, config, opts)` / `renderStatus(snapshot,
  * runtime, config, opts)`。消费既有不可变快照，只拼字符串——不读 log、
@@ -48,7 +48,7 @@ import { summaryFloorChars } from './types.js';
 const OBSERVED_TOOLS = ['context_compress', 'context_retrieve', 'context_search'];
 
 export interface RenderOptions {
-  decision?: 'regular' | 'emergency';
+  decision?: 'regular';
   locale?: PromptLocale;
   streak?: number;
   /** 本轮触发增长量（decide 出口值；锚定模式为锚定累计量）；常规档标题的触发依据，缺失时回退无数字标题。 */
@@ -99,24 +99,12 @@ function finiteNumber(v: number | undefined): number | undefined {
   return v !== undefined && typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-function pressureText(
-  snapshot: Snapshot,
-  opts: { label: string; windowLabel: string; percentLabel: string; includeWindow?: boolean },
-): string {
+function pressureText(snapshot: Snapshot, opts: { label: string }): string {
   // 压力行读校准口径；缺失标 unknown，不回落步进口径数。
-  // includeWindow=false（常规档 nudge）只报压力总量：触发依据是增长量，
-  // 窗口占比在常规档会诱导「离上限还远」的错误推论，仅紧急档与 status 保留。
+  // 提醒只报压力总量：触发依据是增长量，窗口占比会诱导「离上限还远」的
+  // 错误推论；窗口与占比仅在 status 展示。
   const total = finiteNumber(snapshot.meter.calibrateTokens);
-  const window = finiteNumber(snapshot.meter.contextWindow);
-  const usableWindow = window !== undefined && window > 0 ? window : undefined;
-  const parts: string[] = [`${opts.label} ${total !== undefined ? String(total) : UNKNOWN_TEXT}`];
-  if (opts.includeWindow === false) return parts[0];
-  if (total !== undefined && usableWindow !== undefined) {
-    parts.push(`${opts.windowLabel} ${String(usableWindow)} (${((total / usableWindow) * 100).toFixed(1)}% ${opts.percentLabel})`);
-  } else {
-    parts.push(`${opts.windowLabel} ${UNKNOWN_TEXT}`);
-  }
-  return parts.join(' · ');
+  return `${opts.label} ${total !== undefined ? String(total) : UNKNOWN_TEXT}`;
 }
 
 function blockBase(
@@ -145,7 +133,6 @@ function nudgeLogLine(entry: NudgeLogEntry): string {
   parts.push(`lastNudgeStep=${entry.lastNudgeStep}`);
   parts.push(`baseline=${entry.baseline !== null ? Math.round(entry.baseline) : UNKNOWN_TEXT}`);
   parts.push(`planStatus=${entry.planStatus ?? UNKNOWN_TEXT}`);
-  if (entry.emergencySuppressed === true) parts.push('emergencySuppressed=true');
   if (entry.anchorBuilding === true) parts.push('anchorBuilding=true');
   return parts.join(' · ');
 }
@@ -225,7 +212,7 @@ function suggestionLines(s: LifecycleSuggestions | undefined, n: NudgeTexts, zh:
 
 /**
  * nudge 文案（恒有行契约）：标题行（增长/阈值）→ intent 首行
- * → 压力行（紧急档带窗口占比）→ 候选头 → 候选行 → 排除行 →
+ * → 压力行（仅压力总量）→ 候选头 → 候选行 → 排除行 →
  * 摘要下限行（逐候选合计）→ 检查点处置建议行（有建议时）→
  * effectiveHint → 纪律尾句（仅 advisory）。
  * 无候选时按 planStatus 三源分述（真无/全低于下限/评估失败）。plan 缺省即
@@ -245,22 +232,18 @@ export function renderNudgeList(
   const intent: NudgeIntent = opts.intent ?? 'advisory';
   const lines: string[] = [];
 
-  if (opts.decision === 'emergency') {
-    lines.push(n.emergencyTitle);
+  const growth = finiteNumber(opts.growthTokens);
+  const threshold = finiteNumber(opts.threshold)
+    ?? effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
+  if (growth !== undefined && Number.isFinite(threshold)) {
+    const title = n.regularTitle;
+    lines.push(
+      title
+        .replace('{growth}', String(Math.round(growth)))
+        .replace('{threshold}', String(Math.round(threshold))),
+    );
   } else {
-    const growth = finiteNumber(opts.growthTokens);
-    const threshold = finiteNumber(opts.threshold)
-      ?? effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
-    if (growth !== undefined && Number.isFinite(threshold)) {
-      const title = n.regularTitle;
-      lines.push(
-        title
-          .replace('{growth}', String(Math.round(growth)))
-          .replace('{threshold}', String(Math.round(threshold))),
-      );
-    } else {
-      lines.push(n.regularTitlePlain);
-    }
+    lines.push(n.regularTitlePlain);
   }
 
   lines.push(intent === 'directive' ? n.intentDirective : n.intentAdvisory);
@@ -269,9 +252,6 @@ export function renderNudgeList(
   }
   lines.push(pressureText(snapshot, {
     label: n.pressureLabel,
-    windowLabel: n.windowLabel,
-    percentLabel: n.percentLabel,
-    includeWindow: opts.decision === 'emergency',
   }));
   if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
     lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
@@ -348,7 +328,7 @@ export function renderNudgeList(
     lines.push(n.noCandidatesNone);
   }
   // 检查点处置建议行：三源分支之后、effectiveHint 之前；
-  // ok/empty/emergency 均可出，failed（plan 缺失）结构上不出。
+  // ok/empty 均可出，failed（plan 缺失）结构上不出。
   if (plan !== undefined) lines.push(...suggestionLines(plan.lifecycleSuggestions, n, zh));
   lines.push(n.effectiveHint);
   if (intent === 'advisory') lines.push(n.adviceLine);

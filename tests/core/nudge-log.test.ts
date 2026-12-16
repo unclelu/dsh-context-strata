@@ -22,7 +22,6 @@ import { NudgeLogStore, SessionRuntimeStore } from '../../src/runtime.js';
 const BASE: PluginConfig = {
   enabled: true,
   growthTokens: 100,
-  emergencyPct: 0.95,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,
   deferThreshold: 3,
@@ -54,7 +53,7 @@ const rt = (): SessionRuntime => createSessionRuntime(BASE, mintStepTokens(1000)
 describe('decide reason 出口优先级', () => {
   it('disabled：整轮不发，runtime 同引用透传', () => {
     const r0 = rt();
-    const r = decide(snap(5000), r0, { ...BASE, enabled: false }, 20, { pressureRatio: 0.99 });
+    const r = decide(snap(5000), r0, { ...BASE, enabled: false }, 20, {});
     expect(r.decision).toBe('none');
     expect(r.reason).toBe('disabled');
     expect(r.newRuntime).toBe(r0);
@@ -76,13 +75,12 @@ describe('decide reason 出口优先级', () => {
     expect(r.newRuntime.stepBaselineTokens).toBe(1000);
   });
 
-  it('anchor-calibrating：锚定哨兵校准轮（紧急亦不触发）', () => {
+  it('anchor-calibrating：锚定哨兵校准轮不触发', () => {
     const r0: SessionRuntime = {
       ...createSessionRuntime(ANCHOR, mintStepTokens(1000), 0),
       anchorGrowthTokens: Number.NaN,
     };
     const r = decide(snap(1000), r0, ANCHOR, 20, {
-      pressureRatio: 0.99,
       anchorSample: { total: mintCalibrateTokens(10000), kind: 'usage', logRevision: 1 },
     });
     expect(r.decision).toBe('none');
@@ -113,27 +111,9 @@ describe('decide reason 出口优先级', () => {
     expect(r.growthTokens).toBe(200);
   });
 
-  it('emitted-emergency：threshold 在紧急早返回路径无值', () => {
-    const r = decide(snap(1200), rt(), BASE, 20, { pressureRatio: 0.99 });
-    expect(r.decision).toBe('emergency');
-    expect(r.reason).toBe('emitted-emergency');
-    expect(r.threshold).toBeUndefined();
-  });
-
-  it('emergencySuppressed 标记：压缩轮高压被抑制窗拦下，reason 落判定段', () => {
-    const r = decide(snap(1050), rt(), BASE, 20, {
-      increments: { compressCompleted: 1 },
-      pressureRatio: 0.99,
-    });
-    expect(r.decision).toBe('none');
-    expect(r.reason).toBe('growth-below-threshold');
-    expect(r.emergencySuppressed).toBe(true);
-  });
-
   it('anchorBuilding 标记：锚定建链轮为真，启发轮缺省', () => {
     const r0 = createSessionRuntime(ANCHOR, mintStepTokens(1000), 0);
     const built = decide(snap(1200), r0, ANCHOR, 20, {
-      pressureRatio: 0,
       anchorSample: { total: mintCalibrateTokens(10000), kind: 'usage', logRevision: 1 },
     });
     expect(built.anchorBuilding).toBe(true);
@@ -175,15 +155,9 @@ describe('收益下限与锁阻断', () => {
     expect(below.newRuntime.stepBaselineTokens).toBe(1000);
   });
 
-  it('零候选抑制；紧急档不受收益下限约束；自定义/非法下限经 resolveTokenFloor 净化', () => {
+  it('零候选抑制；自定义/非法下限经 resolveTokenFloor 净化', () => {
     const zero = decide(snap(1200), rt(), BASE, 20, { candidates: { tokens: 0, count: 0 } });
     expect(zero.reason).toBe('insufficient-candidates');
-    const emerg = decide(snap(1200), rt(), BASE, 20, {
-      pressureRatio: 0.99,
-      candidates: { tokens: 0, count: 0 },
-    });
-    expect(emerg.decision).toBe('emergency');
-    expect(emerg.reason).toBe('emitted-emergency');
     const cust = { ...BASE, minNudgeTokens: 100 };
     expect(decide(snap(1200), rt(), cust, 20, { candidates: { tokens: 150, count: 1 } }).reason).toBe('emitted');
     expect(decide(snap(1200), rt(), cust, 20, { candidates: { tokens: 50, count: 1 } }).reason)
@@ -193,7 +167,7 @@ describe('收益下限与锁阻断', () => {
       .toBe('insufficient-candidates');
   });
 
-  it('blocked：locked/orphan 两档皆抑制，reason 直出且优先于 cooldown', () => {
+  it('blocked：locked/orphan 皆抑制，reason 直出且优先于 cooldown', () => {
     const locked = decide(snap(1200), rt(), BASE, 20, {
       candidates: { tokens: 5000, count: 2 },
       blocked: 'locked',
@@ -203,12 +177,9 @@ describe('收益下限与锁阻断', () => {
     expect(locked.threshold).toBe(100);
     expect(locked.growthTokens).toBe(200);
     expect(locked.newRuntime.lastNudgeStep).toBe(rt().lastNudgeStep);
-    const orphanEmerg = decide(snap(1200), rt(), BASE, 20, {
-      pressureRatio: 0.99,
-      blocked: 'orphan',
-    });
-    expect(orphanEmerg.decision).toBe('none');
-    expect(orphanEmerg.reason).toBe('orphan');
+    const orphan = decide(snap(1200), rt(), BASE, 20, { blocked: 'orphan' });
+    expect(orphan.decision).toBe('none');
+    expect(orphan.reason).toBe('orphan');
     const cooling: SessionRuntime = { ...rt(), lastNudgeStep: 18 };
     const prio = decide(snap(1200), cooling, BASE, 20, { blocked: 'locked' });
     expect(prio.reason).toBe('locked');

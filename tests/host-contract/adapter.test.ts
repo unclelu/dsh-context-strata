@@ -479,7 +479,7 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
       appendSystem(session);
       appendExchange(session, host, { turn: 0, step: 1, userText: 'i2 user text here', assistantText: 'i2 reply text' });
       const snap = asSnap(adapter.getSnapshot(session));
-      const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1_000_000, emergencyPct: 0.99 };
+      const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1_000_000 };
       const rt = {
         ...createSessionRuntime(config, mintStepTokens(10000), 10),
         stepBaselineTokens: mintStepTokens(8000),
@@ -545,7 +545,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
     // cooldown=5（默认）：turn1 内只在 pre-step2 发出一次；冷却以跨轮累计
     // 步数（counts.modelStepsCompleted）计、跨轮持续生效（不随轮内步号重置）。
     const config: PluginConfig = {
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
     };
     const genForCall = (callNo: number) => {
       if (callNo === 1) return toolCallStream('t6-c1', 'probe_tool', {});
@@ -607,7 +607,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
   it('跨轮回归：第二轮 payload.step 从 1 起、累计步 ≥5 且增长达阈值时仍 emit（累计钟）', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, emergencyPct: 0.99, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
     };
     const stack = await createAgentStack(host, { label: 't6-cross-turn' });
     try {
@@ -969,42 +969,10 @@ describe('tool visibility', () => {
   });
 });
 
-describe('meter caliber split + pressureRatio (structural fixes)', () => {
-  it('pressureRatio: 缺配/无样本回 undefined，contextPressure 抛错收敛', async () => {
-    // 缺配（无 tokenMeter 服务）：bare ctx 用同法构造
-    const host: HostBundle = await loadHost();
-    const projMod = await loadHostModule('dsh-session-projection/lib/index.js');
-    const storeMod = await loadHostModule('dsh-session-store/lib/index.js');
-    const persistedMod = await loadHostModule('dsh-session-data-persisted/lib/index.js');
-    const bareCtx: any = new host.Context();
-    await bareCtx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
-    await bareCtx.plugin(storeMod.default ?? storeMod.SessionStore);
-    await bareCtx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);
-    const bareAdapter = new HostAdapter(bareCtx);
-    await bareAdapter.registerProjectionUnit();
-    try {
-      const bareData = await bareCtx.sessionData.create(host.SessionId(`t2-nometer-${Date.now()}`));
-      const session = host.Session.fromData(bareData, { mode: 'create' });
-      expect(bareAdapter.pressureRatio(session)).toBeUndefined();
-    } finally {
-      await bareAdapter.dispose();
-      await bareCtx.dispose?.();
-    }
-
-    // 无样本：meter 栈探针会话无任何请求 → 无压力样本
-    const { adapter, meter, dispose } = await makeAdapterOnMeterStack();
-    try {
-      const { session } = await createProbeSession('t2-nosample');
-      appendSystem(session);
-      appendExchange(session, host, { turn: 0, step: 1, userText: 'nosample user', assistantText: 'nosample reply' });
-      expect(adapter.pressureRatio(session)).toBeUndefined();
-      // 抛错收敛（contextPressure 抛错与缺失同归 undefined）
-      (meter as any).contextPressure = () => { throw new Error('probe-boom'); };
-      expect(adapter.pressureRatio(session)).toBeUndefined();
-      probeLog('pressureRatio faces: missing-meter/no-sample/throw all undefined');
-    } finally {
-      await dispose();
-    }
+describe('meter caliber split (structural fixes)', () => {
+  it('独立紧急档已删除：adapter 不再暴露 pressureRatio', () => {
+    const adapter = new HostAdapter({} as never);
+    expect('pressureRatio' in adapter).toBe(false);
   });
 
   it('calibrate: measure totalTokens 脏值/返回 null → 快照省略校准数（体内抛错仍走失败面）', async () => {
@@ -1057,74 +1025,9 @@ describe('meter caliber split + pressureRatio (structural fixes)', () => {
     }
   });
 
-  it('真实 meter 栈：compress 后 pressureTokens 样本未刷新，抑制窗三轮成立', async () => {
-    const host: HostBundle = await loadHost();
-    const stack = await createAgentStack(host, { label: 't2-caliber' });
-    // 直用 HostAdapter（不经 installStrata 工具注册面）：本格验 meter 栈样本行为，
-    // 工具 when 面属中间态，不在此格纠缠。
-    const adapter = new HostAdapter(stack.ctx);
-    await adapter.registerProjectionUnit();
-    try {
-      const agent = stack.agent;
-      agent.followup(host.createUserMessage({
-        source: { kind: 'user' }, content: [{ type: 'text', text: 'caliber stale sample probe turn' }],
-      }));
-      await agent.whenIdle();
-      const session = agent.session;
-      // FakeLlm.prepareCall 不带 context（harness 局限，真实 llm 供给）：
-      // agent-loop 写的 request/context 无窗口字段，补一条同型事件给分母。
-      append1(session, ['request/context', { provider: PROBE_PROVIDER, model: PROBE_MODEL, contextWindow: 200_000 }]);
-      const pr1 = adapter.pressureRatio(session);
-      expect(typeof pr1).toBe('number');
-      expect(pr1 as number).toBeGreaterThanOrEqual(0);
-
-      // 真实 plugin compress 落盘（无新模型请求介入）
-      const events: any[] = session.snapshotEvents();
-      const firstUser = events.find((e) => e.type === 'user/message' && e.data?.source?.kind === 'user');
-      const firstAssistant = events.find((e) => e.type === 'assistant/message');
-      expect(firstUser).toBeDefined();
-      expect(firstAssistant).toBeDefined();
-      const landed = adapter.appendBatch(session, buildFourConnected({
-        host,
-        compactionId: mintStrataCompactionId(),
-        shadowedSeqs: [firstUser.seq, firstAssistant.seq],
-        baseSeq: session.seq,
-        turn: null,
-        summaryText: 'caliber probe summary',
-      }) as never);
-      expect(landed.ok).toBe(true);
-
-      const after = asSnap(adapter.getSnapshot(session));
-      expect(after.counts.compressCompleted).toBe(1);
-      // 陈旧样本前提：compress 不触发新请求，pressureTokens 仍为压缩前样本
-      const pr2 = adapter.pressureRatio(session);
-      expect(pr2).toBe(pr1);
-
-      // 抑制窗三轮（真实 pr 贯穿；emergencyPct 0 使未抑制时紧急档必达线）
-      const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, emergencyPct: 0 };
-      const rt = createSessionRuntime(config, after.meter.stepTokens, 0);
-      const r1 = decide(after, rt, config, 1, { increments: { compressCompleted: 1 }, pressureRatio: pr2 });
-      expect(r1.decision).toBe('none');
-      expect(r1.newRuntime.emergencySuppressArmed).toBe(true);
-
-      appendExchange(session, host, { turn: 7, step: 9, userText: 'post compress user', assistantText: 'post compress reply' });
-      const after2 = asSnap(adapter.getSnapshot(session));
-      expect(after2.counts.modelStepsCompleted).toBe(after.counts.modelStepsCompleted + 1);
-      const r2 = decide(after2, r1.newRuntime, config, 2, { increments: { modelStepsCompleted: 1 }, pressureRatio: adapter.pressureRatio(session) });
-      expect(r2.decision).toBe('none');
-      expect(r2.newRuntime.emergencySuppressArmed).toBe(false);
-
-      const r3 = decide(after2, r2.newRuntime, config, 3, { pressureRatio: adapter.pressureRatio(session) });
-      expect(r3.decision).toBe('emergency');
-      probeLog('stale-sample suppression window on real meter stack: pr=', pr1, 'three rounds ok');
-    } finally {
-      await adapter.dispose();
-      await stack.dispose();
-    }
-  });
 });
 
-describe('status 兜底建基线 + 入口压力比接线（结构修复复核）', () => {
+describe('status 兜底建基线（结构修复复核）', () => {
   it('status 兜底以同一快照 stepTokens（非 calibrateTokens）建 runtime 基线', async () => {
     const snapshot: Snapshot = {
       generation: 0,
@@ -1231,7 +1134,7 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核）
     expect(value.text).toContain('snapshot exploded');
   });
 
-  it('handlePreStep 入口真传 pressureRatio：紧急档经入口接线触发（误传 undefined 必红）', async () => {
+  it('handlePreStep 不再按压力比触发：高压力且增长未达阈值不发提醒', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-wiring' });
     let installation: Awaited<ReturnType<typeof installStrata>> | undefined;
@@ -1243,19 +1146,15 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核）
       await agent.whenIdle();
       const session = agent.session;
       append1(session, ['request/context', { provider: PROBE_PROVIDER, model: PROBE_MODEL, contextWindow: 200_000 }]);
-      const probe = new HostAdapter(stack.ctx);
-      expect(typeof probe.pressureRatio(session)).toBe('number');
-      await probe.dispose();
 
-      // growth 巨大 + emergencyPct 0：仅当入口把真实 pressureRatio 传进 decide 时紧急档触发；
-      // 若误传 undefined，常规档远未达阈值、整轮 none，pending 不会记。
-      installation = await installStrata(stack.ctx, { growthTokens: 10_000_000, emergencyPct: 0 });
+      // growth 巨大：旧入口按压力比会触发紧急档；删除后整轮 none、pending 不记。
+      installation = await installStrata(stack.ctx, { growthTokens: 10_000_000 });
       const cumulativeBefore = asSnap(installation.adapter.getSnapshot(session)).counts.modelStepsCompleted;
       await installation.handlePreStep({ agent: { session }, step: 1 } as never, async (p: unknown) => p);
       const rt = installation.store.get(String(session.id));
-      expect(rt?.defer.pending).toBeDefined();
-      // 戳记来源钉住当次快照累计值（非轮内 payload.step 字面巧合；跨轮判别由跨轮回归例承载）。
-      expect(rt?.lastNudgeStep).toBe(cumulativeBefore);
+      expect(rt?.defer.pending).toBeUndefined();
+      expect(rt?.lastNudgeStep).toBe(cumulativeBefore - DEFAULT_PLUGIN_CONFIG.nudgeCooldownSteps);
+      expect(session.snapshotEvents().some((e: any) => e.data?.source?.kind === 'strata-nudge')).toBe(false);
     } finally {
       await installation?.dispose();
       await stack.dispose();
@@ -1561,17 +1460,6 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     expect(s2?.usagePromptTokens).toBeUndefined();
   });
 
-  it('pressureRatio stub: 符号门保留（负压/非正窗回 undefined，有效样本给比值）', async () => {
-    const ratio = (pressureTokens: unknown, contextWindow: unknown) =>
-      stubAdapter({ contextPressure: () => ({ pressureTokens, contextWindow }) })
-        .pressureRatio(stubSession());
-    expect(ratio(-1, 100)).toBeUndefined();
-    expect(ratio(50, 0)).toBeUndefined();
-    expect(ratio(50, -100)).toBeUndefined();
-    expect(ratio(Number.NaN, 100)).toBeUndefined();
-    expect(ratio(50, 100)).toBe(0.5);
-  });
-
   it('toolsTokens helper keeps stepTokens values identical after split', async () => {
     // 期望取自拆分前 #computeStepTokens 行为：表面节点 tokens 和 +
     // estimateToolsTokens(header)（header 无 tools/读取抛错 → 0）。
@@ -1726,7 +1614,7 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
 
   it('heuristic mode: zero measure calls during pre-step ticks', async () => {
     const w = await wiringStack({
-      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, growthMeasurement: 'heuristic', emergencyPct: 0.99, promptLocale: 'en',
+      ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, growthMeasurement: 'heuristic', promptLocale: 'en',
     });
     try {
       const session = await seedSession(w.host, 't4-heuristic-zero');
@@ -1748,7 +1636,6 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       ...DEFAULT_PLUGIN_CONFIG,
       growthTokens: 500,
       growthMeasurement: 'anchor',
-      emergencyPct: 0.99,
       promptLocale: 'en',
       minCandidateTokens: 1, minNudgeTokens: 1,
     });
@@ -1788,7 +1675,6 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       ...DEFAULT_PLUGIN_CONFIG,
       growthTokens: 1,
       growthMeasurement: 'anchor',
-      emergencyPct: 0.99,
       promptLocale: 'en',
       minCandidateTokens: 1, minNudgeTokens: 1,
     });
@@ -1825,7 +1711,6 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       ...DEFAULT_PLUGIN_CONFIG,
       growthTokens: 1,
       growthMeasurement: 'anchor',
-      emergencyPct: 0.99,
       promptLocale: 'en',
       minCandidateTokens: 1, minNudgeTokens: 1,
     });
@@ -1965,7 +1850,6 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
       ...DEFAULT_PLUGIN_CONFIG,
       growthTokens: 10_000_000,
       growthMeasurement: 'anchor',
-      emergencyPct: 0.99,
       promptLocale: 'en',
     });
     try {

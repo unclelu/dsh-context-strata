@@ -15,11 +15,8 @@ export type PromptLocaleSetting = PluginConfig['promptLocale'];
 export interface NudgeTexts {
   regularTitle: string;
   regularTitlePlain: string;
-  emergencyTitle: string;
   escalatedLine: string;
   pressureLabel: string;
-  windowLabel: string;
-  percentLabel: string;
   /** 候选头行：整段语义与「勿与相邻候选合并」同行。 */
   candidateHeader: string;
   /** 候选行模板：{i}/{range}/{blocks}/{tokens}/{composition}/{notes}。 */
@@ -185,11 +182,8 @@ const ZH: PromptTexts = {
   nudge: {
     regularTitle: '上下文增长提醒：增长约 {growth} tokens，已达到提醒阈值 {threshold}。收到提醒后先处理下列候选再继续当前任务——已读完、已写入文件或已写进阶段回报的区间直接提交（原文可按 hN 逐字取回，不用担心行号丢失），未提交的后续提醒会再列出。',
     regularTitlePlain: '上下文增长提醒：收到提醒后先处理下列候选再继续当前任务——已读完、已写入文件或已写进阶段回报的区间直接提交（原文可按 hN 逐字取回，不用担心行号丢失），未提交的后续提醒会再列出。',
-    emergencyTitle: '上下文即将触顶：继续工作前需要先压缩。',
     escalatedLine: '已连续忽略提醒 {streak} 次：每次推迟都让候选多积一段、摘要下限跟着涨——再等下去，一次要写的摘要只会更多。现在立即提交已消费的候选。',
     pressureLabel: '当前压力',
-    windowLabel: '窗口',
-    percentLabel: '占比',
     candidateHeader: '候选区间（旧→新，均已过门形状校验；每行是一个完整候选，勿与相邻候选合并；若混有在用块，可按块边界拆出已消费子区间）：',
     candidateLine: '{i}. {range} · {blocks} 块 · {tokens} tokens · {composition}{notes}',
     compositionOther: '其余 {pct}%',
@@ -264,11 +258,8 @@ const EN: PromptTexts = {
   nudge: {
     regularTitle: 'Context growth reminder: growth is about {growth} tokens, reaching the reminder threshold {threshold}. On receiving this reminder, handle the candidates below before continuing the current task — submit the ranges already read, written to disk, or included in a phase report directly (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
     regularTitlePlain: 'Context growth reminder: on receiving this reminder, handle the candidates below before continuing the current task — submit the ranges already read, written to disk, or included in a phase report directly (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
-    emergencyTitle: 'Context nearly exhausted: compression is needed before continuing.',
     escalatedLine: 'Ignored {streak} nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher — waiting longer only means writing more summary in one go. Submit the consumed candidates immediately.',
     pressureLabel: 'Current pressure',
-    windowLabel: 'window',
-    percentLabel: 'of window',
     candidateHeader: 'Candidate ranges (oldest first, already shape-checked; each line is one whole candidate — do not merge neighbours; if in-use blocks are mixed in, split out consumed sub-ranges at block boundaries):',
     candidateLine: '{i}. {range} · {blocks} blocks · {tokens} tokens · {composition}{notes}',
     compositionOther: 'rest {pct}%',
