@@ -23,7 +23,7 @@
  */
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { DEFAULT_PLUGIN_CONFIG, resolveGrowthMeasurement, type PluginConfig } from './config.js';
+import { normalizePluginConfig, resolveGrowthMeasurement, type PluginConfig } from './config.js';
 import { assessSurface } from './core/assessment.js';
 import { planCandidates, type CandidatePlan } from './core/candidates.js';
 import { classifyIntent } from './core/nudge.js';
@@ -37,6 +37,7 @@ import {
   type PersistedAnchorSnapshot,
 } from './host/anchor-store.js';
 import { STRATA_NUDGE_SOURCE } from './host/sources.js';
+import { createWarnOnce } from './host/warn-once.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
@@ -60,12 +61,15 @@ export async function installStrata(
   ctx: Context,
   rawConfig?: Partial<PluginConfig>,
 ): Promise<StrataInstallation> {
-  const config: PluginConfig = Object.freeze({ ...DEFAULT_PLUGIN_CONFIG, ...(rawConfig ?? {}) });
+  // 配置归一单一入口（F-01）：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
+  const config: PluginConfig = Object.freeze(normalizePluginConfig(rawConfig ?? {}));
   const adapter = new HostAdapter(ctx);
   await adapter.registerProjectionUnit();
   const store = new SessionRuntimeStore();
   // 锚定状态持久化（可选服务；缺失时 AnchorStore 内部降级为易失）
   const anchorStore = new AnchorStore(ctx, config);
+  // 失败吞没点告警（C-MINOR-6）：调度主体/投递失败同键只报一次，不再静默无痕。
+  const warnOnce = createWarnOnce();
   const cleanups: Array<() => unknown> = [];
 
   // 会话销毁回收易失态（Important-2）：session/disposed 的 payload 为 Session
@@ -150,8 +154,9 @@ export async function installStrata(
   async function handlePreStep(payload: any, next: any): Promise<any> {
     try {
       await applyPreStep(payload);
-    } catch {
-      // 调度主体异常不穿透监听器；状态以 apply 已回写部分为准
+    } catch (err) {
+      // 调度主体异常不穿透监听器；状态以 apply 已回写部分为准。告警一次留痕（C-MINOR-6）。
+      warnOnce('index.preStep', err);
     }
     return next(payload);
   }
@@ -340,8 +345,9 @@ export async function installStrata(
           content: [{ type: 'text', text }],
         });
         adapter.injectNudge(session, message);
-      } catch {
-        // 投递失败不阻断主流程（fire-and-forget，§4.2）
+      } catch (err) {
+        // 投递失败不阻断主流程（fire-and-forget，§4.2），告警一次留痕（C-MINOR-6）
+        warnOnce('index.nudgeInject', err);
       }
     }
   }

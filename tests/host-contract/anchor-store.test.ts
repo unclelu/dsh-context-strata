@@ -261,3 +261,73 @@ describe('快照纯函数（捕获/还原/守卫）', () => {
     expect(acceptSnapshot(snap, undefined, ZERO_COUNTS)).toBe(true);
   });
 });
+
+describe('AnchorStore 只缓存成功（2026-12-16 审计 F-02）', () => {
+  /** 伪造 storage hub：open 行为可注入计数，loadAll 返回一条真快照记录。 */
+  function fakeCtx(open: () => Promise<unknown>) {
+    return {
+      get: (name: string) =>
+        name === 'storage'
+          ? { backend: { get: () => ({ kv: { open } }) } }
+          : undefined,
+    };
+  }
+
+  function fakeUnit(loadAll: () => Promise<unknown>) {
+    return {
+      loadAll,
+      putRecord: async () => undefined,
+      close: async () => undefined,
+    };
+  }
+
+  const goodLoadAll = async () => ({
+    tables: { [ANCHOR_TABLE]: { 'session-a': captureSnapshot(runtimeWith(), 1) } },
+  });
+
+  it('open 首次抛错 → loadOnce 降级 undefined；再次 loadOnce 重试 open 并成功（失败不进缓存）', async () => {
+    let opens = 0;
+    const ctx = fakeCtx(async () => {
+      opens += 1;
+      if (opens === 1) throw new Error('transient open failure');
+      return fakeUnit(goodLoadAll);
+    });
+    const warnings: string[] = [];
+    const store = new AnchorStore(ctx, CONFIG, { onWarn: (m) => warnings.push(m) });
+    expect(await store.loadOnce('session-a')).toBeUndefined();
+    const snap = await store.loadOnce('session-a');
+    expect(snap).toBeDefined();
+    expect(snap?.lastNudgeStep).toBe(2);
+    expect(opens).toBe(2);
+    expect(warnings.length).toBe(1);
+    await store.close();
+  });
+
+  it('loadAll 首次抛错 → 不缓存负结果，再次 loadOnce 重试成功', async () => {
+    let loads = 0;
+    const ctx = fakeCtx(async () => fakeUnit(async () => {
+      loads += 1;
+      if (loads === 1) throw new Error('transient read failure');
+      return goodLoadAll();
+    }));
+    const store = new AnchorStore(ctx, CONFIG, { onWarn: () => undefined });
+    expect(await store.loadOnce('session-a')).toBeUndefined();
+    expect((await store.loadOnce('session-a'))?.lastNudgeStep).toBe(2);
+    expect(loads).toBe(2);
+    await store.close();
+  });
+
+  it('成功打开后保持缓存：多次 loadOnce 只 open 一次', async () => {
+    let opens = 0;
+    const ctx = fakeCtx(async () => {
+      opens += 1;
+      return fakeUnit(goodLoadAll);
+    });
+    const store = new AnchorStore(ctx, CONFIG, { onWarn: () => undefined });
+    await store.loadOnce('session-a');
+    await store.loadOnce('session-a');
+    await store.loadOnce('session-b');
+    expect(opens).toBe(1);
+    await store.close();
+  });
+});

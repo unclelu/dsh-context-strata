@@ -29,6 +29,9 @@ import type { SessionRuntimeStore } from '../runtime.js';
 
 export const CONTEXT_STATUS_TOOL_NAME = 'context_status';
 
+/** execute 整体兜底码（C-MINOR-5，与 COMPRESS_INTERNAL_ERROR 同口径）。 */
+export const STATUS_INTERNAL_ERROR_CODE = 'STATUS_INTERNAL_ERROR';
+
 export interface ContextStatusDeps {
   adapter: HostAdapter;
   store: SessionRuntimeStore;
@@ -56,6 +59,75 @@ function resolveNudgeLog(args: unknown): boolean {
 /** context_status 工具定义（宿主 ToolDefinition 契约：output 必填声明，S8/Task 3 定案）。 */
 export function createContextStatusTool(deps: ContextStatusDeps) {
   const { adapter, store, config } = deps;
+
+  /** status 实现体（入口 execute 整体兜底，裸异常不越界）。 */
+  async function executeStatus(args: unknown, exec: any): Promise<ContextStatusValue> {
+    const session = (exec?.agent?.session ?? exec?.session) as any;
+    if (session === undefined || session === null) {
+      return { text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: no session in execution context`, visible: true };
+    }
+    const snapshot = adapter.getSnapshot(session, exec?.agent, 'calibrate');
+    if (isGateFailure(snapshot)) {
+      return {
+        text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: ${snapshot.code} (${snapshot.detail})`,
+        visible: true,
+      };
+    }
+    const sessionId = String(session.id);
+    const runtime = store.get(sessionId)
+      ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
+    const effectiveConfig = runtime.configSnapshot ?? config;
+    const locale = resolvePromptLocale(effectiveConfig.promptLocale);
+    // anchor 模式只读现算（§5.6）：以执行时刻新鲜 calibrate 快照的 session
+    // 采样一次（工具面单次调用），现算 = 累计 + 同源差分规则。全程不回写
+    // runtime（步内调用中心算不落账，下个 pre-step 由 decide 正式消费）；
+    // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
+    // 步进差现算式（步进差亦不可得时标 unknown，与现行缺失口径一致）。
+    let anchorGrowthOverride: number | undefined;
+    // 压缩后重锚挂起期（2026-12-12 修正）：prev 刻意停在压前口径、本轮样本含
+    // 压缩一次性跳变，不现算（否则 status 会打出上万的假增长），回退步进差行。
+    if (resolveGrowthMeasurement(effectiveConfig) === 'anchor' && runtime.anchorResyncPending !== true) {
+      try {
+        const sample = typeof adapter.sampleAnchor === 'function' ? adapter.sampleAnchor(session) : null;
+        const anchorGrowth = runtime.anchorGrowthTokens;
+        if (
+          runtime.anchorPrevStepTokens !== undefined
+          && typeof anchorGrowth === 'number'
+          && Number.isFinite(anchorGrowth)
+        ) {
+          const computed = anchorGrowth + computeAnchorDelta(
+            sample,
+            {
+              prevStep: runtime.anchorPrevStepTokens,
+              prevTotal: runtime.anchorPrevTotalTokens,
+              prevKind: runtime.anchorPrevKind,
+              prevLogRevision: runtime.anchorPrevLogRevision,
+              lastRho: runtime.anchorLastRho,
+            },
+            Number(snapshot.meter.stepTokens),
+          );
+          if (Number.isFinite(computed)) anchorGrowthOverride = computed;
+        }
+      } catch {
+        anchorGrowthOverride = undefined;
+      }
+    }
+    return {
+      text: renderStatus(snapshot, runtime, effectiveConfig, {
+        locale,
+        // 检查点处置建议（P2 §5 L4）：与规划同一 deriveSuggestions 派生
+        // （status 已付一次 measure，百块级 assessSurface 成本可忽略）。
+        lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig),
+        anchorGrowthOverride,
+        blocks: resolveBlockMode(args),
+        ...(resolveNudgeLog(args)
+          ? { nudgeLogEntries: store.nudgeLog.recent(sessionId, NUDGE_LOG_SHOWN) }
+          : {}),
+      }),
+      visible: true,
+    };
+  }
+
   return {
     name: CONTEXT_STATUS_TOOL_NAME,
     description:
@@ -110,70 +182,17 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       ],
     },
     async execute(args: unknown, exec: any): Promise<ContextStatusValue> {
-      const session = (exec?.agent?.session ?? exec?.session) as any;
-      if (session === undefined || session === null) {
-        return { text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: no session in execution context`, visible: true };
-      }
-      const snapshot = adapter.getSnapshot(session, exec?.agent, 'calibrate');
-      if (isGateFailure(snapshot)) {
+      try {
+        return await executeStatus(args, exec);
+      } catch (err) {
+        // 整体兜底（C-MINOR-5）：adapter/render 任何意外 → STATUS_INTERNAL_ERROR
+        // 结构化回执（与 COMPRESS_INTERNAL_ERROR 同口径，裸异常不越界）。
+        const detail = err instanceof Error ? err.message : String(err);
         return {
-          text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: ${snapshot.code} (${snapshot.detail})`,
+          text: `${CONTEXT_STATUS_TOOL_NAME} unavailable: ${STATUS_INTERNAL_ERROR_CODE} (${detail})`,
           visible: true,
         };
       }
-      const sessionId = String(session.id);
-      const runtime = store.get(sessionId)
-        ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
-      const effectiveConfig = runtime.configSnapshot ?? config;
-      const locale = resolvePromptLocale(effectiveConfig.promptLocale);
-      // anchor 模式只读现算（§5.6）：以执行时刻新鲜 calibrate 快照的 session
-      // 采样一次（工具面单次调用），现算 = 累计 + 同源差分规则。全程不回写
-      // runtime（步内调用中心算不落账，下个 pre-step 由 decide 正式消费）；
-      // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
-      // 步进差现算式（步进差亦不可得时标 unknown，与现行缺失口径一致）。
-      let anchorGrowthOverride: number | undefined;
-      // 压缩后重锚挂起期（2026-12-12 修正）：prev 刻意停在压前口径、本轮样本含
-      // 压缩一次性跳变，不现算（否则 status 会打出上万的假增长），回退步进差行。
-      if (resolveGrowthMeasurement(effectiveConfig) === 'anchor' && runtime.anchorResyncPending !== true) {
-        try {
-          const sample = typeof adapter.sampleAnchor === 'function' ? adapter.sampleAnchor(session) : null;
-          const anchorGrowth = runtime.anchorGrowthTokens;
-          if (
-            runtime.anchorPrevStepTokens !== undefined
-            && typeof anchorGrowth === 'number'
-            && Number.isFinite(anchorGrowth)
-          ) {
-            const computed = anchorGrowth + computeAnchorDelta(
-              sample,
-              {
-                prevStep: runtime.anchorPrevStepTokens,
-                prevTotal: runtime.anchorPrevTotalTokens,
-                prevKind: runtime.anchorPrevKind,
-                prevLogRevision: runtime.anchorPrevLogRevision,
-                lastRho: runtime.anchorLastRho,
-              },
-              Number(snapshot.meter.stepTokens),
-            );
-            if (Number.isFinite(computed)) anchorGrowthOverride = computed;
-          }
-        } catch {
-          anchorGrowthOverride = undefined;
-        }
-      }
-      return {
-        text: renderStatus(snapshot, runtime, effectiveConfig, {
-          locale,
-          // 检查点处置建议（P2 §5 L4）：与规划同一 deriveSuggestions 派生
-          // （status 已付一次 measure，百块级 assessSurface 成本可忽略）。
-          lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig),
-          anchorGrowthOverride,
-          blocks: resolveBlockMode(args),
-          ...(resolveNudgeLog(args)
-            ? { nudgeLogEntries: store.nudgeLog.recent(sessionId, NUDGE_LOG_SHOWN) }
-            : {}),
-        }),
-        visible: true,
-      };
     },
   };
 }

@@ -1220,6 +1220,17 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
     expect(falsey).toBe(without);
   });
 
+  it('execute 整体兜底：adapter 抛错回 STATUS_INTERNAL_ERROR 结构化回执，不裸抛（C-MINOR-5）', async () => {
+    const fakeAdapter = {
+      getSnapshot: () => { throw new Error('snapshot exploded'); },
+    } as never;
+    const tool = createContextStatusTool({ adapter: fakeAdapter, store: new SessionRuntimeStore(), config: DEFAULT_PLUGIN_CONFIG });
+    const value: any = await tool.execute({}, { agent: { session: { id: 'status-internal-1' } } } as never);
+    expect(value.visible).toBe(true);
+    expect(value.text).toContain('STATUS_INTERNAL_ERROR');
+    expect(value.text).toContain('snapshot exploded');
+  });
+
   it('handlePreStep 入口真传 pressureRatio：紧急档经入口接线触发（误传 undefined 必红）', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't2-wiring' });
@@ -1246,6 +1257,53 @@ describe('status 兜底建基线 + 入口压力比接线（结构修复复核 Mi
       // 戳记来源钉住当次快照累计值（非轮内 payload.step 字面巧合；跨轮判别由跨轮回归例承载）。
       expect(rt?.lastNudgeStep).toBe(cumulativeBefore);
     } finally {
+      await installation?.dispose();
+      await stack.dispose();
+    }
+  });
+
+  it('injectNudge 投递抛错只告警一次、不反噬调用方（C-MINOR-6）', () => {
+    const g = globalThis as unknown as { console: { warn: (m: string) => void } };
+    const spy = vi.spyOn(g.console, 'warn').mockImplementation(() => undefined);
+    try {
+      const fakeCtx = {
+        agents: { get: () => { throw new Error('agent registry exploded'); } },
+      } as never;
+      const adapter = new HostAdapter(fakeCtx);
+      const session = { id: 'inject-warn-1' } as never;
+      expect(() => adapter.injectNudge(session, {} as never)).not.toThrow();
+      expect(() => adapter.injectNudge(session, {} as never)).not.toThrow();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(String(spy.mock.calls[0][0])).toContain('agent registry exploded');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('handlePreStep 主体抛错告警一次且 next 恒单次放行（C-MINOR-6）', async () => {
+    const host: HostBundle = await loadHost();
+    const stack = await createAgentStack(host, { label: 't2-warn' });
+    let installation: Awaited<ReturnType<typeof installStrata>> | undefined;
+    const g = globalThis as unknown as { console: { warn: (m: string) => void } };
+    const spy = vi.spyOn(g.console, 'warn').mockImplementation(() => undefined);
+    try {
+      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG });
+      const evilSession: Record<string, unknown> = {};
+      Object.defineProperty(evilSession, 'id', {
+        get() { throw new Error('id exploded'); },
+      });
+      let nextCalls = 0;
+      const payload = { agent: { session: evilSession }, step: 1 } as never;
+      const out = await installation.handlePreStep(payload, async (p: unknown) => {
+        nextCalls += 1;
+        return p;
+      });
+      expect(out).toBe(payload);
+      expect(nextCalls).toBe(1);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(String(spy.mock.calls[0][0])).toContain('id exploded');
+    } finally {
+      spy.mockRestore();
       await installation?.dispose();
       await stack.dispose();
     }

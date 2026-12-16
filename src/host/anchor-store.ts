@@ -29,6 +29,7 @@ import {
   type AnchorKind,
   type AnchorSample,
 } from '../core/types.js';
+import { createWarnOnce, type WarnOnce } from './warn-once.js';
 
 /** storage 单元名（UNIT_NAME_RE = /^[a-z][a-z0-9_]*$/：连字符非法）。 */
 export const ANCHOR_UNIT_NAME = 'dsh_context_strata';
@@ -304,15 +305,16 @@ export interface AnchorStoreOptions {
  *
  * 生命周期：`loadOnce`（每个 session 每进程一次）→ `save`（每次 pre-step，
  * 250ms 防抖；跳变点立即写）→ `flush`（dispose 前落盘）→ `close`（释放 unit）。
- * 服务/后端缺失或任何 IO 失败时全部降级为易失行为并只告警一次。
+ * 服务/后端缺失或任何 IO 失败时本次调用降级为易失行为并只告警一次；
+ * 失败结果不进缓存（只缓存成功），下次调用重试打开/读取。
  */
 export class AnchorStore {
   readonly #ctx: unknown;
   readonly #config: PluginConfig;
   readonly #debounceMs: number;
   readonly #now: () => number;
-  readonly #onWarn: (message: string) => void;
-  readonly #warned = new Set<string>();
+  /** 告警出口：共享同键只报一次机制（C-MINOR-6 收编），键带 anchor-store 前缀。 */
+  readonly #warnOnce: WarnOnce;
   readonly #loaded = new Map<string, PersistedAnchorSnapshot | undefined>();
   readonly #pending = new Map<string, SessionRuntime>();
 
@@ -326,17 +328,10 @@ export class AnchorStore {
     this.#config = config;
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.#now = options.now ?? (() => Date.now());
-    this.#onWarn =
-      options.onWarn
-      ?? ((message: string) => {
-        try {
-          (globalThis as unknown as { console?: { warn?: (m: string) => void } }).console?.warn?.(
-            `[dsh-context-strata] ${message}`,
-          );
-        } catch {
-          // 告警面本身失败不改变调度结果
-        }
-      });
+    // 同键只报一次的共享告警机制（C-MINOR-6 收编）：键加 anchor-store 前缀，
+    // 定制 onWarn 收到的消息与收编前逐字一致；缺省出口为带前缀的 console.warn。
+    const base = createWarnOnce(options.onWarn);
+    this.#warnOnce = (key, err) => base(`anchor-store ${key}`, err);
   }
 
   /** 该配置副本（只读，便于测试/诊断）。 */
@@ -352,8 +347,9 @@ export class AnchorStore {
     if (this.#closed) return undefined;
     if (this.#loaded.has(sessionId)) return this.#loaded.get(sessionId);
     const unit = await this.#openUnit();
+    // 只缓存成功（F-02）：打开/读取失败不写负缓存，下次 loadOnce 可重试；
+    // 成功读到（含「无记录」的 parsed=undefined）才进缓存。
     if (unit === undefined) {
-      this.#loaded.set(sessionId, undefined);
       return undefined;
     }
     try {
@@ -364,7 +360,6 @@ export class AnchorStore {
       return parsed;
     } catch (err) {
       this.#warnOnce('load', err);
-      this.#loaded.set(sessionId, undefined);
       return undefined;
     }
   }
@@ -460,7 +455,7 @@ export class AnchorStore {
 
   #openUnit(): Promise<KvUnitLike | undefined> {
     if (this.#unit !== undefined) return this.#unit;
-    this.#unit = (async (): Promise<KvUnitLike | undefined> => {
+    const promise = (async (): Promise<KvUnitLike | undefined> => {
       try {
         const hub = (this.#ctx as { get?: (name: string) => unknown } | undefined)?.get?.(
           'storage',
@@ -483,17 +478,12 @@ export class AnchorStore {
         return undefined;
       }
     })();
-    return this.#unit;
-  }
-
-  #warnOnce(key: string, err: unknown): void {
-    if (this.#warned.has(key)) return;
-    this.#warned.add(key);
-    const detail = err instanceof Error ? err.message : String(err);
-    try {
-      this.#onWarn(`anchor-store ${key}: ${detail}`);
-    } catch {
-      // 告警面失败不改变调度结果
-    }
+    this.#unit = promise;
+    // 只缓存成功（F-02）：打开失败/服务缺失解析为 undefined 时清缓存，
+    // 下次调用重新尝试打开（瞬时失败不再整进程降级易失）；成功则一直缓存。
+    void promise.then((unit) => {
+      if (unit === undefined && this.#unit === promise) this.#unit = undefined;
+    });
+    return promise;
   }
 }

@@ -83,6 +83,7 @@ import {
   type StrataTransactionKind,
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
+import { createWarnOnce } from './warn-once.js';
 import {
   parseContextPressure,
   parseContextWindow,
@@ -401,6 +402,8 @@ export class HostAdapter {
   #healFlight: Promise<void> | undefined;
   /** 是否曾成功注册过（heal 失败后 handle 为空时区分「从未注册」与「待重试注册」）。 */
   #everRegistered = false;
+  /** 失败吞没点告警（C-MINOR-6）：同键只报一次，如 injectNudge 投递失败。 */
+  readonly #warnOnce = createWarnOnce();
 
   constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
     this.#ctx = ctx;
@@ -865,8 +868,9 @@ export class HostAdapter {
         | { inject?: (m: UserMessage) => void }
         | undefined;
       agent?.inject?.(message);
-    } catch {
-      // 投递失败不阻断主流程（fire-and-forget）
+    } catch (err) {
+      // 投递失败不阻断主流程（fire-and-forget），但告警一次留可观测痕迹（C-MINOR-6）
+      this.#warnOnce('adapter.injectNudge', err);
     }
   }
 }
