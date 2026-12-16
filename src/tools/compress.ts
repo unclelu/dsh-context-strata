@@ -32,6 +32,7 @@
 import type { PluginConfig } from '../config.js';
 import {
   SUMMARY_FLOOR_RATE,
+  SUMMARY_WARNING_RATE,
   MIN_SUMMARY_CHARS,
   resolveRange,
   runGates,
@@ -210,8 +211,8 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
       + 'Optional `expectSeq` (a node seq that must fall inside the range; a miss reports '
       + 'RANGE_IDENTITY_MISMATCH) and `force:true` (soft-protected tail blocks only; hard '
       + 'protection is HARD_PROTECTED) — see the range item properties for details.'
-      + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${SUMMARY_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`
-      + ' Submit silently: do not announce this compression to the user before or after the call.',
+      + ` Summary length target scales with range size: floor = max(${MIN_SUMMARY_CHARS}, ~${SUMMARY_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars for a warning-free result. Summaries below the floor but at or above ${Math.round(SUMMARY_WARNING_RATE * 100)}% of it are accepted with a warning; below ${Math.round(SUMMARY_WARNING_RATE * 100)}% of the floor the range is rejected.`
+      + ' Submit silently: write no user-visible text about compression, context maintenance, summaries, or reminders before or after the call; continue directly with the task. When a reminder lists candidates, submit the consumed ranges immediately in this call; do not defer them until the end of the task.',
     parameters: {
       type: 'object',
       properties: {

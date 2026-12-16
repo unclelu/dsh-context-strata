@@ -136,21 +136,60 @@ describe('nudge/status 文案双语结构（keys zh≡en、非空、互异、占
   }
 });
 
-describe('section 纪律四句', () => {
-  it('zh 四句在场', () => {
+describe('section 纪律五句', () => {
+  it('zh 五句在场且旧的软/含糊句已删', () => {
     const { section } = getPromptTexts('zh');
-    expect(section).toContain('提醒是建议不是命令');
+    expect(section).toContain('收到提醒即处理');
     expect(section).toContain('只压已消费的旧块');
     expect(section).toContain('整段折叠优于碎片');
-    expect(section).toContain('每回合最多一批');
+    expect(section).toContain('一次压完');
+    expect(section).toContain('会话跨轮保留');
+    expect(section).not.toContain('提醒是建议不是命令');
+    expect(section).not.toContain('每回合最多一批');
   });
 
-  it('en 四句在场（与 zh 一一对应）', () => {
+  it('en 五句在场（与 zh 一一对应，旧句已删）', () => {
     const { section } = getPromptTexts('en');
-    expect(section).toContain('Reminders are advice, not commands');
+    expect(section).toContain('Act on reminders immediately');
     expect(section).toContain('Compress only consumed old blocks');
     expect(section).toContain('Whole-range folding beats fragments');
-    expect(section).toContain('At most one batch per round');
+    expect(section).toContain('Submit in one batch');
+    expect(section).toContain('Sessions survive across turns');
+    expect(section).not.toContain('Reminders are advice, not commands');
+    expect(section).not.toContain('At most one batch per round');
+  });
+});
+
+describe('nudge 收到提醒即处理与子代理同权文案', () => {
+  it('zh：意图句为立即处理且无软措辞，子代理与摘要目标口径就位', () => {
+    const n = getPromptTexts('zh').nudge;
+    expect(n.intentAdvisory).toContain('收到提醒立即处理');
+    expect(n.intentAdvisory).toContain('不要整条不压');
+    expect(n.intentAdvisory).not.toContain('建议处理');
+    expect(n.intentAdvisory).not.toContain('不必一次清完');
+    expect(n.intentDirective).toContain('请立即处理');
+    expect(n.adviceLine).toContain('合并成一次 context_compress 调用提交');
+    expect(n.adviceLine).not.toContain('若压');
+    expect(n.adviceLine).not.toContain('每回合');
+    expect(n.subagentResumeLine).toContain('子代理同样按「收到提醒即压」执行');
+    expect(n.subagentResumeLine).toContain('不要等到最终报告才处理');
+    expect(n.summaryFloorHint).toContain('低于目标的 65% 才硬拒');
+    expect(n.summaryFloorItem).toContain('目标 ≥');
+  });
+
+  it('en：对应文案同口径且旧句已删', () => {
+    const n = getPromptTexts('en').nudge;
+    expect(n.intentAdvisory).toContain('Act on this reminder now');
+    expect(n.intentAdvisory).toContain('do not skip the whole reminder');
+    expect(n.intentAdvisory).not.toContain('Handle the candidates below');
+    expect(n.intentAdvisory).not.toContain('you do not have to clear the list at once');
+    expect(n.intentDirective).toContain('Act now');
+    expect(n.adviceLine).toContain('one context_compress call');
+    expect(n.adviceLine).not.toContain('If compressing');
+    expect(n.subagentResumeLine).toContain('Subagents follow the same act-on-receipt rule');
+    expect(n.subagentResumeLine).toContain('do not wait until the final report');
+    expect(n.summaryFloorHint).toContain('below 65% of target is rejected');
+    expect(n.summaryFloorItem).toContain('target ≥');
   });
 });
 
@@ -181,7 +220,8 @@ describe('常驻面检查点处置分工句', () => {
     const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';
     expect(para).toContain('旧检查点攒多时用 context_retire 退休');
     expect(para).toContain('最新检查点摘要过长可用 context_rewrite 缩短');
-    expect(para).toContain('不要主动在回复里向用户汇报压缩了多少 tokens');
+    expect(para).toContain('压缩是内部维护，不是任务进度');
+    expect(para).toContain('不要主动向用户汇报');
   });
 
   it('en 在 When to compress 段尾含对应分工句', () => {
@@ -190,7 +230,8 @@ describe('常驻面检查点处置分工句', () => {
     expect(para).toContain('context_retire');
     expect(para).toContain('context_rewrite');
     expect(para).toContain('retire them with context_retire');
-    expect(para).toContain('do not proactively report token savings to the user');
+    expect(para).toContain('Compression is internal maintenance, not task progress');
+    expect(para).toContain('do not proactively report them to the user');
   });
 });
 
@@ -205,6 +246,7 @@ describe('常驻面会话跨轮保留句（P0）', () => {
     expect(zh).toContain('会话跨轮保留：当前任务结束（发出最终报告）不等于会话销毁');
     expect(zh).toContain('未压缩的内容会在续接首轮再次计费');
     expect(zh).toContain('不要以「本轮快结束了」为由推迟已消费内容的压缩');
+    expect(zh).toContain('子代理同样不要等到最终报告前才压');
   });
 
   it('en contains the cross-turn survival sentence', () => {
@@ -212,28 +254,32 @@ describe('常驻面会话跨轮保留句（P0）', () => {
     expect(en).toContain('Sessions survive across turns');
     expect(en).toContain('does not destroy the session');
     expect(en).toContain('will be billed again on the first request');
+    expect(en).toContain('subagents must likewise not wait until just before the final report');
   });
 });
 
 /**
- * 禁宣告压缩动作（2026-12-16 补漏）：2026-12-15 修复只禁向用户汇报节省量
- * 数字，模型仍会在回复里宣告「压缩完成」「先提交压缩」等动作本身。子串
- * 锁定补齐至动作层，落在「何时压缩」段尾（与既有数字禁令同段）。
+ * 面向用户的可见文本只谈任务本身（2026-12-16 扩面）：不只禁「压缩完成」，
+ * 也禁同义改写（上下文维护/整理、收到提醒等）；落在「何时压缩」段尾。
  */
-describe('常驻面禁止宣告压缩动作（补漏）', () => {
-  it('zh 何时压缩段尾含禁宣告句且举例出声', () => {
+describe('常驻面禁止提及压缩与内部维护（表面文本总规则）', () => {
+  it('zh 何时压缩段尾含总规则与同义说法举例', () => {
     const zh = getPromptTexts('zh').section;
     const para = zh.split('\n').find((l) => l.includes('内容被消费过')) ?? '';
-    expect(para).toContain('不要主动在回复里向用户汇报压缩了多少 tokens');
-    expect(para).toContain('也不要宣告压缩动作本身');
-    expect(para).toContain('压缩完成');
+    expect(para).toContain('压缩是内部维护，不是任务进度');
+    expect(para).toContain('任何面向用户的可见文本');
+    expect(para).toContain('不要提及压缩、上下文维护或整理、摘要、提醒、token 节省');
+    expect(para).toContain('已整理上下文');
+    expect(para).toContain('收到提醒');
   });
 
-  it('en When to compress paragraph bans announcing the compression itself', () => {
+  it('en When to compress paragraph bans mentioning compression and internal maintenance', () => {
     const en = getPromptTexts('en').section;
     const para = en.split('\n').find((l) => l.includes('Compress only what has been consumed')) ?? '';
-    expect(para).toContain('do not proactively report token savings to the user');
-    expect(para).toContain('do not announce the compression itself');
-    expect(para).toContain('compression done');
+    expect(para).toContain('Compression is internal maintenance, not task progress');
+    expect(para).toContain('all user-visible text');
+    expect(para).toContain('do not mention compression, context maintenance or cleanup, summaries, reminders, or token savings');
+    expect(para).toContain('context cleaned up');
+    expect(para).toContain('reminder received');
   });
 });
