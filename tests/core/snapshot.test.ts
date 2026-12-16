@@ -93,7 +93,7 @@ describe('segmentation (§5.1): node0, self-blocks, assistant+tool-result, unkno
 
   it('freezes snapshot blocks so consumers cannot mutate the shared read face', () => {
     // bridge entries/values cannot be frozen inside a Map; the ReadonlyMap
-    // type is the constraint there (asserted in types.test) — every other
+    // type is the constraint there (enforced by tsc) — every other
     // reachable container must be frozen (M3)
     const snap = buildSnapshot(
       reduceEvents([

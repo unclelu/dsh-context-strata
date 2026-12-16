@@ -1426,7 +1426,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
 
   it('sampleAnchor: non-finite usage bucket drops only rho, keeps sample', async () => {
     // output 桶非有限：rho 丢弃，样本保留（kind/total 可供 A 分支），
-    // prompt 侧三桶有限故 usagePromptTokens 保留（与 spike-s13 同判据）。
+    // prompt 侧三桶有限故 usagePromptTokens 保留（同锚定采样判据）。
     const byOutput = stubAdapter({
       measure: () => usageMeasurement({
         inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: Number.NaN,
