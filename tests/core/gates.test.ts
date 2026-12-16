@@ -651,21 +651,6 @@ describe('摘要成色', () => {
     expect(r.warnings).toEqual([]);
   });
 
-  it('摘要硬拒文案给真实硬拒线、警告线差距和拆分建议（floor=100，64 字）', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 2500 },
-      { kind: 'user', seqs: [2] },
-    ]);
-    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(64))], cfg());
-    const failure = failuresOf(r).find((f) => f.gate === 'summary-quality');
-    expect(failure?.result.code).toBe('SUMMARY_TOO_SHORT');
-    expect(failure?.result.detail).toContain('below the hard reject line 65');
-    expect(failure?.result.detail).toContain('65% of floor 100');
-    expect(failure?.result.detail).toContain('Add at least 1 more character(s) to pass with a warning');
-    expect(failure?.result.detail).toContain('or 36 to reach the warning-free floor');
-    expect(failure?.result.detail).toContain('alternatively split the range');
-  });
-
   it('警告带放行：源 2500tok 时 floor=100，65 字（恰 0.65）与 99 字 → ok 且恰一条 SUMMARY_NEAR_FLOOR（detail 含摘要长/floor/比值）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1], tokens: 2500 },
@@ -679,8 +664,6 @@ describe('摘要成色', () => {
       expect(r.warnings[0].detail).toContain(String(len));
       expect(r.warnings[0].detail).toContain('100');
       expect(r.warnings[0].detail).toContain(ratio);
-      expect(r.warnings[0].detail).toContain('below the warning-free floor 100');
-      expect(r.warnings[0].detail).toContain('accepted with warning');
     }
   });
 

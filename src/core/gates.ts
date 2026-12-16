@@ -398,15 +398,11 @@ const gateSummaryQuality: Gate = {
     // （trimmedLen*1000 < floor*650，等价于 ratio < 0.65）避免浮点边界误差，
     // 如 floor=100 时 64 拒、65 进警告带，floor=50 时 32 拒、33 进警告带。
     const warningNumerator = Math.round(SUMMARY_WARNING_RATE * 1000);
-    const warningPct = Math.round(SUMMARY_WARNING_RATE * 100);
-    const hardMin = Math.ceil((floor * warningNumerator) / 1000);
     if (trimmedLen * 1000 < floor * warningNumerator) {
       const why = trimmedLen === 0 ? 'summary is empty; ' : '';
-      const toWarn = hardMin - trimmedLen;
-      const toClean = floor - trimmedLen;
       return outcome([fail(
         'SUMMARY_TOO_SHORT',
-        `${why}summary length ${trimmedLen} is below the hard reject line ${hardMin} (${warningPct}% of floor ${floor}; floor = max(${MIN_SUMMARY_CHARS}, 1% of ~${sourceCharsEst} source chars)). Add at least ${toWarn} more character(s) to pass with a warning, or ${toClean} to reach the warning-free floor; alternatively split the range.`,
+        `${why}summary length ${trimmedLen} is below minimum ${floor} (max(50, 1% of ~${sourceCharsEst} source chars))`,
         true,
       )]);
     }
@@ -414,7 +410,7 @@ const gateSummaryQuality: Gate = {
       const ratio = trimmedLen / floor;
       return outcome([], [{
         code: 'SUMMARY_NEAR_FLOOR',
-        detail: `summary length ${trimmedLen} is below the warning-free floor ${floor} (ratio ${ratio.toFixed(2)} of floor; ${warningPct}%-100% band; est. from ${sourceTokens} tokens); accepted with warning — add ${floor - trimmedLen} chars to clear the warning`,
+        detail: `summary length ${trimmedLen} is near the minimum ${floor} (ratio ${ratio.toFixed(2)} of floor; est. from ${sourceTokens} tokens); accepted with warning`,
       }]);
     }
     if (trimmedLen > sourceCharsEst) {

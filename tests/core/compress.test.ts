@@ -39,11 +39,7 @@ import type {
   SnapshotRoute,
   SurfaceBlockId,
 } from '../../src/core/types.js';
-import {
-  SUMMARY_WARNING_RATE as SUMMARY_WARNING_RATE_FROM_TYPES,
-  mintStepTokens,
-  summaryFloorChars as summaryFloorCharsFromTypes,
-} from '../../src/core/types.js';
+import { mintStepTokens, summaryFloorChars as summaryFloorCharsFromTypes } from '../../src/core/types.js';
 import { estimateNodeTokens } from '../../src/core/projection.js';
 import { formatHistoryRefs } from '../../src/core/txbuilder.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
@@ -186,20 +182,15 @@ describe('工具声明（并发口径 + 注册面）', () => {
     expect(typeof tool.execute).toBe('function');
   });
 
-  it('工具描述含静默提交与收到提醒即处理句（调用前后都不得向用户提及内部维护）', () => {
+  it('工具描述含静默提交句：调用前后都不得向用户宣告压缩（2026-12-16 补漏）', () => {
     const { tool } = makeTool(new FakeAdapter());
-    expect(tool.description).toContain('Submit silently');
-    expect(tool.description).toContain(
-      'write no user-visible text about compression, context maintenance, summaries, or reminders before or after the call',
-    );
-    expect(tool.description).toContain('submit the consumed ranges immediately in this call');
-    expect(tool.description).toContain('do not defer them until the end of the task');
+    expect(tool.description).toContain('do not announce this compression');
   });
 
-  it('工具描述含摘要目标与硬拒线句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
+  it('工具描述含摘要下限公式句，示例数字由 summaryFloorChars(80000) 算出且与 types 定义同一函数', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(summaryFloorCharsFromGates).toBe(summaryFloorCharsFromTypes);
-    const expected = ` Summary length target scales with range size: floor = max(50, ~1% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorCharsFromTypes(80000)} chars for a warning-free result. Summaries below the floor but at or above ${Math.round(SUMMARY_WARNING_RATE_FROM_TYPES * 100)}% of it are accepted with a warning; below ${Math.round(SUMMARY_WARNING_RATE_FROM_TYPES * 100)}% of the floor the range is rejected.`;
+    const expected = ` Summary length floor scales with range size: at least max(50, ~1% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorCharsFromTypes(80000)} chars; shorter summaries near the floor are accepted with a warning.`;
     expect(tool.description).toContain(expected);
   });
 });

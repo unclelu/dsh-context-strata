@@ -239,13 +239,12 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(excludedLine).toContain('wait 1 more');
   });
 
-  it('含下一步生效口径、摘要目标行与收到即处理指令', () => {
+  it('含下一步生效口径与摘要下限行（提交提示句不在提醒内，批量口径只归常驻 section）', () => {
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
-    expect(planned).toContain('Act on this reminder now');
-    expect(planned).toContain('submit the consumed ranges');
+    expect(planned).not.toContain('Submit the consumed ranges');
     expect(planned.toLowerCase()).toMatch(/next step|下一步/);
-    expect(planned).toContain('Summary targets:');
+    expect(planned).toContain('Summary floors:');
   });
 
   it('zh 档含对应要点（候选头与排除汇总不随语言丢失）', () => {
@@ -481,18 +480,18 @@ describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () 
     const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
     const order = [
       idx('增长约 51000'),
-      idx('收到提醒立即处理'),
+      idx('请处理下列候选'),
       idx('当前压力'),
       idx('候选区间'),
       idx('1. b1'),
       idx('未列入'),
-      idx('摘要目标'),
+      idx('摘要下限'),
       idx('本提醒自下一步起生效'),
-      idx('把本次已消费候选合并成一次'),
+      idx('若压，优先覆盖整段讨论'),
     ];
     for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
     for (let i = 1; i < order.length; i++) expect(order[i]).toBeGreaterThan(order[i - 1]);
-    expect(lines[lines.length - 1]).toContain('把本次已消费候选合并成一次'); // 纪律尾句恒尾行
+    expect(lines[lines.length - 1]).toContain('若压，优先覆盖整段讨论'); // 纪律尾句恒尾行
   });
 
   it('directive：首行换指令口吻且无纪律尾句', () => {
@@ -500,7 +499,7 @@ describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () 
       decision: 'regular', locale: 'en', growthTokens: 51000,
       plan: planOf(snap, cfg1), intent: 'directive',
     });
-    expect(text).toContain('Act now: growth has reached the reminder line');
+    expect(text).toContain('Please handle this immediately');
     expect(text).not.toContain('Advice: safe to ignore');
   });
 
@@ -544,7 +543,7 @@ describe('renderNudgeList 检查点处置建议行', () => {
   const checkpointIds = (snap: ReturnType<typeof longCheckpointSnapshot>) =>
     snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').map((b) => b.id);
 
-  it('ok 路径：retire/rewrite 两行在摘要目标行之后、生效行之前', () => {
+  it('ok 路径：retire/rewrite 两行在摘要下限行之后、生效行之前', () => {
     const snap = longCheckpointSnapshot([1600, 2400]); // 400 / 600 tokens
     const [oldId, latestId] = checkpointIds(snap);
     const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
@@ -558,8 +557,8 @@ describe('renderNudgeList 检查点处置建议行', () => {
     expect(text).toContain(latestId);
     const lines = text.split('\n');
     const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
-    expect(idx('摘要目标')).toBeGreaterThanOrEqual(0);
-    expect(idx('摘要目标')).toBeLessThan(idx('可退休'));
+    expect(idx('摘要下限')).toBeGreaterThanOrEqual(0);
+    expect(idx('摘要下限')).toBeLessThan(idx('可退休'));
     expect(idx('可退休')).toBeLessThan(idx('摘要偏长'));
     expect(idx('摘要偏长')).toBeLessThan(idx('本提醒自下一步起生效'));
   });
@@ -684,7 +683,7 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
     expect(text).toContain(EN_ESCALATED_3);
     expect(text).not.toContain('{streak}');
     // 恒有行序：标题(0) → intent 首行(1) → 压力行(2) → 升级行(其后)
-    expect(lines[1]).toContain('Act on this reminder now');
+    expect(lines[1]).toContain('Please handle the candidates below');
     expect(lines[2]).toContain('Current pressure');
     expect(lines[3]).toContain('Ignored 3 nudges in a row');
   });
@@ -739,7 +738,7 @@ describe('renderNudgeList 常规档触发依据（增长量标题）与部分区
 
 });
 
-describe('renderNudgeList 摘要目标行（契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
+describe('renderNudgeList 摘要下限行（契约前移：逐候选合计，与门判定同源 summaryFloorChars）', () => {
   it('候选行后出逐候选下限行（数字与 summaryFloorChars 同源）；位置在生效提示前', () => {
     const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
     const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
@@ -748,11 +747,11 @@ describe('renderNudgeList 摘要目标行（契约前移：逐候选合计，与
     expect(b1).toBeDefined();
     const floor = summaryFloorChars(b1?.tokens ?? 0);
     const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg) });
-    expect(zh).toContain(`候选 1 目标 ≥ ${floor} 字符`);
+    expect(zh).toContain(`候选 1 ≥ ${floor} 字符`);
     expect(zh).toContain(`合计 ≥ ${floor} 字符`);
     const zhLines = zh.split('\n');
     const candIdx = zhLines.findIndex((l) => l.includes('1. b1'));
-    const footerIdx = zhLines.findIndex((l) => l.includes('摘要目标'));
+    const footerIdx = zhLines.findIndex((l) => l.includes('摘要下限'));
     const effectiveIdx = zhLines.findIndex((l) => l.includes('本提醒自下一步起生效'));
     expect(candIdx).toBeGreaterThanOrEqual(0);
     expect(footerIdx).toBeGreaterThan(candIdx);
@@ -762,7 +761,7 @@ describe('renderNudgeList 摘要目标行（契约前移：逐候选合计，与
     expect(zh).not.toContain('已消费完的区间可以先提交');
 
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg) });
-    expect(en).toContain(`candidate 1 target ≥ ${floor} chars`);
+    expect(en).toContain(`candidate 1 ≥ ${floor} chars`);
     expect(en).toContain(`total ≥ ${floor} chars`);
   });
 
@@ -777,11 +776,11 @@ describe('renderNudgeList 摘要目标行（契约前移：逐候选合计，与
     expect(compressible).toBe(0);
     const zh = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg) });
     expect(zh).toContain('当前无可压候选');
-    expect(zh).not.toContain('摘要目标');
+    expect(zh).not.toContain('摘要下限');
     expect(zh).not.toContain('候选区间（旧→新');
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg) });
     expect(en).toContain('No compressible candidates');
-    expect(en).not.toContain('Summary targets');
+    expect(en).not.toContain('Summary floors');
   });
 });
 
