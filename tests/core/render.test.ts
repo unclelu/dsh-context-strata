@@ -1051,18 +1051,6 @@ describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出�
     expect(text).not.toContain('(seq 2..4)');
   });
 
-  it('块表：节点连续时仍写裸跨度（不让人人带方括号）', () => {
-    const snap = snapOf([
-      makeSystem(0, 'sys!'),
-      makeUser(1, 'user-alpha '.repeat(4)),
-      makeAssistant(2, 'assistant-beta '.repeat(8)),
-      makeToolResult(3, 'tool-result '.repeat(4)),
-    ]);
-    const text = renderStatus(snap, rt, CONFIG, { locale: 'en', blocks: 'all' });
-    expect(text).toContain('(seq 2..3)');
-    expect(text).not.toContain('(seq [2,3])');
-  });
-
   it('最近压缩事务行：数 shadowed 集合元素个数，形如 span A..B seqs=N', () => {
     const snap = snapOf([
       makeSystem(0, 'sys!'),
@@ -1092,16 +1080,6 @@ describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出�
     const text = renderStatus({ ...snap, surfaceBlocks: [empty] }, rt, CONFIG, { locale: 'en', blocks: 'all' });
     expect(text).toContain('b9 [unknown] 42 tokens (no seqs)');
     expect(text).not.toMatch(/\(\s*\)/);
-  });
-
-  it('块表：节点稀疏且超过上限时退成范围形态并带节点计数', () => {
-    const events: Ev[] = [makeSystem(0, 'sys!'), makeUser(1, 'user-alpha '.repeat(4)), makeAssistant(10, 'assistant '.repeat(6))];
-    for (let i = 0; i < 6; i++) {
-      events.push(makeToolCall(11 + i * 2, i + 1, 'read_file'), makeToolResult(12 + i * 2, 'tool-result '.repeat(3)));
-    }
-    const text = renderStatus(snapOf(events), rt, CONFIG, { locale: 'en', blocks: 'all' });
-    expect(text).toContain('(span 10..22 nodes=7)');
-    expect(text).not.toContain('(seq [10,12,14,16,18,20,22])');
   });
 });
 

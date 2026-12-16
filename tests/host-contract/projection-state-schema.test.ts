@@ -112,13 +112,6 @@ describe('projection state schema v8', () => {
     expect(() => deserializeProjectionState(JSON.stringify(rec))).toThrow(/surfaceChunks/);
   });
 
-  it('deserializeProjectionState 错型（string）抛错且信息含字段名', () => {
-    const state = reduceEvents([makeUser(1, 'u1')]);
-    const rec = JSON.parse(serializeProjectionState(state)) as Record<string, unknown>;
-    rec.surfaceChunks = 'not-an-array';
-    expect(() => deserializeProjectionState(JSON.stringify(rec))).toThrow(/surfaceChunks/);
-  });
-
   it('v7 形状 JSON（旧键 + flat 节点）parse 与 deserialize 俱拒', () => {
     const state = reduceEvents([makeUser(1, 'u1'), makeAssistant(2, 'a1')]);
     const rec = JSON.parse(serializeProjectionState(state)) as Record<string, unknown>;

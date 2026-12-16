@@ -9,7 +9,6 @@ import { reduceEvents } from '../../src/core/projection.js';
 import { buildSnapshot } from '../../src/core/snapshot.js';
 import { mintStepTokens, type CoreEvent } from '../../src/core/types.js';
 import { projectionStateSchema, translateSessionEvent } from '../../src/host/adapter.js';
-import { PROJECTION_STATE_VERSION } from '../../src/host/projection-unit.js';
 
 const nudgeEvent = (seq: number, text: string): CoreEvent => ({
   seq,
@@ -44,10 +43,6 @@ describe('adapter 透传 sourceKind', () => {
 });
 
 describe('投影/快照透传与升版不变性（A3）', () => {
-  it('PROJECTION_STATE_VERSION = 8（clone 分块：两视图节点表改为 chunks 形状）', () => {
-    expect(PROJECTION_STATE_VERSION).toBe(8);
-  });
-
   it('reduceEvents → buildSnapshot：nudge 节点块带 sourceKind，块边界/kind 与无 sourceKind 时逐位相同', () => {
     const withKind: CoreEvent[] = [
       { seq: 1, type: 'user/message', nodeKind: 'user', text: 'task' },

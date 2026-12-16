@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CHUNK_MAX,
   ProjectionAnchorError,
   applyCoreEvent,
   buildSeqTextMap,
@@ -670,5 +671,21 @@ describe('P2 retired checkpoint set & ledger kind (§6.1)', () => {
       ...tx('native-42', 3),
     ]);
     expect(native.compressTransactions[0]).toMatchObject({ origin: 'native', kind: 'compress' });
+  });
+});
+
+describe('chunk 分组不变式', () => {
+  it('两表无空 chunk 且每 chunk 不超过 CHUNK_MAX', () => {
+    const events = [makeSystem(0, 'sys!!!')];
+    for (let i = 1; i <= 20; i++) {
+      events.push(i % 2 === 1 ? makeUser(i, `u${i}`) : makeAssistant(i, `a${i}`));
+    }
+    const state = reduceEvents(events);
+    for (const table of [state.surfaceChunks, state.historyChunks]) {
+      for (const chunk of table) {
+        expect(chunk.length).toBeGreaterThan(0);
+        expect(chunk.length).toBeLessThanOrEqual(CHUNK_MAX);
+      }
+    }
   });
 });

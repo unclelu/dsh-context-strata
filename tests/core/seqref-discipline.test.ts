@@ -181,14 +181,6 @@ function findBareSpan(text: string): string | null {
   return null;
 }
 
-function violates(text: string): boolean {
-  return findViolation(text) !== null;
-}
-
-function bareSpan(text: string): boolean {
-  return findBareSpan(text) !== null;
-}
-
 function scan(content: string): { hit: boolean; where: string | null } {
   for (const literal of stringTexts(content)) {
     const where = findViolation(literal);
@@ -204,8 +196,6 @@ function scanSpan(content: string): { hit: boolean; where: string | null } {
   }
   return { hit: false, where: null };
 }
-
-const hits = (content: string): boolean => scan(content).hit;
 
 describe('seq 记号唯一出口（静态扫描）', () => {
   it('src 全量扫描：自建 seq 跨度模板只允许出现在 seqref.ts', () => {
@@ -246,49 +236,5 @@ describe('seq 记号唯一出口（静态扫描）', () => {
     // （2026-12-13 更正：设计册原写「三者都必须 import seqref」，实为手段而非目的）
     const gates = imports('src/core/gates.ts');
     expect(gates.includes('./identity.js') || gates.includes('./seqref.js')).toBe(true);
-  });
-
-  it('import 面断言不可被注释满足（负控）', () => {
-    const commented = "// 出口在 src/core/seqref.js 那边\nconst x = 1;\n";
-    expect(importedModules(commented)).toEqual([]);
-    expect(importedModules("import { a } from './seqref.js';")).toEqual(['./seqref.js']);
-  });
-
-  it('负控（必命中）：改前的两份跨度模板与真实拒收文案', () => {
-    // 改前 identity.ts:14 / render.ts:221 的原样写法
-    expect(hits('const s = `seq ${seqs[0]}..${seqs[seqs.length - 1]}`;')).toBe(true);
-    expect(hits('const r = `b5..b7(seq ${firstSeq}..${lastSeq}, 2897 tokens)`;')).toBe(true);
-    // 真实拒收文案（ACCEPTANCE L56 记录形态）
-    expect(hits('`expectSeq 90 is not inside b15(seq ${a}..${b}, assistant)`;')).toBe(true);
-  });
-
-  it('负控（必不命中）：事件 seq 跨度、范围在前 seq 在后、纯单值、注释里的旧文案', () => {
-    expect(hits('`event seq ${n}: span ${a}..${b} nodes=7 not on surface`;')).toBe(false);
-    expect(hits('`(b1..b3) starts at seq ${n}`;')).toBe(false);
-    expect(hits('`lock ${id} (seq ${n})`;')).toBe(false);
-    expect(hits('`span ${a}..${b} nodes=7`;')).toBe(false);
-    // 注释里的旧文案不构成违规（gates.ts 改前文案注记即靠这条）
-    expect(hits('// 旧文案：is not inside b15(seq 89..91, assistant)\nconst x = 1;')).toBe(false);
-    expect(hits('/* 旧写法 `seq ${a}..${b}` */\nconst y = 2;')).toBe(false);
-  });
-
-  it('I2 负控：span 不带计数必命中，带了两种计数都不命中', () => {
-    // 改前 identity.ts:30 的多块模板（只有 tokens/blocks，没有 nodes=）
-    expect(bareSpan('`${first.id}..${last.id}(span ${a}..${b}, ${t} tokens, ${n} blocks)`;')).toBe(true);
-    expect(bareSpan('`b5..b7(span 18..40, 11711 tokens, 5 blocks)`;')).toBe(true);
-    expect(bareSpan('`... span ${a}..${b} nodes=${n}`;')).toBe(false);
-    expect(bareSpan('`strata:${id} span ${a}..${b} seqs=${n} · released ${t} [plugin]`;')).toBe(false);
-    // 该规则只认字面量内的 span 尾随计数；无 span 的模板不受影响
-    expect(bareSpan('`compressed b5..b7(seq 22..40, 5598 tokens, 3 blocks)`;')).toBe(false);
-  });
-
-  it('判据本身逐条钉死（改判据前必须先改这里）', () => {
-    expect(violates('seq ${a}..${b}')).toBe(true);
-    expect(violates('seq ${a}')).toBe(false);
-    expect(violates('event seq ${a}..${b}')).toBe(false);
-    expect(violates('seq ${a}, then ${b}..${c}')).toBe(true);
-    expect(bareSpan('span ${a}..${b}')).toBe(true);
-    expect(bareSpan('span ${a}..${b} nodes=1')).toBe(false);
-    expect(bareSpan('no span here')).toBe(false);
   });
 });

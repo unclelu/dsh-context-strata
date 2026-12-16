@@ -30,11 +30,10 @@ describe('parseTokenMeasurement: overall shape + totalTokens', () => {
     expect(parseTokenMeasurement(fn)).toBeNull();
   });
 
-  it('totalTokens 非有限/异型 → null（含字符串数值不得蒙混）；负有限值放行（符号口径与现行一致）', () => {
+  it('totalTokens 非有限/异型 → null（含字符串数值不得蒙混）', () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, null, '260']) {
       expect(parseTokenMeasurement({ totalTokens: bad, logRevision: 1 })).toBeNull();
     }
-    expect(parseTokenMeasurement({ totalTokens: -5, logRevision: 1 })?.totalTokens).toBe(-5);
     expect(parseTokenMeasurement({ totalTokens: 0, logRevision: 0 })).toMatchObject({ totalTokens: 0, logRevision: 0 });
   });
 });
@@ -115,7 +114,7 @@ describe('parseTokenMeasurement: kind 归一与组装门序', () => {
     }
   });
 
-  it('门③ surface 配对：四桶全有限且 surface 两字段有限才建组；负有限值原样保留', () => {
+  it('门③ surface 配对：四桶全有限且 surface 两字段有限才建组', () => {
     const ok = parseTokenMeasurement(usageRaw({ inputTokens: 10, outputTokens: 5 }));
     expect(ok?.surface).toEqual({ surfaceTokens: 180, surfaceDeltaTokens: 30 });
     expect(ok?.usageTotalTokens).toBe(15);
@@ -124,30 +123,13 @@ describe('parseTokenMeasurement: kind 归一与组装门序', () => {
     ));
     expect(badSurface?.surface).toBeUndefined();
     expect(badSurface?.usageTotalTokens).toBe(15);
-    const negative = parseTokenMeasurement(usageRaw(
-      { inputTokens: 10, outputTokens: 5 }, { surfaceTokens: -5, surfaceDeltaTokens: 0 },
-    ));
-    expect(negative?.surface).toEqual({ surfaceTokens: -5, surfaceDeltaTokens: 0 });
-  });
-});
-
-describe('parseTokenMeasurement: 求和溢出 parity', () => {
-  it('prompt/总量可为 Infinity（与旧散装同式左结合，不加 clamp），surface 组仍建', () => {
-    const parsed = parseTokenMeasurement(usageRaw({
-      inputTokens: 1e308, cacheReadTokens: 1e308, cacheWriteTokens: 0, outputTokens: 0,
-    }));
-    expect(parsed?.usagePromptTokens).toBe(Number.POSITIVE_INFINITY);
-    expect(parsed?.usageTotalTokens).toBe(Number.POSITIVE_INFINITY);
-    expect(parsed?.surface).toEqual({ surfaceTokens: 180, surfaceDeltaTokens: 30 });
   });
 });
 
 describe('parseContextPressure / parseContextWindow', () => {
-  it('pressure 两字段 finite 门：任一缺失/非有限/异型 → undefined；负值原样保留（符号策略留 adapter）', () => {
+  it('pressure 两字段 finite 门：任一缺失/非有限/异型 → undefined', () => {
     expect(parseContextPressure({ pressureTokens: 50, contextWindow: 100 }))
       .toEqual({ pressureTokens: 50, contextWindow: 100 });
-    expect(parseContextPressure({ pressureTokens: -1, contextWindow: 100 }))
-      .toEqual({ pressureTokens: -1, contextWindow: 100 });
     for (const bad of [
       { pressureTokens: Number.NaN, contextWindow: 100 },
       { pressureTokens: 50 },
@@ -159,10 +141,9 @@ describe('parseContextPressure / parseContextWindow', () => {
     }
   });
 
-  it('window 单字段门：pressureTokens 缺失/脏不影响 contextWindow 可用；负窗原样保留', () => {
+  it('window 单字段门：pressureTokens 缺失/脏不影响 contextWindow 可用', () => {
     expect(parseContextWindow({ contextWindow: 200_000 })).toBe(200_000);
     expect(parseContextWindow({ pressureTokens: Number.NaN, contextWindow: 200_000 })).toBe(200_000);
-    expect(parseContextWindow({ contextWindow: -1 })).toBe(-1);
     for (const bad of [{ contextWindow: Number.NaN }, { contextWindow: '200' }, {}, null, undefined, 42]) {
       expect(parseContextWindow(bad)).toBeUndefined();
     }

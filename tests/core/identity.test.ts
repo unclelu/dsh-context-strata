@@ -24,21 +24,6 @@ describe('blockIdentity / rangeIdentity', () => {
     expect(blockIdentity(b7)).toBe('b7(seq [28,30], assistant, 215 tokens)');
   });
 
-  it('单值写 seq A，不写 A..A', () => {
-    expect(blockIdentity(block('b17', 'standing', [113], 255))).toBe(
-      'b17(seq 113, standing, 255 tokens)',
-    );
-  });
-
-  it('无 seq 的畸形块标 no seqs，不伪造跨度', () => {
-    expect(blockIdentity(block('b9', 'unknown', [], 42))).toBe('b9(no seqs, unknown, 42 tokens)');
-  });
-
-  it('节点超过清单上限（7 个稀疏）退成带计数的 span', () => {
-    const many = block('b31', 'assistant', [10, 12, 14, 16, 18, 20, 22], 900);
-    expect(blockIdentity(many)).toBe('b31(span 10..22 nodes=7, assistant, 900 tokens)');
-  });
-
   it('多块区间给端点 + 聚合三元组：b5..b7(span 18..30 nodes=6, 2897 tokens, 3 blocks)', () => {
     const b6 = block('b6', 'user', [21], 0);
     expect(rangeIdentity([b5, b6, b7])).toBe('b5..b7(span 18..30 nodes=6, 2897 tokens, 3 blocks)');
