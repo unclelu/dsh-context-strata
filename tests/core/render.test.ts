@@ -239,10 +239,11 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(excludedLine).toContain('wait 1 more');
   });
 
-  it('含下一步生效口径与摘要下限行（提交提示句不在提醒内，批量口径只归常驻 section）', () => {
+  it('含下一步生效口径、摘要下限行与直接调用三步（提交口径在提醒内）', () => {
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
-    expect(planned).not.toContain('Submit the consumed ranges');
+    expect(planned).toContain('A reminder takes three steps');
+    expect(planned).toContain('call context_compress directly');
     expect(planned.toLowerCase()).toMatch(/next step|下一步/);
     expect(planned).toContain('Summary floors:');
   });
@@ -467,11 +468,11 @@ describe('展示同口径（结构修复：增长行走 stepTokens − stepBasel
   });
 });
 
-describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () => {
+describe('renderNudgeList 恒有行契约（新结构：事实→行动→三步→候选）', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
 
-  it('zh 正常形态：标题→intent→压力→候选头→候选行→排除→下限→生效→纪律尾句', () => {
+  it('zh advisory 正常形态：标题→压力→行动首句→三步→候选头→候选行→排除→下限→生效且生效恒尾行', () => {
     const text = renderNudgeList(snap, cfg1, {
       decision: 'regular', locale: 'zh', growthTokens: 51000,
       plan: planOf(snap, cfg1), intent: 'advisory',
@@ -480,48 +481,69 @@ describe('renderNudgeList 恒有行契约（顺序与集合逐行锁定）', () 
     const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
     const order = [
       idx('增长约 51000'),
-      idx('请处理下列候选'),
       idx('当前压力'),
-      idx('候选区间'),
+      idx('现在就压：'),
+      idx('收到提醒只做三步'),
+      idx('候选区间（旧→新'),
       idx('1. b1'),
       idx('未列入'),
       idx('摘要下限'),
       idx('本提醒自下一步起生效'),
-      idx('若压，优先覆盖整段讨论'),
     ];
     for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
     for (let i = 1; i < order.length; i++) expect(order[i]).toBeGreaterThan(order[i - 1]);
-    expect(lines[lines.length - 1]).toContain('若压，优先覆盖整段讨论'); // 纪律尾句恒尾行
+    expect(lines[lines.length - 1]).toContain('本提醒自下一步起生效');
+    expect(text).not.toContain('若压，优先覆盖整段讨论');
   });
 
-  it('directive：首行换指令口吻且无纪律尾句', () => {
+  it('en directive + 升级 + 子会话：标题→压力→升级行→行动首句→三步→子会话行→候选头', () => {
     const text = renderNudgeList(snap, cfg1, {
-      decision: 'regular', locale: 'en', growthTokens: 51000,
-      plan: planOf(snap, cfg1), intent: 'directive',
+      decision: 'regular', locale: 'en', growthTokens: 60000,
+      plan: planOf(snap, cfg1), intent: 'directive', streak: 3, subagentChild: true,
     });
-    expect(text).toContain('Please handle this immediately');
-    expect(text).not.toContain('Advice: safe to ignore');
+    const lines = text.split('\n');
+    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
+    const order = [
+      idx('growth is about 60000'),
+      idx('Current pressure'),
+      idx('Ignored 3 nudges in a row'),
+      idx('Submit immediately — no more deferring:'),
+      idx('A reminder takes three steps'),
+      idx('Subagents compress on the spot too'),
+      idx('Candidate ranges'),
+    ];
+    for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
+    for (let i = 1; i < order.length; i++) expect(order[i]).toBeGreaterThan(order[i - 1]);
+    expect(text).not.toContain('Compress now:');
   });
 
-  it('无候选三源：评估失败 / 全低于下限 / 真无候选 各自成句', () => {
-    const failed = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'zh' });
+  it('无候选三源：评估失败 / 全低于下限 / 真无候选各自成句，且不渲染催压、三步、升级、子会话行', () => {
+    const failed = renderNudgeList(snap, cfg1, {
+      decision: 'regular', locale: 'zh', intent: 'advisory', subagentChild: true, streak: 3,
+    });
     expect(failed).toContain('候选评估失败');
+    expect(failed).not.toContain('收到提醒只做三步');
+    expect(failed).not.toContain('现在就压：');
+    expect(failed).not.toContain('已连续忽略提醒');
+    expect(failed).not.toContain('子会话同样当场压');
     const below = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 1 }, {
       decision: 'regular', locale: 'zh',
       plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 1 }),
     });
     expect(below).toContain('低于单区间下限');
     expect(below).toContain('可压总量约 12 tokens');
+    expect(below).not.toContain('收到提醒只做三步');
     const none = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 99 }, {
       decision: 'regular', locale: 'zh',
       plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 99 }),
     });
     expect(none).toContain('当前无可压候选');
     expect(none).not.toContain('候选评估失败');
+    expect(none).not.toContain('收到提醒只做三步');
   });
 });
 
-describe('renderNudgeList 检查点处置建议行', () => {
+describe('renderNudgeList 不再渲染检查点处置建议行', () => {
   /** 长摘要检查点面：summaryLens 为各检查点摘要字符数（tokens≈len/4），检查点间夹 user 块。 */
   function longCheckpointSnapshot(summaryLens: number[]) {
     const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
@@ -540,73 +562,17 @@ describe('renderNudgeList 检查点处置建议行', () => {
     });
   }
 
-  const checkpointIds = (snap: ReturnType<typeof longCheckpointSnapshot>) =>
-    snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').map((b) => b.id);
-
-  it('ok 路径：retire/rewrite 两行在摘要下限行之后、生效行之前', () => {
+  it('即使存在 retire/rewrite 建议，提醒也不出现建议行（建议归 status）', () => {
     const snap = longCheckpointSnapshot([1600, 2400]); // 400 / 600 tokens
-    const [oldId, latestId] = checkpointIds(snap);
     const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const text = renderNudgeList(snap, cfg, {
       decision: 'regular', locale: 'zh', growthTokens: 51000,
       plan: planOf(snap, cfg), intent: 'advisory',
     });
-    expect(text).toContain('可退休');
-    expect(text).toContain(oldId);
-    expect(text).toContain('context_rewrite');
-    expect(text).toContain(latestId);
-    const lines = text.split('\n');
-    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
-    expect(idx('摘要下限')).toBeGreaterThanOrEqual(0);
-    expect(idx('摘要下限')).toBeLessThan(idx('可退休'));
-    expect(idx('可退休')).toBeLessThan(idx('摘要偏长'));
-    expect(idx('摘要偏长')).toBeLessThan(idx('本提醒自下一步起生效'));
-  });
-
-  it('empty 路径：listed=0 但建议存在时 rewrite 行照出（不被无候选句吞掉）', () => {
-    const snap = longCheckpointSnapshot([2400]); // 最新检查点 600 tokens
-    const [onlyId] = checkpointIds(snap);
-    const cfg = { ...CONFIG, preserveRecentBlocks: 99 };
-    const text = renderNudgeList(snap, cfg, {
-      decision: 'regular', locale: 'zh', plan: planOf(snap, cfg),
-    });
-    expect(text).toContain('当前无可压候选');
-    expect(text).toContain('摘要偏长');
-    expect(text).toContain(onlyId);
-  });
-
-  it('failed 路径（无 plan）：建议行结构上不出', () => {
-    const snap = longCheckpointSnapshot([1600, 2400]);
-    const text = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh' });
-    expect(text).toContain('候选评估失败');
     expect(text).not.toContain('可退休');
+    expect(text).not.toContain('context_retire');
     expect(text).not.toContain('context_rewrite');
-  });
-
-  it('cap 情形：retire 只列前 3（降序），余数以「等 N 个」收尾', () => {
-    const snap = longCheckpointSnapshot([3600, 3200, 2800, 2400, 2000, 2400]);
-    const ids = checkpointIds(snap); // 900/800/700/600/500 + 最新 600
-    const cfg = { ...CONFIG, preserveRecentBlocks: 0, minCandidateTokens: 100000 };
-    const text = renderNudgeList(snap, cfg, {
-      decision: 'regular', locale: 'zh', growthTokens: 51000, plan: planOf(snap, cfg),
-    });
-    const retireLine = text.split('\n').find((l) => l.includes('可退休')) ?? '';
-    expect(retireLine).toContain('等 2 个');
-    expect(retireLine).toContain(ids[0]);
-    expect(retireLine).toContain(ids[1]);
-    expect(retireLine).toContain(ids[2]);
-    expect(retireLine).not.toContain(ids[3]); // 600-token 第 4 候选只进 overflow 计数
-    expect(retireLine).not.toContain(ids[4]);
-  });
-
-  it('无建议时建议行不出（标准面小检查点 < 门槛）', () => {
-    const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
-    const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
-    const text = renderNudgeList(snap, cfg, {
-      decision: 'regular', locale: 'zh', growthTokens: 51000, plan: planOf(snap, cfg),
-    });
-    expect(text).not.toContain('可退休');
-    expect(text).not.toContain('context_rewrite');
+    expect(text).not.toContain('摘要偏长');
   });
 });
 
@@ -671,45 +637,47 @@ describe('renderStatus 检查点处置建议回显', () => {
 describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 regular 档）', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
   // CONFIG.deferThreshold 为默认值 3
-  const cfg = { ...CONFIG, preserveRecentBlocks: 1 };
+  const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+  const plan = planOf(snap, cfg);
   const EN_ESCALATED_3 =
-    'Ignored 3 nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher — waiting longer only means writing more summary in one go. Submit the consumed candidates immediately.';
+    'Ignored 3 nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher. Submit the consumed candidates immediately.';
   const ZH_ESCALATED_3 =
-    '已连续忽略提醒 3 次：每次推迟都让候选多积一段、摘要下限跟着涨——再等下去，一次要写的摘要只会更多。现在立即提交已消费的候选。';
+    '已连续忽略提醒 3 次：每次推迟都让候选多积一段、摘要下限跟着涨。现在立即提交已消费的候选。';
 
-  it('(a) regular + streak=3（达阈值）→ 升级行在 intent 首行之后、压力行之后且 {streak} 已替换（恒有行序）', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
+  it('(a) regular + streak=3（达阈值）→ 升级行在压力之后、行动首句之后且 {streak} 已替换', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3, plan });
     const lines = text.split('\n');
+    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
     expect(text).toContain(EN_ESCALATED_3);
     expect(text).not.toContain('{streak}');
-    // 恒有行序：标题(0) → intent 首行(1) → 压力行(2) → 升级行(其后)
-    expect(lines[1]).toContain('Please handle the candidates below');
-    expect(lines[2]).toContain('Current pressure');
-    expect(lines[3]).toContain('Ignored 3 nudges in a row');
+    expect(idx('Current pressure')).toBeGreaterThanOrEqual(0);
+    expect(idx('Ignored 3 nudges in a row')).toBeGreaterThan(idx('Current pressure'));
+    expect(idx('Compress now:')).toBeGreaterThan(idx('Ignored 3 nudges in a row'));
   });
 
-  it('(b) regular + streak=2（未达阈值）→ 不含升级行', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 2 });
+  it('(b) regular + streak=2（未达阈值）→ 不含升级行，行动首句仍在', () => {
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 2, plan });
     expect(text).not.toContain('Ignored');
     expect(text).not.toContain('nudges in a row');
     expect(text).not.toContain('{streak}');
+    expect(text).toContain('Compress now:');
   });
 
   it('(d) decision=undefined + streak=9 → 不含升级行（显式判据钉住）', () => {
-    const text = renderNudgeList(snap, cfg, { locale: 'en', streak: 9 });
+    const text = renderNudgeList(snap, cfg, { locale: 'en', streak: 9, plan });
     expect(text).not.toContain('Ignored');
     expect(text).not.toContain('nudges in a row');
     expect(text).not.toContain('{streak}');
   });
 
   it('(e) zh 档 streak=3 → 含 zh 定稿升级行（{streak} 已替换为 3）', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', streak: 3 });
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', streak: 3, plan });
     expect(text).toContain(ZH_ESCALATED_3);
     expect(text).not.toContain('{streak}');
   });
 
   it('(e) en 档 streak=3 → 含 en 定稿升级行（{streak} 已替换为 3）', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3 });
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3, plan });
     expect(text).toContain(EN_ESCALATED_3);
     expect(text).not.toContain('{streak}');
   });
@@ -869,7 +837,7 @@ describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）
   it('缺省 relevant：列全部非检查点块 + 最新检查点，更早检查点折叠为计数', () => {
     const snap = twoCheckpointSnapshot();
     const text = renderStatus(snap, rt, CONFIG, { locale: 'en' });
-    expect(text).toContain('block table (bN positions drift; check node seqs/kind before compressing):');
+    expect(text).toContain('block table (bN positions drift; node seqs and kinds are as listed):');
 
     const cps = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint');
     expect(cps.length).toBe(2);
@@ -957,7 +925,7 @@ describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）
   it('zh 档标签齐备（块表标题 / 两级标记 / 折叠句）', () => {
     const snap = twoCheckpointSnapshot();
     const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
-    expect(text).toContain('块表（bN 位置会漂移，压前先核对 node seqs/种类）');
+    expect(text).toContain('块表（bN 位置会漂移；node seqs/种类见本表）');
     expect(text).toContain('另有 1 个更早的检查点已折叠（blocks:all 全列）');
     const latest = snap.surfaceBlocks.filter((b) => b.kind === 'checkpoint').pop();
     expect(text).toContain(`${latest?.id} [checkpoint]`);
@@ -970,7 +938,7 @@ describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）
     const snap = standardSnapshot({ tokens: 5000 });
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const nudge = renderNudgeList(snap, cfg1, { locale: 'en', plan: planOf(snap, cfg1) });
-    expect(nudge).not.toContain('block table');
+    expect(nudge).not.toContain('block table (');
     expect(nudge).toContain('hard-protected');
     expect(nudge).toContain('tail');
     expect(nudge).not.toContain('cannot force');
@@ -1191,29 +1159,33 @@ describe('退休联动：status 块表与概要', () => {
  */
 describe('renderNudgeList 子会话续接行', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
-  const zhLineStart = '本会话是可被父级续接的子会话';
-  const enLineStart = 'This session is a subagent session a parent can resume';
+  const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
+  const plan = planOf(snap, cfg);
+  const zhLineStart = '子会话同样当场压';
+  const enLineStart = 'Subagents compress on the spot too';
 
   it('zh advisory 档（第一次提醒）即带续接行（full 句尾成本转移短语在场）', () => {
-    const text = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh', subagentChild: true });
+    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan, subagentChild: true });
     expect(text).toContain(zhLineStart);
-    expect(text).toContain('成本会转移到续接后的首轮请求');
+    expect(text).toContain('与是否即将发出最终报告无关');
+    expect(text).toContain('会在父级续接后的第一次请求中再次计费');
   });
 
   it('en directive 档同样带续接行', () => {
-    const text = renderNudgeList(snap, CONFIG, {
-      decision: 'regular', locale: 'en', intent: 'directive', subagentChild: true,
+    const text = renderNudgeList(snap, cfg, {
+      decision: 'regular', locale: 'en', intent: 'directive', plan, subagentChild: true,
     });
     expect(text).toContain(enLineStart);
-    expect(text).toContain('shifts its cost to the first request after resumption');
+    expect(text).toContain('whether the final report is near does not matter');
+    expect(text).toContain('billed again on the first request after the parent resumes');
   });
 
   it('普通会话（无标志 / 标志为 false）不带续接行', () => {
-    const absent = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'en' });
+    const absent = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan });
     expect(absent).not.toContain(enLineStart);
-    const explicit = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'en', subagentChild: false });
+    const explicit = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan, subagentChild: false });
     expect(explicit).not.toContain(enLineStart);
-    const zhAbsent = renderNudgeList(snap, CONFIG, { decision: 'regular', locale: 'zh' });
+    const zhAbsent = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'zh', plan });
     expect(zhAbsent).not.toContain(zhLineStart);
   });
 });

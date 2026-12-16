@@ -172,8 +172,7 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
     name: CONTEXT_RETIRE_TOOL_NAME,
     description:
       'Retire or restore already-compressed checkpoints in one batched call. '
-      + 'Each item targets ONE checkpoint surface block (bN from the current '
-      + 'context_status block table): action "retire" (default) swaps its summary for a '
+      + 'Each item targets ONE checkpoint surface block: action "retire" (default) swaps its summary for a '
       + 'one-line pointer and removes the block from the resident surface — the original '
       + 'text stays in history and can be brought back verbatim later with action '
       + '"restore", or read by history id (hN) from the pointer index line. Targets are '
@@ -182,10 +181,10 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
       + 'each item is judged independently (applied/noop/failed columns, no item poisons '
       + 'another), and the call reports ok only when nothing failed. Retired blocks drop '
       + 'out of reminder lists and stay visible (retired) in context_status until restored. '
-      + 'Block numbers are positional handles of the CURRENT snapshot — always take them '
-      + 'from a fresh context_status, and pass expectSeq (a node seq of the target block) '
-      + 'when unsure the table has not moved. Exclusive: one call per turn — after a call, '
-      + 're-check context_status for fresh block numbers.',
+      + 'This is checkpoint cleanup, not part of the normal reminder flow. Block numbers are positional handles; '
+      + 'use a current bN you already have and pass expectSeq (a node seq of the target block) '
+      + 'when unsure the table has not moved. A stale reference is rejected with a fresh block table. '
+      + 'This tool is exclusive (calls do not run concurrently); batch all items you are submitting into one call.',
     parameters: {
       type: 'object',
       properties: {

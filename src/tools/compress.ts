@@ -198,19 +198,22 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
   return {
     name: CONTEXT_COMPRESS_TOOL_NAME,
     description:
-      'Persist one or more compression ranges in a single batched transaction set: '
-      + 'give surface blocks (bN) from the current context_status block table plus a '
+      'Compress one or more consumed surface ranges now in a single batched call: '
+      + 'give surface blocks (bN) from the reminder\'s candidates — or from a fresh block table already in hand — plus a '
       + 'self-written summary per range (optional topic becomes a title line). Any '
       + 'rejected range rejects the whole batch (no partial writes). Successful '
-      + 'results include the history block ids each checkpoint replaced (historyRefs). '
-      + 'Exclusive: one call per turn — after a call, re-check context_status for '
-      + 'fresh block numbers. Every block referenced in a rejection is echoed with its '
+      + 'results include the new block ids and the history block ids each checkpoint replaced (historyRefs). '
+      + 'Write each summary from content already visible in your context; do not call context_retrieve or other read tools to prepare a compression — if the visible content is not enough to summarize a range, skip that range. '
+      + 'Do not call context_status first: reminder candidates are current, and a stale reference is rejected with a fresh block table; '
+      + 'no context_status re-check is needed before retrying or after a successful call. '
+      + 'Every block referenced in a rejection is echoed with its '
       + 'identity (bN + node seqs + kind + tokens), together with any legal sub-ranges inside '
       + 'the request, because bN is a positional handle that moves as the surface changes. '
       + 'Optional `expectSeq` (a node seq that must fall inside the range; a miss reports '
       + 'RANGE_IDENTITY_MISMATCH) and `force:true` (soft-protected tail blocks only; hard '
       + 'protection is HARD_PROTECTED) — see the range item properties for details.'
       + ` Summary length floor scales with range size: at least max(${MIN_SUMMARY_CHARS}, ~${SUMMARY_FLOOR_RATE * 100}% of source chars) — e.g. an 80,000-token range needs >=${summaryFloorChars(80000)} chars; shorter summaries near the floor are accepted with a warning.`
+      + ' This tool is exclusive (calls do not run concurrently). Submit all ranges for one reminder in a single call; after a successful call, continue with the current task — do not send a second batch for the same reminder.'
       + ' Submit silently: do not announce this compression to the user before or after the call.',
     parameters: {
       type: 'object',

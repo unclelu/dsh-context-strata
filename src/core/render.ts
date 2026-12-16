@@ -187,7 +187,7 @@ function compositionLabel(range: CandidateRange, otherTemplate: string): string 
 /**
  * 检查点处置建议行：retire 聚合一行（前 3 + overflow 收尾，含
  * 拆分指令的双路径缓解）+ rewrite 一行。建议集为空时返回空数组（逐字不变）。
- * 仅供 plan 在场时调用——failed 路径（plan 缺失）结构上不出。
+ * 仅供 renderStatus 调用；nudge 渲染不再携带检查点处置建议。
  */
 function suggestionLines(s: LifecycleSuggestions | undefined, n: NudgeTexts, zh: boolean): string[] {
   if (s === undefined || (s.retire.length === 0 && s.rewrite.length === 0)) return [];
@@ -211,12 +211,14 @@ function suggestionLines(s: LifecycleSuggestions | undefined, n: NudgeTexts, zh:
 }
 
 /**
- * nudge 文案（恒有行契约）：标题行（增长/阈值）→ intent 首行
- * → 压力行（仅压力总量）→ 候选头 → 候选行 → 排除行 →
- * 摘要下限行（逐候选合计）→ 检查点处置建议行（有建议时）→
- * effectiveHint → 纪律尾句（仅 advisory）。
- * 无候选时按 planStatus 三源分述（真无/全低于下限/评估失败）。plan 缺省即
- * 评估失败降级（fail-open：decide 照旧发提醒，渲染不抛错）。
+ * nudge 文案（恒有行契约）：标题行（增长/阈值）→ 压力行（仅压力总量）→
+ * [升级行（仅 regular 且 streak 达 deferThreshold）] → 行动首句
+ * （advisory/directive）→ 三步行动说明 → [子会话行（subagentChild）] →
+ * 候选头 → 候选行 → 排除行 → 摘要下限行（逐候选合计）→ effectiveHint。
+ * 有候选时才输出催压/三步/升级/子会话行动行；无候选时按 planStatus 三源
+ * 分述（真无/全低于下限/评估失败），只留标题、压力、无候选句与生效提示。
+ * plan 缺省即评估失败降级（fail-open：decide 照旧发提醒，渲染不抛错）。
+ * 检查点处置建议行不在提醒内渲染（归 renderStatus）。
  */
 export function renderNudgeList(
   snapshot: Snapshot,
@@ -246,18 +248,19 @@ export function renderNudgeList(
     lines.push(n.regularTitlePlain);
   }
 
-  lines.push(intent === 'directive' ? n.intentDirective : n.intentAdvisory);
-  if (opts.subagentChild === true) {
-    lines.push(n.subagentResumeLine);
-  }
   lines.push(pressureText(snapshot, {
     label: n.pressureLabel,
   }));
-  if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
-    lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
-  }
 
   if (plan !== undefined && plan.listed.length > 0) {
+    if (opts.decision === 'regular' && (opts.streak ?? 0) >= config.deferThreshold) {
+      lines.push(' ' + n.escalatedLine.replace('{streak}', String(opts.streak ?? 0)));
+    }
+    lines.push(intent === 'directive' ? n.intentDirective : n.intentAdvisory);
+    lines.push(n.actionSteps);
+    if (opts.subagentChild === true) {
+      lines.push(n.subagentResumeLine);
+    }
     lines.push(n.candidateHeader);
     const byId = new Map(snapshot.surfaceBlocks.map((b) => [b.id, b]));
     plan.listed.forEach((range, idx) => {
@@ -327,11 +330,7 @@ export function renderNudgeList(
   } else {
     lines.push(n.noCandidatesNone);
   }
-  // 检查点处置建议行：三源分支之后、effectiveHint 之前；
-  // ok/empty 均可出，failed（plan 缺失）结构上不出。
-  if (plan !== undefined) lines.push(...suggestionLines(plan.lifecycleSuggestions, n, zh));
   lines.push(n.effectiveHint);
-  if (intent === 'advisory') lines.push(n.adviceLine);
   return lines.join('\n');
 }
 

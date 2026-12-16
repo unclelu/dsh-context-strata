@@ -42,11 +42,13 @@ export interface NudgeTexts {
   excludedOther: string;
   /** 超上限未列出注记（{n} 未列数、{cap} 上限）。 */
   candidateCapNote: string;
-  /** 建议口吻首行（advisory）。 */
+  /** 行动首句（advisory 强度变体）。 */
   intentAdvisory: string;
-  /** 指令口吻首行（directive）。 */
+  /** 行动首句（directive 强度变体）。 */
   intentDirective: string;
-  /** 子会话续接事实行（2026-12-16）：仅子会话每次提醒渲染（subagentChild），不分档。 */
+  /** 收到提醒后的三步行动说明（仅在有候选时渲染）。 */
+  actionSteps: string;
+  /** 子会话当场压事实行：仅子会话每次提醒渲染（subagentChild），不分档。 */
   subagentResumeLine: string;
   /** 无候选三源①：真无候选。 */
   noCandidatesNone: string;
@@ -64,8 +66,6 @@ export interface NudgeTexts {
   checkpointRetireOverflow: string;
   /** 最新检查点重写建议行（{block}/{tokens}）。 */
   checkpointRewriteHint: string;
-  /** 纪律尾句（仅 advisory 档；恒有行）。 */
-  adviceLine: string;
   effectiveHint: string;
   tokensUnit: string;
 }
@@ -136,53 +136,61 @@ const ZH_SECTION = [
   '## 上下文管理（strata）',
   '对话变长是常态。以下约定帮助你在不丢失关键信息的前提下管理上下文窗口。',
   '',
-  '### 何时压缩',
-  '内容被消费过（已汇报、已落盘、后续不再需要原文）后才压缩。压缩不丢原文：被压区间可随时用 `context_retrieve` 按 `hN` 逐字取回，摘要只是定位索引——需要原文行号或细节时压完再取回即可。提醒按增长量触发、与窗口占比无关：清单只是候选，未提交的区间会在下次提醒时再列出，并与新累积的内容合成更大的区间。压缩用工具 `context_compress`：按当前 surface 块号 `bN`（如 `b2`、`b2..b5`）给出区间并附自写摘要；多个区间在一次调用中批量提交，不要逐个区间反复调用。旧检查点攒多时用 context_retire 退休（变指针，原文按 hN 取回）；最新检查点摘要过长可用 context_rewrite 缩短。压缩回执里的 gross/net/节省量是供你自己判断这批压得是否足够，不要主动在回复里向用户汇报压缩了多少 tokens，也不要宣告压缩动作本身（如「压缩完成」「先提交压缩」），压缩只是内部维护，无声完成、直接继续当前任务即可；用户明确问起压缩情况时再简短说明。',
+  '### 现在能压就当场压',
+  '内容被消费后（已引用完、已汇报或已落盘、后续不再需要原文）就立刻压：不要等任务做完，不要往后拖。未提交的区间会由后续提醒再次列出，并和新累积的内容合成更大的区间，摘要下限也会再抬高。压缩不丢原文：被压区间可随时用 `context_retrieve` 按 `hN` 逐字取回，摘要只是定位索引——需要原文行号或细节时压完再取回即可。',
+  '只压已消费的旧块：提醒已排除尾区与受保护块，不要为了「完成压缩」去压仍在用的内容。会话跨轮保留：当前任务结束不代表会话结束，父级或用户可能续派任务；未压缩内容会在续接后的第一次请求中再次计费，不要以「当前任务快结束了」为由推迟。',
+  '',
+  '### 收到提醒：三步提交',
+  '收到提醒后只做三步：① 读提醒列出的候选区间；② 判断哪些已消费并写摘要；③ 直接调用 `context_compress`，把已消费的候选区间一次批量提交。同一条提醒只做这一次批量提交（一次调用可包含多个区间）；成功后就继续当前任务，不要为它再补第二批，被拒绝时按回执修正后重试。不必一次清空清单，但已消费的候选当场提交，不要往后拖；优先覆盖整段讨论。',
+  '不要先查状态，也不要先回查原文。提醒给出的 `bN` 当前可用；块号过期时 `context_compress` 的拒绝回执会给出最新块表。摘要只基于当前上下文中已经可见的内容来写；当前看不到、写不出摘要的候选跳过该区间，不要为它先调用 `context_retrieve`。不要把互不相干的块硬拼成一个区间，也不要为凑数拆小片。',
+  '压完直接继续当前任务：不要宣告压缩动作，也不要主动汇报节省了多少 tokens；用户明确问起压缩情况时再简短说明。',
   '',
   '### 摘要写法',
-  '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。摘要长度下限见 context_compress 工具说明，提交前自检。',
+  '摘要须自包含（禁止「见上文」式指代）：脱离原文后仍能独立读懂。逐字保留项：用户要求与纠正、确切路径/签名/标识符、报错原文、决策与理由、已完成/待办/下一步。措辞精炼但信息不丢。长度下限见 `context_compress` 工具说明。',
   '',
   '### 恢复面',
-  '被压原文不会消失：知道 `hN` 直接用 `context_retrieve` 窄窗取回即可；不知道 `hN` 时先用 `context_search` 按片段全局定位、再按命中的 `hN` 取回；大块原文不要整块塞回上下文，可用 `toFile` 落盘后按文件读。',
-  '检查点末尾的 [originals: hX..hY · context_retrieve] 行是插件附带的原文定位：hX..hY 是被该检查点压掉的原文块范围，需要细节时按 hN 取回。',
+  '被压原文不会消失：知道 `hN` 直接用 `context_retrieve` 窄窗取回；不知道 `hN` 时先用 `context_search` 按片段全局定位，再按命中的 `hN` 取回；大块原文不要整块塞回上下文，可用 `toFile` 落盘后按文件读。',
+  '检查点末尾的 [originals: hX..hY · context_retrieve] 行是插件附带的原文定位：hX..hY 是被该检查点压掉的原文块范围，需要细节时按 `hN` 取回。',
   '',
-  '### 纪律',
-  '收到提醒应当处理，不要忽略：不必等任务做完，已消费的旧块现在就压。推迟有代价——提醒间隔不因忽略而改变，但每推迟一次，候选就多积一段，下一条要你提交的区间更大、摘要下限更高。',
-  '会话跨轮保留：当前任务结束（发出最终报告）不等于会话销毁——父级或用户随时可能在本会话续派新任务，未压缩的内容会在续接首轮再次计费。所以不要以「本轮快结束了」为由推迟已消费内容的压缩。',
-  '只压已消费的旧块：提醒清单已排除尾区与受保护块；不要为「完成压缩」去压仍在使用的内容。',
-  '整段折叠优于碎片：优先覆盖整段讨论；不要为凑数拆小片，也不要把互不相干的块硬拼成一个区间。',
-  '每回合最多一批：折叠会让该点之后的前缀缓存失效，压一次就够，不要每轮都压。',
+  '### 辅助工具（按需，不在提醒主流程里）',
+  '- `context_status`：诊断用，查看压力、defer、块表、调用统计、压缩事务或 nudgeLog。',
+  '- `context_retire`：清理旧检查点；退休后摘要变指针，原文仍按 `hN` 取回。',
+  '- `context_rewrite`：缩短已有检查点摘要（须严格更短且不低于下限），不重新压缩原文。',
 ].join('\n');
 
 const EN_SECTION = [
   '## Context management (strata)',
   'Conversations grow. The conventions below help you manage the context window without losing key information.',
   '',
-  '### When to compress',
-  'Compress only what has been consumed (already reported, persisted, and no longer needed verbatim). Compression never loses the original text: compressed ranges can be fetched back verbatim with `context_retrieve` by `hN`; the summary is only a locator index — retrieve after compressing when you need original line numbers or details. Nudges fire on growth, not on window occupancy; the list is only a set of candidates, and unsubmitted ranges will be listed again in a later reminder, merged with newly accumulated content into larger ranges. Use `context_compress` with current surface block ids `bN` (e.g. `b2`, `b2..b5`) plus your own summary per range; submit multiple ranges in one batched call instead of repeated single-range calls. When old checkpoints pile up, retire them with context_retire (it becomes a pointer; originals stay retrievable by hN); a latest checkpoint with an overly long summary can be shortened with context_rewrite. The gross/net/saved figures in a compress receipt are for judging whether the batch was enough; do not proactively report token savings to the user, and do not announce the compression itself (no "compression done" or "compressing first") — compression is internal housekeeping: submit it silently and carry on with the current task; when the user explicitly asks about compression, a brief answer is fine.',
+  '### Compress on the spot',
+  'Once content is consumed (already cited, reported, or persisted, and no longer needed verbatim), compress it immediately: do not wait until the task is done, and do not put it off. Unsubmitted ranges will be listed again by later reminders, merged with newly accumulated content into larger ranges, and the summary floor will rise again. Compression loses nothing: compressed ranges can be fetched back verbatim with `context_retrieve` by `hN`; the summary is only a locator index — retrieve after compressing when you need original line numbers or details.',
+  'Compress only consumed old blocks: reminders already exclude the tail and protected blocks; do not compress content still in use just to "get compression done". Sessions persist across turns: finishing the current task does not end the session, and a parent or the user may assign follow-up work; uncompressed content will be billed again on the first request after resumption. Do not put off consumed content because "the current task is almost over."',
+  '',
+  '### When a reminder arrives: three steps',
+  'When a reminder arrives, do only three things: ① read the candidate ranges it lists; ② decide which ranges are consumed and write their summaries; ③ call `context_compress` directly and submit the consumed candidate ranges in one batch. One batch per reminder (one call may carry multiple ranges); after it succeeds, continue the current task and do not send a second batch for the same reminder. If the call is rejected, correct it from the receipt and retry. You do not have to clear the whole list, but submit consumed candidates on the spot and do not put them off; prefer whole discussion stretches.',
+  'Do not call context_status first, and do not fetch originals back first. The `bN` values in the reminder are current; if a block reference is stale, the rejection receipt from `context_compress` includes a fresh block table. Write summaries only from content already visible in the current context; skip candidates you cannot summarize from what is visible, and do not call `context_retrieve` for them first. Do not force unrelated blocks into one range, and do not split ranges into fragments to hit a number.',
+  'After compressing, continue the current task directly: do not announce the compression action, and do not proactively report how many tokens were saved; when the user explicitly asks about compression, answer briefly.',
   '',
   '### Writing summaries',
-  'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information. Check the summary length floor in the context_compress tool description before submitting.',
+  'Summaries must be self-contained (never refer to "see above"): readable on their own without the originals. Preserve verbatim: user requests and corrections, exact paths/signatures/identifiers, original error text, decisions and their rationale, done/TODO/next steps. Be concise, but drop no information. Check the length floor in the `context_compress` tool description.',
   '',
   '### Recovery surface',
   'Compressed originals are not gone: when you know the `hN`, fetch it with `context_retrieve` in a narrow window; when you do not, locate it with `context_search` by fragment first, then retrieve by the `hN` it reports; do not paste a large block back into context — write it out with `toFile` and read the file instead.',
   'The [originals: hX..hY · context_retrieve] line appended to a checkpoint is a plugin locator: hX..hY is the range of original blocks that checkpoint replaced; retrieve by hN when you need the details.',
   '',
-  '### Discipline',
-  'Reminders should be acted on, not ignored: you do not have to finish the task first — compress consumed old blocks now. Deferral has a price: the interval does not change when you ignore a reminder, but every deferral leaves more candidates to accumulate, so the next reminder asks for larger ranges and a higher summary floor.',
-  'Sessions survive across turns: finishing the current task (sending the final report) does not destroy the session — a parent or the user may assign a follow-up task here at any time, and uncompressed content will be billed again on the first request of that follow-up. Do not defer compressing consumed content on the grounds that "this round is almost over".',
-  'Compress only consumed old blocks: the reminder list already excludes the tail and protected blocks; do not compress content still in use just to "get compression done".',
-  'Whole-range folding beats fragments: prefer covering a whole discussion stretch; do not split into crumbs to hit a number, and do not force unrelated blocks into one range.',
-  'At most one batch per round: folding invalidates the prefix cache after that point — once is enough, do not compress every round.',
+  "### Auxiliary tools (on demand, not in the reminder's main flow)",
+  '- `context_status`: diagnostics — pressure, defer, block table, tool-call counts, compress transactions, or nudgeLog.',
+  '- `context_retire`: clean up old checkpoints; retiring turns the summary into a pointer and originals remain retrievable by `hN`.',
+  '- `context_rewrite`: shorten an existing checkpoint summary (must be strictly shorter and at least the floor) without re-compressing the originals.',
 ].join('\n');
 
 const ZH: PromptTexts = {
   section: ZH_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: '上下文增长提醒：增长约 {growth} tokens，已达到提醒阈值 {threshold}。下列区间为压缩候选——已引用完、已汇报或已落盘的应当提交，不要继续拖延（原文可按 hN 逐字取回，不用担心行号丢失）；未提交的后续提醒会再列出。',
-    regularTitlePlain: '上下文增长提醒：下列区间为压缩候选——已引用完、已汇报或已落盘的应当提交，不要继续拖延（原文可按 hN 逐字取回，不用担心行号丢失）；未提交的后续提醒会再列出。',
-    escalatedLine: '已连续忽略提醒 {streak} 次：每次推迟都让候选多积一段、摘要下限跟着涨——再等下去，一次要写的摘要只会更多。现在立即提交已消费的候选。',
+    regularTitle: '上下文增长提醒：增长约 {growth} tokens，已达到提醒阈值 {threshold}。',
+    regularTitlePlain: '上下文增长提醒。',
+    escalatedLine: '已连续忽略提醒 {streak} 次：每次推迟都让候选多积一段、摘要下限跟着涨。现在立即提交已消费的候选。',
     pressureLabel: '当前压力',
     candidateHeader: '候选区间（旧→新，均已过门形状校验；整段＝本行范围，勿与相邻候选合并）：',
     candidateLine: '{i}. {range} · {blocks} 块 · {tokens} tokens · {composition}{notes}',
@@ -200,9 +208,10 @@ const ZH: PromptTexts = {
     excludedAmbiguous: '歧义段 {blocks} 块 {tokens} tokens',
     excludedOther: '校验未过 {blocks} 块 {tokens} tokens',
     candidateCapNote: '另有 {n} 个候选未列出（按 surface 序取前 {cap} 个）',
-    intentAdvisory: '请处理下列候选：已排除尾区与受保护块，可整段提交，不必一次清完——先提交已消费的部分；不要继续推迟，推迟只会让下一次的候选更多、摘要更长。',
-    intentDirective: '请立即处理：增长已达提醒线，先提交下列候选区间。',
-    subagentResumeLine: '本会话是可被父级续接的子会话：发出最终报告后会话并不销毁，后续任务可能继续在本会话进行。不要等到最终报告才处理已消费内容；现在跳过的压缩，成本会转移到续接后的首轮请求。',
+    intentAdvisory: '现在就压：已引用完、已汇报或已落盘的候选当场提交，不要继续拖延（原文不会丢，细节压后按 hN 取回）；未提交的区间会由后续提醒再次列出。',
+    intentDirective: '立即提交，不再拖延：已引用完、已汇报或已落盘的候选现在就压（原文不会丢，细节压后按 hN 取回）；未提交的区间会由后续提醒再次列出。',
+    actionSteps: '收到提醒只做三步：读候选 → 判断哪些已消费并写摘要 → 直接调用 context_compress，把已消费的候选区间一次批量提交。同一条提醒只做这一次批量提交（一次调用可包含多个区间）；成功后就继续当前任务，不要为它再补第二批。被拒绝时按回执修正后重试，不算拆批。优先覆盖整段讨论。不要先查状态，也不要先回查原文；摘要只基于当前可见内容来写，当前看不到、写不出摘要的候选跳过。块号过期时 compress 会拒绝并附最新块表。',
+    subagentResumeLine: '子会话同样当场压：收到提醒、确认已消费就立刻提交，与是否即将发出最终报告无关。最终报告不会终止会话；现在跳过的压缩会在父级续接后的第一次请求中再次计费。',
     noCandidatesNone: '当前无可压候选，出现新的已消费内容时再提醒。',
     noCandidatesBelowFloor: '候选均低于单区间下限（可压总量约 {tokens} tokens），当前无可压候选，出现新的已消费内容时再提醒。',
     noCandidatesPlanFailed: '候选评估失败，当前无可压候选，出现新的已消费内容时再提醒。',
@@ -211,7 +220,6 @@ const ZH: PromptTexts = {
     checkpointRetireHint: '另有旧检查点可退休：{items}——context_retire 退休后摘要变指针、原文仍按 hN 取回；若建议块落在某候选区间内并选择退休，请把该区间拆成建议块两侧的子区间分别提交，不要把建议块夹在区间里。',
     checkpointRetireOverflow: '等 {n} 个',
     checkpointRewriteHint: '最新检查点 {block} ({tokens} tokens) 摘要偏长——可用 context_rewrite 缩短（更长文本会被拒）。',
-    adviceLine: '若压，优先覆盖整段讨论，每回合至多一批。',
     effectiveHint: '本提醒自下一步起生效。',
     tokensUnit: 'tokens',
   },
@@ -229,7 +237,7 @@ const ZH: PromptTexts = {
     blocksLabel: 'surface 块总数',
     compressibleLabel: '可压总量',
     protectedTailLabel: '保护尾区',
-    blockTableLabel: '块表（bN 位置会漂移，压前先核对 node seqs/种类）',
+    blockTableLabel: '块表（bN 位置会漂移；node seqs/种类见本表）',
     hardProtectedMark: '受保护·不可 force',
     softProtectedMark: '尾区·可 force',
   supersededMark: '已取代·可压',
@@ -256,9 +264,9 @@ const EN: PromptTexts = {
   section: EN_SECTION,
   unknowns: UNKNOWN_TEXT,
   nudge: {
-    regularTitle: 'Context growth reminder: growth is about {growth} tokens, reaching the reminder threshold {threshold}. The ranges below are compression candidates — the ones already cited, reported, or persisted should be submitted, do not keep deferring (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
-    regularTitlePlain: 'Context growth reminder: the ranges below are compression candidates — the ones already cited, reported, or persisted should be submitted, do not keep deferring (originals can be fetched back verbatim by hN, so line numbers are safe); unsubmitted ranges will be listed again in a later reminder.',
-    escalatedLine: 'Ignored {streak} nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher — waiting longer only means writing more summary in one go. Submit the consumed candidates immediately.',
+    regularTitle: 'Context growth reminder: growth is about {growth} tokens, reaching the reminder threshold {threshold}.',
+    regularTitlePlain: 'Context growth reminder.',
+    escalatedLine: 'Ignored {streak} nudges in a row: every deferral has left more candidates to accumulate and pushed the summary floor higher. Submit the consumed candidates immediately.',
     pressureLabel: 'Current pressure',
     candidateHeader: 'Candidate ranges (oldest first, already shape-checked; each line is the whole range — do not merge neighbours):',
     candidateLine: '{i}. {range} · {blocks} blocks · {tokens} tokens · {composition}{notes}',
@@ -276,9 +284,10 @@ const EN: PromptTexts = {
     excludedAmbiguous: 'ambiguous {blocks} block(s) {tokens} tokens',
     excludedOther: 'failed shape check {blocks} block(s) {tokens} tokens',
     candidateCapNote: 'plus {n} more candidates not listed (first {cap} in surface order)',
-    intentAdvisory: 'Please handle the candidates below: tail and protected blocks are already excluded and whole ranges can be submitted — you do not have to clear the list at once; submit the consumed part first; do not keep deferring, as deferring only makes the next reminder larger and its summary longer.',
-    intentDirective: 'Please handle this immediately: growth has reached the reminder line — submit the candidate ranges below first.',
-    subagentResumeLine: 'This session is a subagent session a parent can resume: sending the final report does not end it, and follow-up tasks may continue here. Do not wait until the final report to handle consumed content; compression skipped now shifts its cost to the first request after resumption.',
+    intentAdvisory: 'Compress now: candidates that have been cited, reported, or persisted should be submitted on the spot — do not keep deferring (originals are not lost; fetch details by hN after compressing). Later reminders will list unsubmitted ranges again.',
+    intentDirective: 'Submit immediately — no more deferring: candidates that have been cited, reported, or persisted must be compressed now (originals are not lost; fetch details by hN after compressing). Later reminders will list unsubmitted ranges again.',
+    actionSteps: 'A reminder takes three steps: read the candidates → decide what is consumed and write summaries → call context_compress directly and submit the consumed candidate ranges in one batch. One batch per reminder (one call can carry multiple ranges); after it succeeds, continue the current task and do not send a second batch for the same reminder. If the call is rejected, correct it from the receipt and retry — that is not splitting the batch. Prefer whole discussion stretches. Do not call context_status first, and do not fetch originals back first; write each summary from what is currently visible, skipping candidates whose visible content is not enough to summarize. A stale block reference is rejected with a fresh block table.',
+    subagentResumeLine: 'Subagents compress on the spot too: when a reminder arrives and the content is consumed, submit it immediately — whether the final report is near does not matter. The final report does not end the session; compression skipped now will be billed again on the first request after the parent resumes.',
     noCandidatesNone: 'No compressible candidates right now; a reminder will come once there is newly consumed content.',
     noCandidatesBelowFloor: 'All candidates are below the per-range floor (compressible total about {tokens} tokens); no compressible candidates right now — a reminder will come once there is newly consumed content.',
     noCandidatesPlanFailed: 'Candidate planning failed; no compressible candidates right now — a reminder will come once there is newly consumed content.',
@@ -287,7 +296,6 @@ const EN: PromptTexts = {
     checkpointRetireHint: 'Older checkpoints can be retired: {items} — context_retire turns the summary into a pointer (originals still retrievable by hN); if you retire a suggested block that falls inside a candidate range, split that range into the sub-ranges on either side of the block and submit them separately — do not include the block to be retired inside a range.',
     checkpointRetireOverflow: 'and {n} more',
     checkpointRewriteHint: 'Latest checkpoint {block} ({tokens} tokens) has a long summary — context_rewrite can shorten it (longer text is rejected).',
-    adviceLine: 'If compressing, prefer whole discussion stretches, at most one batch per round.',
     effectiveHint: 'This reminder takes effect from the next step.',
     tokensUnit: 'tokens',
   },
@@ -305,7 +313,7 @@ const EN: PromptTexts = {
     blocksLabel: 'surface blocks',
     compressibleLabel: 'compressible tokens',
     protectedTailLabel: 'protected tail',
-    blockTableLabel: 'block table (bN positions drift; check node seqs/kind before compressing)',
+    blockTableLabel: 'block table (bN positions drift; node seqs and kinds are as listed)',
     hardProtectedMark: 'protected, cannot force',
     softProtectedMark: 'tail, force-able',
   supersededMark: 'superseded, compressible',

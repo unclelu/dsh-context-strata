@@ -156,8 +156,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
     description:
       'Replace the summary text of already-compressed checkpoints with your own '
       + 'shorter text, in one batched call. Each item targets ONE non-retired '
-      + 'checkpoint surface block (bN from the current context_status block table) '
-      + 'and swaps its summary for the given text verbatim — the original context '
+      + 'checkpoint surface block and swaps its summary for the given text verbatim — the original context '
       + 'is NOT re-compressed, and the retrieval index line is regenerated '
       + 'automatically. The new text must be strictly shorter than the current '
       + 'summary (index line ignored) and at least the summary floor: near-floor '
@@ -165,9 +164,8 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
       + 'is rejected. Per-item verdicts never poison the batch and the call '
       + 'reports ok only when nothing failed: identical text is a noop '
       + '(UNCHANGED); empty or non-string text fails EMPTY_SUMMARY; text not '
-      + 'shorter than the current summary fails REWRITE_NOT_SHORTER (for the '
-      + 'latest checkpoint, context_compress cannot reach it — it stays as is '
-      + 'until it is no longer the latest); too-short text fails '
+      + 'shorter than the current summary fails REWRITE_NOT_SHORTER '
+      + '(the latest checkpoint stays as-is for context_compress until it is no longer the latest); too-short text fails '
       + 'SUMMARY_BELOW_FLOOR; retired blocks fail IS_RETIRED (restore first via '
       + 'context_retire tactic "restore"); non-checkpoint blocks fail '
       + 'NOT_CHECKPOINT (use context_compress for ordinary blocks); while the '
@@ -176,11 +174,11 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
       + 'locate its history block with context_search by a content fragment and '
       + 'read it back by hN (originals are never deleted; unlike '
       + 'context_compress one-hop index, the pre-rewrite summary is reachable '
-      + 'only via context_search). Block numbers are positional handles of the '
-      + 'CURRENT snapshot — always take them from a fresh context_status, and '
-      + 'pass expectSeq (a node seq of the target block) when unsure the table '
-      + 'has not moved. Exclusive: one call per turn — after a call, re-check '
-      + 'context_status for fresh block numbers.',
+      + 'only via context_search). '
+      + 'This is checkpoint maintenance, not part of the normal reminder flow. Block numbers are positional handles; '
+      + 'use a current bN you already have and pass expectSeq (a node seq of the target block) '
+      + 'when unsure the table has not moved. A stale reference is rejected with a fresh block table. '
+      + 'This tool is exclusive (calls do not run concurrently); batch all items you are submitting into one call.',
     parameters: {
       type: 'object',
       properties: {

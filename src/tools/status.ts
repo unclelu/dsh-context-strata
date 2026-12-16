@@ -131,15 +131,17 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
   return {
     name: CONTEXT_STATUS_TOOL_NAME,
     description:
-      'Report context pressure, growth to the next nudge, '
+      'Diagnostics for the context-strata plugin: report context pressure, growth to the next nudge, '
       + 'defer count, block-table summary, tool call counts '
       + '(context_compress / context_retrieve / context_search plus any other tool used '
       + 'in this session — 0 means that path was never used), '
       + 'landed compressions, recent compress transactions and lock state. '
       + 'Missing fields are reported as unknown. '
+      + 'This tool is for diagnostics and manual inspection — a compression does not require a status check: '
+      + 'reminders list the current candidates, and a rejected range returns a fresh block table. '
       + 'By default it also lists the block table (every non-checkpoint block with its node seqs, '
       + 'kind, tokens and protection level, plus the latest checkpoint; earlier checkpoints are '
-      + 'collapsed to a count) so you can verify a bN before compressing it: pass blocks:"all" '
+      + 'collapsed to a count): pass blocks:"all" '
       + 'to list every block, blocks:"none" to omit the table.'
       + ' Pass nudgeLog:true to append the most recent nudge decisions '
       + '(per-step decision/reason/threshold/candidates, including suppressed rounds).',
