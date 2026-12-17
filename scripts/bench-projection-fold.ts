@@ -1,5 +1,5 @@
 /**
- * 投影折叠 bench（clone 分块结构根治计划 Task 2；原金样本捕获模式随 projection-golden 测试一并退役）。
+ * 投影折叠 bench（原金样本捕获模式随 projection-golden 测试一并退役）。
  * - `--bench [--mode=isolated]`：20000 事件折叠计时（绝对口径=reduceEvents 全量；
  *   isolated 口径=单事件 applyCoreEvent 链，与宿主逐事件 assignment 同构）。
  * 运行：npx tsx scripts/bench-projection-fold.ts --bench [--mode=isolated]

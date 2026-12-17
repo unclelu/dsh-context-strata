@@ -8,8 +8,8 @@
  *
  * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
  * dsh-session / dsh-session-projection /
- * dsh-token-meter/estimate / zod 七条；
- * dsh-compaction 自 Task 8 起由入口层 compress 转换点引用检查点 source 构造，
+ * dsh-token-meter/estimate / zod 七条；dsh-compaction 由入口层 compress
+ * 转换点用于检查点 source 构造，
  * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
  * dsh-system-prompt、dsh-agent 已删除）。
  * 0.3.0-rc.1 起 `@deepseek-ai/dsh-session/surface` 子路径入口已移除，
