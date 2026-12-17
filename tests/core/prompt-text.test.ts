@@ -210,6 +210,8 @@ describe('增长提醒文案：事实标题、行动首句与三步流程', () =
     expect(n.actionSteps).toContain('摘要只基于当前可见内容来写');
     expect(n.actionSteps).toContain('当前看不到、写不出摘要的候选跳过');
     expect(n.actionSteps).toContain('块号过期时 compress 会拒绝并附最新块表');
+    expect(n.actionSteps).toContain('不要向用户汇报「已压缩」之类信息');
+    expect(n.actionSteps).toContain('用户明确问起压缩情况时再简短说明');
     expect(n.actionSteps).not.toMatch(/每回合|下一轮|本轮|首轮/);
   });
 
@@ -230,6 +232,8 @@ describe('增长提醒文案：事实标题、行动首句与三步流程', () =
     expect(n.actionSteps).toContain('correct it from the receipt and retry');
     expect(n.actionSteps).toContain('Do not call context_status first');
     expect(n.actionSteps).toContain('write each summary from what is currently visible');
+    expect(n.actionSteps).toContain('Compress silently: do not report the compression to the user');
+    expect(n.actionSteps).toContain('only if the user explicitly asks about compression');
     expect(n.escalatedLine).toContain('Submit the consumed candidates immediately.');
     expect(n.actionSteps).not.toMatch(/one call per turn|At most one batch per round|per round/i);
   });
