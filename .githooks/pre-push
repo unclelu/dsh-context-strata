@@ -1,0 +1,24 @@
+#!/bin/sh
+# dsh-context-strata pre-push desensitization gate.
+# Scans the about-to-be-pushed range with scripts/prescan.mjs (secret-shaped
+# strings, local personal paths, locally-only files). Any hit refuses the push.
+# Bypass once: git push --no-verify
+# Enable in a fresh clone: git config core.hooksPath .githooks
+
+zero="0000000000000000000000000000000000000000"
+fail=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha"
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  if ! node scripts/prescan.mjs --range "$range"; then
+    fail=1
+  fi
+done
+
+exit "$fail"
