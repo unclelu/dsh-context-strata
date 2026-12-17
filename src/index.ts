@@ -164,7 +164,7 @@ export async function installStrata(
     const agent = payload?.agent;
     const session = agent?.session;
     if (session === undefined || session === null) return;
-    // 结构修复定案（2026-12-11）：子会话同权调度——不按会话类型分流，
+    // 子会话同权调度——不按会话类型分流，
     // subagent/fork/普通会话同走本路径（基线恒以步进口径建）。
 
     const sessionId = String(session.id);

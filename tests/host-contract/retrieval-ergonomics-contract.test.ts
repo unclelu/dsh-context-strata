@@ -15,9 +15,9 @@
  * - 宽松 schema 收尾：项缺 `ref` 与 `ref` 非字符串两形态真 dispatch 均到
  *   execute（不被宿主预校验拦下），回执为逐项 `INVALID_RETRIEVE_ARGS`。
  *
- * 基来源证据等级：ptc 栈 `workingDirectory` 在场为探针实测；`native`
- * 栈该服务缺配（探针 wdPresent=false），因此 `toFile` 例只能用 ptc 栈 +
- * `workingDirectory.set`，不伪造 native 面证据。
+ * 证据来源：ptc 栈 `workingDirectory` 在场经实测确认；`native`
+ * 栈该服务缺配（实测 wdPresent=false），因此 `toFile` 例只能用 ptc 栈 +
+ * `workingDirectory.set`，不伪造 native 面行为。
  */
 import { describe, expect, it } from 'vitest';
 // @ts-ignore -- 进程退出钩子需要同步删除（异步 rm 在 exit 阶段不可用）

@@ -13,8 +13,8 @@
  *   与锚定差分+转移规则非同一物。
  *   禁裸总量作差不变；锚定差分须配转移规则（kind 翻转/
  *   头部变更/压缩重锚处置）另行接线，`growthMeasurement` 缺省已于
- *   2026-12-12 翻为 anchor（用户真实测试裁定，见 config.ts；heuristic 须
- *   显式配置），本模块不因本注改判（decide 只消费 anchorSample 入参）。
+ *   即 anchor（用户实测裁定，见 config.ts；heuristic 须显式配置），
+ *   本模块不因本注改判（decide 只消费 anchorSample 入参）。
  * - 调度层不读 `snapshot.lock`：未定义调度读锁，nudge 只是 inject 文本、
  *   无落盘动作；互斥由事务锁门与 adapter 锁门负责。若将来要在锁定期改发
  *   nudge，须先改定案口径再在此落字，不在此自创。
@@ -107,7 +107,7 @@ export interface SessionRuntime {
   /** 最近一次有效 rho（净化钳制后落账，B 分支回退链的一环）。 */
   anchorLastRho?: number;
   /**
-   * 压缩后重锚挂起（2026-12-12 修正，见 LESSONS「重锚时点补录」）：true = 压缩增量
+   * 压缩后重锚挂起：true = 压缩增量
    * 已消费，但宿主 `measure()` 的锚此刻仍是压缩前那条 assistant usage，本轮样本
    * 含「真实缩量 − 启发式缩量」的假零点，不能当零点。挂起期间累计停在 0、prev
    * 与翻转/rho 原样保留（样本不入账）；压后首个样本到达时清零重锚并同步 prev。
@@ -271,7 +271,7 @@ function positiveCount(value: number | undefined): number {
 
 /**
  * rho 净化：非有限或 ≤0 视为缺失（undefined，落回退链）；
- * 有效值钳制到 [0.7, 3.0]（探针定格）。样本 rho 与历史 lastRho 共用此净化。
+ * 有效值钳制到 [0.7, 3.0]。样本 rho 与历史 lastRho 共用此净化。
  */
 function sanitizeRho(value: number | undefined): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
@@ -440,12 +440,12 @@ export function decide(
         anchorPrevTotalTokens = undefined;
         anchorPrevKind = undefined;
         anchorPrevLogRevision = undefined;
-        // 2026-12-12 修正：压后首个有效样本仍是「锚未换代」的样本，同样不能当
+        // 压后首个有效样本仍是「锚未换代」的样本，同样不能当
         // 零点，故此处一并挂起（否则下一有效轮走校准、以压前口径重锚，病灶复现）。
         anchorResyncPending = true;
       }
     } else if (anchorResyncPending) {
-      // 步 5'（2026-12-12 修正）：压后首样本。宿主此刻已换锚（该样本的 usage
+      // 步 5'：压后首样本。宿主此刻已换锚（该样本的 usage
       // 来自压后请求），但本轮差分 = 真实步进增长 + 真实缩量，含压缩造成的
       // 一次性巨幅跳变（样本 3 为 −51085），必须整轮丢弃；清零重锚并同步 prev，
       // 锚定赛道自此续行（代价 ≤ 一个模型步的真实增长，换掉的是系统性负差）。
@@ -463,7 +463,7 @@ export function decide(
       if (anchorSample !== null) applySamplePrev(anchorSample);
       else applyNullPrev();
     } else if (compressConsumed) {
-      // 步 5（2026-12-12 修正）：压缩轮不重锚到本轮样本——宿主 `measure()` 的锚
+      // 步 5：压缩轮不重锚到本轮样本——宿主 `measure()` 的锚
       // 此刻仍指向压缩前那条 assistant usage（压缩只在投影里换了 surface，锚从未
       // 换代），本轮样本 = 压后真实压力 + (真实缩量 − 启发式 shadow 价)，把它当
       // 零点会让下一轮的巨幅负差吞掉累计（样本 3：−3.5%→−36% 逐段恶化）。

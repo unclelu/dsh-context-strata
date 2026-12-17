@@ -53,7 +53,7 @@
  * - 尾区保护集合复用 assessment 的 `classifyProtection` 单源（最近 K 个非
  *   检查点非 standing 块 + 最新检查点块 + standing 块按 key 分级：`latest-only`
  *   键只保表面最新一块、表外键全保），不在门内复制第二
- *   份派生（standing 不占 K；被取代的旧块可压但不得跨过其同键最新块，2026-12-12）。
+ *   份派生（standing 不占 K；被取代的旧块可压但不得跨过其同键最新块）。
  * - 摘要成色（摘要下限）源量代理与三分判定：常数与 `summaryFloorChars` 单源于
  *   `types.ts`（本文件仅 re-export 保既有 import 路径零破坏）。Snapshot 无
  *   原文字符数，只有块 tokens，源字符数以 `tokens×4` 估算（与核心计量
@@ -458,7 +458,7 @@ const gateReferenceFreshness: Gate = {
     }
     // 身份校验：模型附带的「必须落在此范围内」的 seq 与解析结果不符 → 拒，
     // 并回显实际解析出的块身份（这是唯一能让模型发现自己记错块号的通道）。
-    // 2026-12-13：断言句改说「不是任一解析块的节点 seq」——旧文案
+    // 断言句改说「不是任一解析块的节点 seq」——旧文案
     // `is not inside b6..b29(seq 43..161, …)` 把被拒的 seq 圈进了自称的范围里，
     // 而块内节点集合是稀疏的（中间夹 tool/call、step/*、job/*，不进块）。
     const expectSeq = ctx.range.expectSeq;

@@ -19,7 +19,7 @@ import type { LockState, Snapshot, SurfaceBlock, SurfaceBlockId } from './types.
 export const STRATA_NUDGE_SOURCE_KIND = 'strata-nudge';
 
 /**
- * 尾区保护分级（2026-12-12 块引用身份化 + standing 分级）：
+ * 尾区保护分级（块引用身份化 + standing 分级）：
  * 硬（`protect-all` standing / `latest-only` 键的最新块 / 最新检查点，`force`
  * 不可越）与软（最近 K 个非检查点非 standing 块，`force` 可越）。
  */

@@ -20,7 +20,7 @@
  * 直接抛 `ProjectionAnchorError`——不再静默按 seq 集合回退移除+尾插（旧口径会产出
  * 错误块表且无任何信号）。适配层捕获后回结构化 GateResult（PROJECTION_ANCHOR_MISSING）。
  * 合法 log 中 span 由快照块界构造，锚点必在 surface 上（宿主 Session.append 亦对
- * replace span 做存在性校验，探针实测）；锚点缺失只可能来自损坏/伪造 log，
+ * replace span 做存在性校验，实测如此）；锚点缺失只可能来自损坏/伪造 log，
  * 显形优于掩盖。唯一结构性例外：span 锚在被豁免的系统头（node0）上——宿主原地
  * 刷新系统头时 replace span=headSeq，头按账本（headSystemSeq）识别处理，不抛错。
  *
@@ -278,7 +278,7 @@ function stepPendingStarts(pending: PendingStart[], e: CoreEvent): void {
 }
 
 /**
- * 事务锁派生（按事务锁与 orphan 的实测口径纯重写，核心层自有实现，不 import 探针代码）：
+ * 事务锁派生（按事务锁与 orphan 的实测口径纯重写，核心层自有实现）：
  * 余下 pending：最后一个未被 turn/end 越过、也未被后继 start 越过的为
  * `active`（在途事务）；其余（turn 已闭或已被越过）为崩溃遗留，
  * 最早的一个记为 `orphanStart`（事务锁门 ORPHAN_START 检出用）。

@@ -1,5 +1,5 @@
 /**
- * 宿主计量面解析边界（2026-12-14）：
+ * 宿主计量面解析边界：
  * tokenMeter 返回值的唯一收窄点。adapter 四入口（estimateMessage /
  * contextPressure 窗口 / measure 校准 / measure 锚定）
  * 全部经此解析，脏值在入口被归一为 `null` / `undefined`，不再穿透到核心层
@@ -13,7 +13,7 @@
  * - estimateMessage 非有限/异型 → undefined 哨兵（下游走节点占位价）；
  * - window 符号策略不变（负值原样透传，拦截仍归 adapter 调用点）。
  *
- * 已知 parity 差异（2026-12-14 对抗审查登记，均为 fail-closed、现行宿主不可达）：
+ * 已知 parity 差异（均为 fail-closed、现行宿主不可达）：
  * 校准面经全量解析后多读 baseline/logRevision/usage/surface 字段，敌意 getter
  * 抛错会放大到快照失败面（旧代码仅读 totalTokens）；function 型 baseline/pressure
  * 对象旧代码属性直读可穿、新 record() 排除（kind 归 none / window 归 undefined）。

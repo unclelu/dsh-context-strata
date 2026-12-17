@@ -16,7 +16,7 @@
  *   回执，永不残缺。
  * - 注册面：installStrata 经共用 `when` 出口注册两工具——父/fork/subagent
  *   会话 resolve 声明集均含 `context_retrieve`/`context_search`（结构修复后
- *   子会话同权，when 恒放行；验收走 resolve+definitions）。
+ *   子会话同权，when 恒放行；核查走 resolve+definitions）。
  */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG } from '../../src/config.js';

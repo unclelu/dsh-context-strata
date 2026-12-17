@@ -83,7 +83,7 @@ describe('Native right after our transaction', () => {
     // tail) forces compactPressure into a second attempt. The retry selects
     // the checkpoint node alone; framed summary tokens (103) tie its route
     // price (103), so the shrink guard throws — AFTER the first transaction
-    // is already durably committed. Review fix I2.
+    // is already durably committed.
     const { host, session } = await createProbeSession('lock-a-concerns1');
     appendSystem(session);
     appendRequestHeader(session);

@@ -635,7 +635,7 @@ describe('anchor accumulation step 2.5', () => {
     r = decide(snap(1040, 100000), rt, ANCHOR_WIDE, 11, undefined, anchorSample(10040, 'usage', 2));
     expect(r.newRuntime.anchorGrowthTokens).toBe(40);
     rt = r.newRuntime;
-    // compress 轮（2026-12-12 修正）：累计清零（段重置），但本轮样本可能仍是压前
+    // compress 轮：累计清零（段重置），但本轮样本可能仍是压前
     // 口径——prev/flip/rho 一律不入账，挂起重锚。
     r = decide(snap(900, 100000), rt, ANCHOR_WIDE, 12, { compressCompleted: 1 }, anchorSample(9000, 'usage', 3, 1.8));
     expect(r.decision).toBe('none');
@@ -675,8 +675,8 @@ describe('anchor accumulation step 2.5', () => {
     expect(r.newRuntime.anchorGrowthTokens).toBe(75);
   });
 
-  it('stale-anchor compress round is not the zero point (2026-12-12 fix)', () => {
-    // 真实样本 3（session-779749db）形态：压缩落地后的首个 pre-step，宿主 measure()
+  it('stale-anchor compress round is not the zero point', () => {
+    // 真实样本形态：压缩落地后的首个 pre-step，宿主 measure()
     // 的锚仍指向压缩前的 assistant usage，报 130653（压后真实压力 ≈79.6K + 假零点
     // 54.8K）；下一个样本锚换新，报 79568（较上一样本 −51K，即真实缩量）。
     // 修复前：压缩轮把 130653 当零点 → 下轮加 −51085，累计被压穿，提醒系统性迟到。
@@ -778,7 +778,7 @@ describe('anchor accumulation step 2.5', () => {
     });
     // 步骤 2 的 valid-meter compress 先把基线重锚为有限值 → 走压缩轮而非校准轮：
     // growthTokens 到达判定段写入 0（非校准轮的 undefined）；锚定侧只清零挂起，
-    // prev 保持压前口径直到压后样本（2026-12-12 修正）。
+    // prev 保持压前口径直到压后样本。
     const r = decide(snap(900, 100000), rt0, ANCHOR_WIDE, 20, { compressCompleted: 1 }, anchorSample(9000, 'usage', 3));
     expect(r.decision).toBe('none');
     expect(r.growthTokens).toBe(0);

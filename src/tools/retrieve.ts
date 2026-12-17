@@ -24,10 +24,9 @@
  * 开关落盘到 workspace 根 `.dsh_context_strata/` 托管目录（文件名规则
  * 生成、原子替换、覆盖仅限自有副本）；回执 `results` 恒在逐项分列 +
  * 单 ref 兼容镜像；入参 schema 宽松（校验归 execute 层）。
- * 更正（2026-12-14，真机验收）：`toFile` 两处 schema **声明 `type:'boolean'`**，
- * 原「无 type 由 execute 校验」不成立——真机 model 面参数文本按 schema 类型解码，
- * 未声明 type 的属性到达 execute 恒为字符串 `"true"`，顶层布尔开关被自己的
- * 校验拒。declare 后宿主按 schema 解析为
+ * `toFile` 两处 schema **声明 `type:'boolean'`**（必需，非可选）：
+ * 真实宿主的 model 面参数文本按 schema 类型解码，未声明 type 的属性到达
+ * execute 恒为字符串 `"true"`，顶层布尔开关会被自身校验拒。声明后宿主按 schema 解析为
  * 真布尔；execute 层 `typeof === 'boolean'` 校验保留（PTC/直调/宿主未声明面的兜底）。
  *
  * 错误通道（硬规则：错误只以结构化回执越界；下表错误码与既有

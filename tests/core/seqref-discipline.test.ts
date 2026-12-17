@@ -1,10 +1,10 @@
 /**
- * seq 记号纪律扫描（2026-12-13 seq 记号统一设计 I2/I3）。
+ * seq 记号纪律扫描（seq 记号统一设计）。两条纪律：范围必须带计数、成员集合文案单出口。
  *
  * 防的不是「有没有人写 seq 字样」，而是两件事：
- * - I2：`span A..B` 是范围描述，**必须带计数**（`nodes=N` 或 `seqs=N`），否则又回到
+ * - 范围计数纪律：`span A..B` 是范围描述，**必须带计数**（`nodes=N` 或 `seqs=N`），否则又回到
  *   「范围冒充成员集合」的病灶；
- * - I3：`seq A..B` / `seq [A,B]` 这类成员集合文案只有一个出口，`seqref.ts` 之外不许
+ * - 单出口纪律：`seq A..B` / `seq [A,B]` 这类成员集合文案只有一个出口，`seqref.ts` 之外不许
  *   々自己拼首末跨度——病灶正是 identity.ts 与 render.ts 各写一份模板。
  *
  * 判据（顺序敏感，不是「同时出现」）：
@@ -14,7 +14,7 @@
  *   同上；另有两处**按文件登记**的例外（`SPAN_EXEMPT`）：那里的 `span` 指 surface 位置
  *   跨度 / 宿主 replace span，不是 seq 记号。
  *
- * **本测试能防什么、防不住什么（2026-12-13 加固，对抗性审查后如实登记）**：
+ * **本测试能防什么、防不住什么（对抗性审查后如实登记）**：
  * - 能防：字符串与模板里的**正写形态**，包括注释被剥掉后不计数；
  * - 防不住：拆成几段拼出来的跨度（`'seq ' + a + '..' + b`、`['seq',a,'..',b].join(' ')`）
  *   与 `seqref.ts` 内部实现本身——文本判据看不见拼接，要看得见就得解析语法树。
@@ -166,7 +166,7 @@ function findViolation(text: string): string | null {
   return null;
 }
 
-/** I2：`span A..B` 后必须有计数（`nodes=` 或 `seqs=`），否则又是「范围冒充集合」。
+/** 范围计数纪律：`span A..B` 后必须有计数（`nodes=` 或 `seqs=`），否则又是「范围冒充集合」。
  *  只认真的构出范围（同一字面量里 `span ` 之后还有 `..`）的写法——散文里出现 `span`
  *  一词不算（实测「no span here」这类英文说明不该被判红）。 */
 function findBareSpan(text: string): string | null {
@@ -213,7 +213,7 @@ describe('seq 记号唯一出口（静态扫描）', () => {
     expect(seqrefHit).toBe(true);
   });
 
-  it('src 全量扫描：span 范围必须带节点/事件计数（I2）', () => {
+  it('src 全量扫描：span 范围必须带节点/事件计数', () => {
     const offenders: string[] = [];
     let seqrefHit = false;
     for (const file of sourceFiles(SRC_ROOT)) {
@@ -233,7 +233,7 @@ describe('seq 记号唯一出口（静态扫描）', () => {
     expect(imports('src/core/identity.ts')).toContain('./seqref.js');
     expect(imports('src/core/render.ts')).toContain('./seqref.js');
     // gates.ts 不自己拼 seq 文案：经 identity 取身份串，或直接调 seqref，两者皆可
-    // （2026-12-13 更正：设计册原写「三者都必须 import seqref」，实为手段而非目的）
+    // （更正：原以为三者都必须 import seqref，实为手段而非目的）
     const gates = imports('src/core/gates.ts');
     expect(gates.includes('./identity.js') || gates.includes('./seqref.js')).toBe(true);
   });

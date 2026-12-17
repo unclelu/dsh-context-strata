@@ -98,7 +98,7 @@ describe('node0 exemption', () => {
     expect(state.shadowedSeqs).toEqual([0]);
   });
 
-  it('only the first system node is exempt; later system nodes enter as unknown (I2)', () => {
+  it('only the first system node is exempt; later system nodes enter as unknown', () => {
     const state = reduceEvents([
       makeUser(1, 'u1'),
       makeSystem(2, 'late sys'),
@@ -290,7 +290,7 @@ describe('LockState competing nodes (transaction-lock fold semantics, end-seed f
     expect(reHeld.lock).toEqual({ active: { compactionId: 'c2', seq: 3 } });
   });
 
-  it('two unclosed starts: tail is active, earlier is orphanStart (I4-1)', () => {
+  it('two unclosed starts: tail is active, earlier is orphanStart', () => {
     const state = reduceEvents([
       makeCompactionStart(1, 'c1', 0),
       makeCompactionStart(2, 'c2', 0),
@@ -301,7 +301,7 @@ describe('LockState competing nodes (transaction-lock fold semantics, end-seed f
     });
   });
 
-  it('start c1 → start c2 → end c2 keeps c1 as orphan (deliberate fail-closed delta vs native latest-only, I4-2)', () => {
+  it('start c1 → start c2 → end c2 keeps c1 as orphan (deliberate fail-closed delta vs native latest-only)', () => {
     // Native foldLock (latest start only) would report free here; strata
     // intentionally retains the superseded unmatched start as orphanStart.
     const state = reduceEvents([
@@ -312,7 +312,7 @@ describe('LockState competing nodes (transaction-lock fold semantics, end-seed f
     expect(state.lock).toEqual({ orphanStart: { compactionId: 'c1', seq: 1 } });
   });
 
-  it('turn-closed c1 plus tail c2 coexist as orphan+active (I4-3)', () => {
+  it('turn-closed c1 plus tail c2 coexist as orphan+active', () => {
     const state = reduceEvents([
       makeTurnStart(1, 0),
       makeCompactionStart(2, 'c1', 0),
@@ -382,7 +382,7 @@ describe('checkpoint sources & token estimate', () => {
 
   it('projection-unit口径: key/stateVersion 定案且 plain JSON 往返无损', () => {
     expect(PROJECTION_UNIT_KEY).toBe('context-strata:blocks');
-    // v8（2026-12-15，clone 分块结构根治）：两视图节点表改为 chunks 分组形状（surfaceChunks/historyChunks），
+    // v8（clone 分块结构根治）：两视图节点表改为 chunks 分组形状（surfaceChunks/historyChunks），
     // 消费与恢复统一走 iterChunks 展平；不升版则旧形状行不会被判为过期（沿革见 projection-unit.ts）
     expect(PROJECTION_STATE_VERSION).toBe(8);
     expect(projectionUnitDefinition()).toEqual({
@@ -499,7 +499,7 @@ describe('standing key 进入投影节点', () => {
 });
 
 /**
- * 工具调用记账（2026-12-12 可观测性改进）：`context_retrieve` 从未被调用这件事
+ * 工具调用记账：`context_retrieve` 从未被调用这件事
  * 以前只能靠翻会话日志发现；计数进投影后 status 能直接显示 0。单位是**调用**，
  * `tool/call`（顶层）与 `tool/ptc-dispatch`（PTC 子调用，PTC 预设下唯一形态）两形都数。
  */

@@ -19,11 +19,10 @@ export type StandingPolicy = 'latest-only' | 'protect-all';
 const LATEST_ONLY_REGISTRY: readonly string[] = Object.freeze([
   // rc.5 `core/agent-loop/src/runtime-context.ts:124-181`：RuntimeContextProjection
   // 取「可见且 seq 最大」的 snapshot，`project()` 仅当 sections 深度不等才发新消息；
-  // 旧快照被压不影响 retained，故被取代的旧块可压。复核日期 2026-12-12。
+  // 旧快照被压不影响 retained，故被取代的旧块可压。
   'runtime-context:snapshot',
   // rc.5 `skill/tool-skill/src/index.ts:381-398`：自 seq-1 逆序扫描，不可见者跳过
   // 继续扫，取「第一条可读且 surface 可见」的 catalog；旧 catalog 被压不重发。
-  // 复核日期 2026-12-12。
   'skill-catalog:catalog',
 ]);
 

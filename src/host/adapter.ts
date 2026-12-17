@@ -218,7 +218,7 @@ export function translateSessionEvent(
   } else if (sourceKind === 'compact-checkpoint') {
     nodeKind = 'checkpoint';
   } else if (event.type === 'user/message' && isStandingSourceKindOf(source)) {
-    // 宿主环境注入白名单（2026-12-12 定案；白名单与 key 派生单源于
+    // 宿主环境注入白名单（白名单与 key 派生单源于
     // `core/standing-policy.ts`）：AGENTS.md 基线 / 运行时快照 / 技能目录三
     // producer 均按「最新消息仍在可见表面」去重，被压入 shadow 即在下一
     // pre-step 原样重发。time-context 不入选（按时间变化触发、内容会过期）。
@@ -276,7 +276,7 @@ export function translateSessionEvent(
     ? { op: 'replace' as const, startSeq: Number(op.startSeq), endSeq: Number(op.endSeq) }
     : undefined;
 
-  // 工具名（2026-12-12 可观测性）：顶层 `tool/call` 与 PTC 子调用 `tool/ptc-dispatch`
+  // 工具名：顶层 `tool/call` 与 PTC 子调用 `tool/ptc-dispatch`
   // 都带 `data.name`。`tool/ptc-dispatch-start` 不取（与 settle 成对，取了会一次调用记两次）；
   // 无名调用 fail-closed 不计数。
   const toolName = (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch')
@@ -837,7 +837,7 @@ export class HostAdapter {
   /**
    * nudge 注入（wrapper around agent.inject）：经 agents 注册表以
    * 共享 agent/session id 解析 agent；Session 无 inject（0.3.0-rc.1 实测）；
-   * agent 未找到（探针/无 agent 会话）时静默跳过——fire-and-forget 义务登记。
+   * agent 未找到（如无 agent 的会话）时静默跳过（fire-and-forget）。
    */
   injectNudge(session: Session, message: UserMessage): void {
     try {

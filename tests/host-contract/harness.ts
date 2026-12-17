@@ -141,7 +141,7 @@ let probeCounter = 0;
  * Shared detached root for probe sessions (0.3.0-rc.1)：会话须经 sessionData
  * 构造（Session.create 已移除）。挂 PersistedSessionDataService 且不装持久化
  * 后端——其 createData 在无 persistence 时返回纯内存数据（宿主源码定案），
- * 恰合探针「无持久化」语义。ctx 常驻不销毁（数据对象绑定其服务实例）。
+ * 恰合测试用无持久化会话的语义。ctx 常驻不销毁（数据对象绑定其服务实例）。
  */
 let detachedCtxPromise: Promise<any> | undefined;
 async function detachedRoot(host: HostBundle): Promise<any> {
@@ -203,7 +203,7 @@ export function appendExchange(
   host: HostBundle,
   opts: {
     turn: number; step: number; userText: string; assistantText: string;
-    /** assistant source 路由（0.3.0-rc.1 answered-route 投影按此折叠路由；缺省探针路由） */
+    /** assistant source 路由（0.3.0-rc.1 answered-route 投影按此折叠路由；缺省测试路由） */
     assistantProvider?: string; assistantModel?: string;
   },
 ): ExchangeSeqs {
@@ -220,7 +220,7 @@ export function appendExchange(
       step: opts.step,
       // 真实宿主 assistant 消息 source 恒带 provider/model（createAssistantMessage）；
       // 缺字段时 rc.1 compaction answered-route 折叠会空读崩溃（provider/model
-      // 取值探针实测）——保真补齐。
+      // 取值经实测确认）——保真补齐。
       message: {
         role: 'assistant', content: [{ type: 'text', text: opts.assistantText }],
         source: { kind: 'model', provider: opts.assistantProvider ?? PROBE_PROVIDER, model: opts.assistantModel ?? PROBE_MODEL },

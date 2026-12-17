@@ -54,8 +54,10 @@ DSH 自带的 compaction 会在上下文接近上限时把整段历史压成一�
 从 npm 安装（推荐）：
 
 ```bash
-dsh plugin add dsh-context-strata@0.1.0
+dsh plugin --profile <name> add dsh-context-strata@0.1.0
 ```
+
+`--profile` 为必填项（例如 `--profile web`），不带会直接报错。
 
 从源码安装：
 
@@ -66,7 +68,13 @@ pnpm install
 pnpm run build
 ```
 
-然后将该目录作为本地插件加入你的 DSH profile。npm 安装的是预构建产物；源码安装已构建 `dist/` 后同样直接可用。安装或更新后需重启 DSH 生效。
+然后将克隆目录作为本地插件加入你的 DSH profile：
+
+```bash
+dsh plugin --profile <name> add <克隆目录的路径>
+```
+
+npm 安装的是预构建产物；源码安装已构建 `dist/` 后同样直接可用。安装或更新后需重启 DSH 生效。
 
 ## 配置
 

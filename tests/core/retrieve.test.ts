@@ -988,8 +988,8 @@ describe('并发分流与声明面', () => {
     const params = tool.parameters as any;
     expect(params.required).toBeUndefined();
     expect(params.properties.items.items.required).toBeUndefined();
-    // 更正（2026-12-14 真机验证）：toFile 必须声明 type:'boolean'——真机 model
-    // 面参数按 schema 类型解码，未声明 type 的属性到达 execute 恒为字符串 "true"，
+    // toFile 必须声明 type:'boolean'：真实宿主 model 面参数按 schema 类型解码，
+    // 未声明 type 的属性到达 execute 恒为字符串 "true"，
     // 顶层布尔开关会被 execute 自身的 typeof 校验拒。
     expect(params.properties.items.items.properties.toFile.type).toBe('boolean');
     expect(params.properties.toFile.type).toBe('boolean');

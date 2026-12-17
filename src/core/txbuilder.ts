@@ -12,7 +12,7 @@
  * - `sourceEventSeqs` 用 **shadowed-only** 拼法（= span 全节点 seq）：
  *   纯构建没有宿主 base-seq 面可预测批内未落盘事件的 seq，
  *   原生拼法 `[startSeq, summarySeq, ...shadowed]` 不可构造；shadowed-only
- *   经直接写事务通道探针与多事务下降序批量探针验证宿主接受，且 tier 派生对不存在 seq 本就忽略。
+ *   经直接写事务通道实测与多事务下降序批量实测验证，宿主接受，且 tier 派生对不存在 seq 本就忽略。
  * - topic 标题行：`topic` trim 后非空时，摘要文本 = `# {topic.trim()}\n\n{summary}`
  *   （单 text 块）；空白/缺省 topic 不加行；summary 原文不 trim。
  * - 取回定位索引（双文本分流）：纯模型摘要只入
@@ -20,7 +20,7 @@
  *   `\n\n[originals: <显示文本> · context_retrieve]`（显示文本按连续段分组）；
  *   两份文本各一份独立拷贝（宿主 `createUserMessage` 深冻结其 content，
  *   同引用会冻住 summary 载荷）。异文整批落盘与原生跨压经
- *   tests/host-contract/retrieval-index-contract.test.ts 探针证实。
+ *   tests/host-contract/retrieval-index-contract.test.ts 证实。
  *   `historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确集合）；
  *   桥无条目 → 空集 → 不附索引行、事务照常落盘（fail-open 于索引）。
  * - 计量：`shadowedTokenCount` = span 块 tokens 和（gross 口径）；

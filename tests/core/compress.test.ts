@@ -182,7 +182,7 @@ describe('工具声明（并发口径 + 注册面）', () => {
     expect(typeof tool.execute).toBe('function');
   });
 
-  it('工具描述含静默提交句：调用前后都不得向用户宣告压缩（2026-12-16 补漏）', () => {
+  it('工具描述含静默提交句：调用前后都不得向用户宣告压缩', () => {
     const { tool } = makeTool(new FakeAdapter());
     expect(tool.description).toContain('do not announce this compression');
   });

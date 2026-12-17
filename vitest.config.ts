@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 import { readFileSync } from 'node:fs';
 
 /**
- * 宿主包不在项目依赖中（harness 以绝对路径动态加载，Task 2 定案）。
+ * 宿主包不在项目依赖中（harness 以绝对路径动态加载）。
  * src/ 中极少量运行时 bare import（cordis Service 基类、dsh-compaction
  * 检查点 source 构造、dsh-llm createUserMessage、zod 状态 schema、
  * token-meter/estimate、dsh-session eligibility 谓词）在此别名到
@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
  * 0.3.0-rc.1：dsh-session/surface 子路径已移除（谓词改根入口导出），
  * zod 提升至 dsh 包根 node_modules。
  *
- * 宿主根解析（Task 6 修复轮 Important-2；Task 10 卫生项删本机绝对回落）：
+ * 宿主根解析（本机绝对路径回落已删除）：
  * 优先读生成文件 tsconfig.host.json（scripts/gen-host-paths.mjs 产出，已解析
  * DSH_HOST_MODULES / npm root -g），回落同名环境变量；两者皆无 → 显式抛错，
  * 不再回落任何本机绝对路径。与 tests/host-contract/harness.ts 的 HOST_ROOT

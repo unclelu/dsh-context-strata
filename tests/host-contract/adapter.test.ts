@@ -1,5 +1,5 @@
 /**
- * HostAdapter 五动作契约测试 + 七项既往义务探针落地。
+ * HostAdapter 五动作契约测试 + 七项既往义务的契约覆盖。
  *
  * 真实宿主模块（harness 装配）+ FakeLlm（零真实模型调用）：
  * - 五动作：getSnapshot（step/calibrate 双口径、route 单源）/ appendBatch（锁门
@@ -19,7 +19,7 @@
  * - nativeCompressCompleted 只重锚基线、不清 streak/pending。
  * - 义务 7（结构修复后翻面）：fork 子会话（isSeeded）投影重放与父一致、工具
  *   可见；subagent 会话（origin:'subagent'）同权——工具可见 + pre-step 正常
- *   调度（2026-12-11 用户定案反转旧排除定案）。
+ *   调度。
  */
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
@@ -668,7 +668,7 @@ describe('obligation 7: fork/subagent session policy', () => {
       const adapter = installation.adapter;
       const parent = stack.agent.session;
       // 父会话用真实 agent 轮次（fork 种子信封校验要求 assistant/message 带标识，
-      // 手工 appendExchange 样本无 id 会在 fork 时被拒——探针实测）。
+      // 手工 appendExchange 样本无 id 会在 fork 时被拒——实测如此）。
       stack.agent.followup(host.createUserMessage({
         source: { kind: 'user' }, content: [{ type: 'text', text: 'fork parent user' }],
       }));
@@ -910,7 +910,7 @@ describe('tool visibility', () => {
       }));
       await parent.whenIdle();
       // agentLoop.create 走 prepare 新建面，不能附着既有 fork 会话（already exists，
-      // 探针实测）；seeded agent 经 agents.create 以 fork 同款 seed/meta 约束构造。
+      // 实测如此）；seeded agent 经 agents.create 以 fork 同款 seed/meta 约束构造。
       const parentEvents = parent.session.snapshotEvents();
       const forkHandle = await stack.ctx.agents.create({
         sessionId: host.SessionId(`t6-when-fork-${Date.now()}`),
@@ -932,7 +932,7 @@ describe('tool visibility', () => {
       expect(sub.header.origin).toBe('subagent');
 
       // 0.3.0-rc.1：条件激活 `when` 与 resolve()/definitions() 已移除——四工具
-      // 无条件注册（旧 when 恒放行 ≡ 无条件），验收面改为根注册表 getAll(agent)
+      // 无条件注册（旧 when 恒放行 ≡ 无条件），核查面改为根注册表 getAll(agent)
       // 声明集（原生根下列该 agent 可直调的全部条目）。
       const namesFor = (agent: unknown): string[] =>
         stack.ctx.tools.getAll(agent).map((d: any) => d.name) as string[];
@@ -1235,7 +1235,7 @@ describe('section registration (定案值复核)', () => {
       await stack.agent.whenIdle();
       const lastCall = stack.calls[stack.calls.length - 1].messages.join('\n');
       // 0.3.0-rc.1 admission（system-prompt-integrations）：章节更新为追加式，
-      // 历史 system 消息保留在表面（模型仍能看到旧文本），dispose 后的验收面改为：
+      // 历史 system 消息保留在表面（模型仍能看到旧文本），dispose 后的核查面改为：
       // ① 退役通知随下一次组装送达；② 最后一个 system 更新不再携带本章节文本。
       expect(lastCall).toContain('The earlier instructions from strata:context-policy no longer apply.');
       const systemEvents = stack.agent.session.snapshotEvents().filter((e: any) => e.type === 'system/message');

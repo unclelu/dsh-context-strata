@@ -1,7 +1,7 @@
 /**
  * 分级：intent 决策表（streak 达阈值/入口 pending
  * 未响应——后者须显式 `nudgeCooldownSteps: 1` 用例锁定可达性）与
- * （turn 阶段行已于 2026-12-14 删除——判据几乎恒判 tool-loop、信号无价值，
+ * （turn 阶段行已删除——判据几乎恒判 tool-loop、信号无价值，
  * 其用例随功能一并删除。）
  */
 import { describe, expect, it } from 'vitest';
@@ -34,7 +34,7 @@ describe('classifyIntent 决策表', () => {
     expect(r.reasons).toContain('streak');
   });
 
-  it('无视满 2 次（streak=2）→ 第 3 次起 directive（2026-12-14 定案门槛，与 deferThreshold 解耦）', () => {
+  it('无视满 2 次（streak=2）→ 第 3 次起 directive（与 deferThreshold 解耦）', () => {
     const rt = rtWith({ defer: { streak: 2 } });
     const r = classifyIntent('regular', rt, BASE, signals());
     expect(r.intent).toBe('directive');

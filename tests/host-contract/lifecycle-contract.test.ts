@@ -7,9 +7,9 @@
  *   检查点（post tokens < pre tokens，差值与回执 netTokens 同量级断言、不写
  *   等式）；按指针 refs 与原摘要两层 hN 经 `context_retrieve` 工具逐字取回；
  *   restore 后文本与原摘要一致（剥索引行比较）且可再 retire（闭环）。
- *   **本例即短指针探针**：指针文本设计 ≥50 字符，宿主落盘面若另有
- *   最小长度/形态校验，此例首跑即暴露，按短指针口径改指针加固定说明句并在此登记
- *   更正（缺省形态见 txbuilder buildRetirePointerText）。
+ *   **本例即短指针形态的直接验证**：指针文本设计 ≥50 字符；宿主落盘面若另有
+ *   最小长度/形态校验，此例首跑即暴露，届时按短指针口径改指针并加固定说明句
+ *   （缺省形态见 txbuilder buildRetirePointerText）。
  * - rewrite 最新检查点成功（最新块无 compress 面可达，生命周期面放行）。
  * - 经 adapter 真快照读 `compressTransactions[].kind` 四类逐值相等——四类事务
  *   全部以真实工具调用落盘填充台账（FakeLlm 脚本驱动工具面），无手工 fixture。
@@ -130,7 +130,7 @@ async function driveAsks(agent: any, host: HostBundle, count: number): Promise<v
 }
 
 describe('Checkpoint lifecycle contract (FakeLlm real stack, zero real model calls)', () => {
-  it('retire 真栈四连：指针落盘 + 两层 hN 取回 + restore 一致 + 可再 retire（R1 短指针探针）', async () => {
+  it('retire 真栈四连：指针落盘 + 两层 hN 取回 + restore 一致 + 可再 retire（短指针形态验证）', async () => {
     const host: HostBundle = await loadHost();
     const config: PluginConfig = {
       ...DEFAULT_PLUGIN_CONFIG, growthTokens: 10_000_000, preserveRecentBlocks: 1, promptLocale: 'en',
@@ -216,7 +216,7 @@ describe('Checkpoint lifecycle contract (FakeLlm real stack, zero real model cal
       expect(ids[3]).toContain(':retire:');
       probeLog(`[LC-RETIRE] tx ids: ${ids.join(', ')}`);
 
-      // R1 短指针探针：指针行设计 ≥50 字符，宿主落盘面接受即本形态成立
+      // 短指针形态：指针行设计 ≥50 字符，宿主落盘面接受即本形态成立
       const pointerText = checkpointTextOf(events, ids[1]);
       expect(pointerText.startsWith('retired checkpoint')).toBe(true);
       expect(pointerText.length).toBeGreaterThanOrEqual(50);

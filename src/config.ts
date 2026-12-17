@@ -16,8 +16,8 @@ export interface PluginConfig {
    * 增长计量模式（可选键，锚定计量）：`'anchor'` 为官方 usage 锚定
    * 差分+转移规则，`'heuristic'` 为步进口径启发价；仅字面 `'heuristic'`
    * 解析为步进口径，缺省/非法值经 `resolveGrowthMeasurement` 解析为
-   * `'anchor'`。默认已于 2026-12-12 翻为 `'anchor'`（用户真实测试裁定，
-   * 结论后可回退）；`DEFAULT_PLUGIN_CONFIG` 显式设 `'anchor'`。
+   * `'anchor'`。缺省即 `'anchor'`（用户实测裁定，后可回退）；
+   * `DEFAULT_PLUGIN_CONFIG` 显式设 `'anchor'`。
    */
   growthMeasurement?: 'anchor' | 'heuristic';
   /** 尾区保护的非检查点块数。 */
@@ -75,8 +75,8 @@ export function resolveTokenFloor(config: PluginConfig, key: TokenFloorKey): num
 
 /**
  * 增长计量模式解析器（锚定计量）：仅字面 `'heuristic'` →
- * `heuristic`，缺省与一切非法值 → `anchor`（2026-12-12 翻默认后的缺省
- * 语义；宿主配置面为未类型化输入，合法取值面被类型写窄，此处仍按运行时
+ * `heuristic`，缺省与一切非法值 → `anchor`（缺省语义；宿主配置面为
+ * 未类型化输入，合法取值面被类型写窄，此处仍按运行时
  * 值判别，不抛错）。
  */
 export function resolveGrowthMeasurement(config: PluginConfig): 'anchor' | 'heuristic' {
@@ -84,7 +84,7 @@ export function resolveGrowthMeasurement(config: PluginConfig): 'anchor' | 'heur
 }
 
 /**
- * 配置归一单一入口（2026-12-16 审计）：宿主配置面为未类型化输入，
+ * 配置归一单一入口：宿主配置面为未类型化输入，
  * `{...DEFAULT, ...raw}` 展开语义下显式 `undefined`/NaN/负数会覆盖默认并
  * 造成永久静默或软保护关闭。装配点（`installStrata`）经此归一后
  * 再冻结，核心层消费面不再各自防御坏值。逐键合法域：

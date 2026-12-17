@@ -26,7 +26,7 @@ export interface SurfaceBlock {
   tokens: number;
   tier: number;
   /**
-   * standing 块的分组键（standing 分级，2026-12-12）：由宿主
+   * standing 块的分组键（standing 分级）：由宿主
    * `source.kind`+`form`+`baseline` 派生（`src/core/standing-policy.ts`），
    * 供 `classifyProtection` 判断「同组只保表面最新一块」。非 standing 块不带
    * 该字段；从单节点透传、`buildSnapshot` 逐块拷贝——漏拷则派生点恒读不到
@@ -178,7 +178,7 @@ export const SOURCE_CHARS_PER_TOKEN = 4;
 /** 公式下限费率：源字符 ×1%。 */
 export const SUMMARY_FLOOR_RATE = 0.01;
 
-/** 警告带下沿：trim 长 / floor < 该值硬拒，[该值, 1) 警告放行（探针定格 0.65）。 */
+/** 警告带下沿：trim 长 / floor < 该值硬拒，[该值, 1) 警告放行（下沿取 0.65）。 */
 export const SUMMARY_WARNING_RATE = 0.65;
 
 /** 摘要长度下限（字符）：max(50, ceil(源 tokens × 4 × 1%))，与现行下限恒等。 */
@@ -288,7 +288,7 @@ export interface GateResult {
 }
 
 /**
- * `span` 形态的计数单位（2026-12-13 seq 记号统一设计）。
+ * `span` 形态的计数单位（seq 记号统一设计）。
  *
  * `nodes`：块内 surface 节点 seq 的个数（压缩范围、块身份聚合用）；
  * `seqs`：抄自宿主事件的影子 seq 集合元素个数（原生事务台账用——那种来源
@@ -308,7 +308,7 @@ export interface CompressRangeInput {
   topic?: string;
   summary: string;
   /**
-   * 身份校验（2026-12-12；2026-12-13 统一口径）：模型可附一个它认为必须
+   * 身份校验（统一口径）：模型可附一个它认为必须
    * 落在本范围内的事件 seq——须是**节点 seq**（块内 surface 节点的事件 seq）。
    * 引用新鲜度门校验该 seq 是否属于本范围解析出的任一块的节点集合，否则回
    * `RANGE_IDENTITY_MISMATCH` 并列出实际解析出的块身份——用来接住「记忆里的

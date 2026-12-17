@@ -60,7 +60,7 @@ export interface RenderOptions {
    */
   anchorGrowthOverride?: number;
   /**
-   * status 块表模式（2026-12-12）：`relevant`（缺省）列出全部非检查点块 +
+   * status 块表模式：`relevant`（缺省）列出全部非检查点块 +
    * 最新检查点一行，更早的检查点折叠为一行计数；`all` 全列；`none` 不出块表。
    * 行格式与 nudge 同源，保护标记区分硬/软两级。
    */
@@ -78,7 +78,7 @@ export interface RenderOptions {
   /** 提醒口吻：缺省 advisory。 */
   intent?: NudgeIntent;
   /**
-   * 子会话标志（2026-12-16）：接线层按 header.origin==='subagent' 传入；
+   * 子会话标志：接线层按 header.origin==='subagent' 传入；
    * 在场（true）时每次提醒在意图行后追加续接事实行，不分档；
    * 缺省/false 时逐字不变（普通会话与旧调用方）。
    */
@@ -468,7 +468,7 @@ export function renderStatus(
     lines.push(...suggestionLines(opts.lifecycleSuggestions, texts.nudge, zh));
   }
 
-  // 工具调用计数（2026-12-12 可观测性改进）：恢复面三件恒在场——`context_retrieve 0`
+  // 工具调用计数：恢复面三件恒在场——`context_retrieve 0`
   // 与 `context_compress N` 并排显示，「取回从未行使」不再只能翻日志才发现。
   // 其余实际用过的工具名按字典序追加在后（只列出现过的，不铺满工具表）。
   const calls = snapshot.counts.toolCalls;

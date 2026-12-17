@@ -351,7 +351,7 @@ describe('renderStatus (全字段表)', () => {
     expect(text.toLowerCase()).toMatch(/lock|free|无锁|空闲/);
   });
 
-  it('工具调用计数进 status：取回面 0 次被显式显示（2026-12-12 可观测性改进）', () => {
+  it('工具调用计数进 status：取回面 0 次被显式显示', () => {
     const state = reduceEvents([
       makeSystem(0, 'sys!'),
       makeUser(1, 'user-one '.repeat(4)),
@@ -945,7 +945,7 @@ describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）
   });
 });
 
-describe('seq 记号（2026-12-13 统一：集合语义与范围语义分开出口）', () => {
+describe('seq 记号（集合语义与范围语义分开出口）', () => {
   const rt = runtimeWith({});
   const snapOf = (events: Ev[]) =>
     buildSnapshot(reduceEvents(events), {

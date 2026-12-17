@@ -3,7 +3,7 @@
  * 只读校准快照 + 运行态 → `renderStatus` 全字段回执。parallel-safe
  * （只读同一不可变快照）。
  *
- * 子会话同权（2026-12-11 反转旧排除定案）：0.3.0-rc.1 起宿主已移除条件激活
+ * 子会话同权：0.3.0-rc.1 起宿主已移除条件激活
  * `when`（tool-registry-roots），四工具改走 `ctx.tools.register(tool)` 无条件
  * 注册——恒放行语义与旧 `when: () => true` 等价，父/fork/subagent 会话步进
  * 声明集均含本工具；execute 无子会话防御，子会话走正常路径返回其自身状态。
@@ -84,7 +84,7 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
     // 累计非有限 / 链未建立 / 现算非有限 → 不传 override，render 回退现行
     // 步进差现算式（步进差亦不可得时标 unknown，与现行缺失口径一致）。
     let anchorGrowthOverride: number | undefined;
-    // 压缩后重锚挂起期（2026-12-12 修正）：prev 刻意停在压前口径、本轮样本含
+    // 压缩后重锚挂起期：prev 刻意停在压前口径、本轮样本含
     // 压缩一次性跳变，不现算（否则 status 会打出上万的假增长），回退步进差行。
     if (resolveGrowthMeasurement(effectiveConfig) === 'anchor' && runtime.anchorResyncPending !== true) {
       try {
