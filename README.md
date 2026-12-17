@@ -2,6 +2,8 @@
 
 > 用途：项目介绍——本插件是什么、能做什么、怎么安装、怎么使用、有哪些配置项。开发状态、设计与验收记录不在此文件。
 
+Context compression for DeepSeek Harness (DSH) agents: the model writes its own summaries, and compressed originals are retained verbatim and always retrievable — summaries change, originals stay.
+
 `dsh-context-strata` 是 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 的一个上下文压缩插件。它处理的问题是：长会话里上下文迟早会逼近窗口上限，总要有人把旧内容整理掉——**谁整理、压哪段、摘要怎么写，决定了关键细节是留下来还是丢掉**。
 
 ## 它解决什么问题
@@ -54,10 +56,10 @@ DSH 自带的 compaction 会在上下文接近上限时把整段历史压成一�
 从 npm 安装（推荐）：
 
 ```bash
-dsh plugin --profile <name> add dsh-context-strata@0.1.0
+dsh plugin --profile <name> add dsh-context-strata
 ```
 
-`--profile` 为必填项（例如 `--profile web`），不带会直接报错。
+`--profile` 为必填项（例如 `--profile web`），不带会直接报错。不写版本号默认安装最新版；需要固定版本时在包名后加 `@x.y.z`（如 `@0.1.1`）。
 
 从源码安装：
 

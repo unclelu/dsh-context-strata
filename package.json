@@ -1,8 +1,19 @@
 {
   "name": "dsh-context-strata",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
-  "description": "DSH 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务。",
+  "description": "Context compression plugin for DeepSeek Harness (DSH): model-written summaries, growth-driven nudges, originals always retrievable. DSH 上下文压缩插件：模型自写摘要，原文永存。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "context-compression",
+    "context-management",
+    "llm-context",
+    "agent-plugin",
+    "cordis",
+    "compaction",
+    "summarization"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -23,7 +34,9 @@
     "README.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
   "scripts": {
     "test": "node scripts/gen-host-paths.mjs && vitest run",
@@ -49,6 +62,7 @@
     "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
     "@deepseek-ai/dsh-session": "0.3.0-rc.2",
     "@deepseek-ai/dsh-token-meter": "0.3.0-rc.2",
+    "@types/node": "^24.19.5",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
