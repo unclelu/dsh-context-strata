@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-strata",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "DSH 上下文压缩插件：模型自写摘要、增长驱动 nudge、分层蒸馏，执行通道是宿主原生 compaction 事务。",
   "license": "Apache-2.0",
@@ -35,10 +35,10 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-compaction": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-session": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-token-meter": "0.3.0-rc.2"
+    "@deepseek-ai/dsh-compaction": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-token-meter": "^0.3.0-rc.2"
   },
   "pnpm": {
     "autoInstallPeers": false
