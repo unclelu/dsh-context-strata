@@ -77,6 +77,8 @@ export interface SessionOriginIndex {
 /** per-session 运行态表：按 sessionId 分键，dispose 时逐个清理、插件销毁时整表清理。 */
 export class SessionRuntimeStore {
   readonly #sessions = new Map<string, SessionRuntime>();
+  /** Current writer owner (the live agent) for owned entries. */
+  readonly #owners = new Map<string, object>();
   readonly #originIndexes = new Map<string, SessionOriginIndex>();
   /** nudge 判定日志侧表：与运行态同生命周期（dispose 同清）。 */
   readonly nudgeLog = new NudgeLogStore();
@@ -107,6 +109,53 @@ export class SessionRuntimeStore {
     const created = seed ?? createSessionRuntime(config, initialStepTokens, step);
     this.#sessions.set(sessionId, created);
     return created;
+  }
+
+  /**
+   * Create or read the runtime belonging to this agent. A new owner never
+   * inherits the previous owner's volatile chain; it starts from `seed`.
+   */
+  getOrCreateOwned(
+    owner: object,
+    sessionId: string,
+    config: PluginConfig,
+    initialStepTokens: StepTokens,
+    step: number,
+    seed?: SessionRuntime,
+  ): SessionRuntime {
+    if (this.#owners.get(sessionId) === owner) {
+      const existing = this.#sessions.get(sessionId);
+      if (existing !== undefined) return existing;
+    }
+    const created = seed ?? createSessionRuntime(config, initialStepTokens, step);
+    this.#owners.set(sessionId, owner);
+    this.#sessions.set(sessionId, created);
+    return created;
+  }
+
+  /** Read only the runtime still owned by this agent. */
+  getOwned(owner: object, sessionId: string): SessionRuntime | undefined {
+    return this.#owners.get(sessionId) === owner ? this.#sessions.get(sessionId) : undefined;
+  }
+
+  /** Replace an owned runtime; a stale owner can never overwrite a new one. */
+  setOwned(owner: object, sessionId: string, runtime: SessionRuntime): void {
+    if (this.#owners.get(sessionId) !== owner) return;
+    this.#sessions.set(sessionId, runtime);
+  }
+
+  /** Remove only this owner's current entry. */
+  disposeOwned(owner: object, sessionId: string): void {
+    if (this.#owners.get(sessionId) !== owner) return;
+    this.#owners.delete(sessionId);
+    this.#sessions.delete(sessionId);
+    this.#originIndexes.delete(sessionId);
+    this.nudgeLog.clear(sessionId);
+  }
+
+  /** session/disposed cannot identify an owner; never erase an owned successor. */
+  disposeUnowned(sessionId: string): void {
+    if (!this.#owners.has(sessionId)) this.dispose(sessionId);
   }
 
   /** 只读已有运行态；不存在返回 undefined（不隐式创建，创建须显式走 getOrCreate）。 */
@@ -144,6 +193,7 @@ export class SessionRuntimeStore {
 
   /** 清理单个会话（session dispose 时调用；其后同 id 视为新会话）。 */
   dispose(sessionId: string): void {
+    this.#owners.delete(sessionId);
     this.#sessions.delete(sessionId);
     this.#originIndexes.delete(sessionId);
     this.nudgeLog.clear(sessionId);
@@ -151,6 +201,7 @@ export class SessionRuntimeStore {
 
   /** 整表清理（插件 dispose 时调用）。 */
   clear(): void {
+    this.#owners.clear();
     this.#sessions.clear();
     this.#originIndexes.clear();
     this.nudgeLog.clearAll();

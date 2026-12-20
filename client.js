@@ -1,608 +1,1469 @@
-// 只读压缩视图页签（纯 JS，零构建）：正文唯一数据源是插件自有的按需读取路由
-// POST /api/context-strata/view（先等宿主侧单飞 heal，再返回完整 CompressionView v1）。
-// 宿主投影 'context-strata:blocks' 只作失效信号，不再充当正文/补齐状态来源。
-// 全文件零派生：不排序、不求和、不回退数字，只做展示格式化（token 紧凑单位 k/m/b）
-// 与本地展开态。请求不轮询：失败/待补齐显示明确状态与手动「重试」。
+// 全局压缩统计页签（纯 JS、零构建）。唯一数据源是插件自有的统计路由
+// POST /api/context-strata/stats；不再读取会话投影，也不再等待逐笔补齐。
+// 页签只展示库中已提交的统计事实：服务端负责排序、求和与分页，这里只做
+// 格式化、游标管理与四态展示（已有结果、首次建立、刷新中、不可用）。
 window.__ModuleLoader__.load({
   id: 'dsh-context-strata',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
-    const VIEW_KEY = 'context-strata:blocks';
-    const VIEW_ROUTE_PATH = '/api/context-strata/view';
-    const DEBOUNCE_MS = 120;
-    const PENDING_MESSAGE = '摘要尚未补齐，请重试';
-    const READ_ERROR_MESSAGE = '压缩视图读取失败，请重试';
+    const STATS_ROUTE_PATH = '/api/context-strata/stats';
+    const CONTRACT_VERSION = 1;
+    const PAGE_LIMIT = 50;
 
-    function viewError(message, code) {
+    function statsError(message, code, retryable) {
       const err = new Error(message);
-      err.name = 'ViewReadError';
+      err.name = 'StatsReadError';
       if (code !== undefined) err.code = code;
+      if (typeof retryable === 'boolean') err.retryable = retryable;
       return err;
     }
 
-    // 同源 POST 读取。优先宿主页面传输（rc.4 页面插件约定），否则标准 fetch；
-    // 每次调用时解析，测试可注入传输与文档基址。返回 {status:'ready',view} 或
-    // {status:'pending'}；HTTP 非 2xx / 业务 error / 格式异常均抛错给 UI。
-    function createHttpFetcher(env) {
-      return function requestCompressionView(sessionId, options) {
-        const scope = env || (typeof globalThis !== 'undefined' ? globalThis : {});
-        const doc = scope.document || (typeof document !== 'undefined' ? document : undefined);
-        const base = doc && typeof doc.baseURI === 'string' && doc.baseURI ? doc.baseURI : 'http://localhost/';
-        let url;
-        try {
-          url = new URL(VIEW_ROUTE_PATH, base).toString();
-        } catch {
-          return Promise.reject(viewError(READ_ERROR_MESSAGE));
+    function isAbort(err) {
+      return !!err && (err.name === 'AbortError' || err.code === 'ABORT_ERR');
+    }
+
+    function errorInfo(err) {
+      return {
+        message: err && typeof err.message === 'string' && err.message
+          ? err.message
+          : '统计读取失败，请重试',
+        code: err && typeof err.code === 'string' ? err.code : undefined,
+        retryable: err && typeof err.retryable === 'boolean' ? err.retryable : true,
+      };
+    }
+
+    // ---------------------------------------------------------------- 纯展示函数
+
+    /** NULL（无可计算值）与真零严格分开；非法负数也不伪造成数字。 */
+    function fmtTokens(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '无可计算值';
+      if (value === 0) return '0';
+      const abs = Math.abs(value);
+      if (abs >= 1_000_000_000) return compactUnit(value / 1_000_000_000) + 'b';
+      if (abs >= 1_000_000) return compactUnit(value / 1_000_000) + 'm';
+      if (abs >= 1_000) return compactUnit(value / 1_000) + 'k';
+      return String(value);
+    }
+
+    // 沿用旧页签的紧凑单位：k/m/b 保留一位小数，整数不带小数尾巴。
+    function compactUnit(value) {
+      const rounded = Math.round(value * 10) / 10;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    }
+
+    /** 统计契约的时间是毫秒时间戳；兼容旧桩的 ISO 文本，统一按 UTC 显示。 */
+    function timeMilliseconds(value) {
+      if (typeof value === 'number') {
+        const maxDateMs = 8_640_000_000_000_000;
+        return Number.isInteger(value) && value >= 0 && value <= maxDateMs ? value : NaN;
+      }
+      if (typeof value === 'string' && value.length > 0) return Date.parse(value);
+      return NaN;
+    }
+
+    function fmtTime(value, emptyText) {
+      if (value === null || value === undefined || value === '') return emptyText || '暂无';
+      const ms = timeMilliseconds(value);
+      if (!Number.isFinite(ms)) return '时间格式异常';
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '时间格式异常';
+      const iso = date.toISOString();
+      return iso.slice(0, 10) + ' ' + iso.slice(11, 19) + ' UTC';
+    }
+
+    function fmtCount(value) {
+      return typeof value === 'number' && Number.isFinite(value) ? String(value) : '—';
+    }
+
+    /** 覆盖口径：ready 显示已覆盖/已知，initializing 只显示已发现进度。 */
+    function formatCoverage(rollup, progress, availability) {
+      const source = rollup || progress;
+      if (!source) return '';
+      const covered = source.coveredCount || 0;
+      const pending = source.pendingCount || 0;
+      const failed = source.failedCount || 0;
+      const unavailable = source.unavailableCount || 0;
+      const known = covered + pending + failed;
+      if (availability === 'ready' && rollup) {
+        return '合计为库中已提交的估算；已覆盖 ' + covered + ' / ' + known
+          + ' 个可核对会话，另有 ' + pending + ' 个待核对、' + failed
+          + ' 个读取失败；' + unavailable + ' 个留存历史的源日志当前不可用。';
+      }
+      if (known === 0) return '尚未发现可核对的会话，正在读取会话。';
+      return '正在读取会话；已发现 ' + known + ' 个可核对会话，已完成 ' + covered
+        + ' 个，另有 ' + pending + ' 个待核对、' + failed + ' 个读取失败；'
+        + unavailable + ' 个留存历史的源日志当前不可用。';
+    }
+
+    function meterVersionNote(versions) {
+      const list = Array.isArray(versions)
+        ? versions.filter((v) => typeof v === 'number' && Number.isFinite(v))
+        : [];
+      if (list.length === 0) return '计量版本：暂无已提交事实';
+      if (list.length === 1) return '计量版本：v' + list[0];
+      return '计量版本：' + list.map((v) => 'v' + v).join('、') + '（混合口径，数值不可直接混比）';
+    }
+
+    const SORT_LABEL = { net: '净节省', count: '压缩次数', recent: '最近完成' };
+
+    /** 趋势按完成日聚合；空净额与真零分开，只有至少一条可计算事实才产生数值。 */
+    function groupFactsByDay(rows) {
+      const map = new Map();
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const ms = timeMilliseconds(row.completedAt);
+        const day = Number.isFinite(ms)
+          ? new Date(ms).toISOString().slice(0, 10)
+          : '未知日期';
+        let slot = map.get(day);
+        if (!slot) {
+          slot = { day, count: 0, netSum: null, grossSum: null, summarySum: null, meterVersions: [] };
+          map.set(day, slot);
         }
-        const transport = scope.__DSH_TRANSPORT__;
-        const fetcher = transport && typeof transport.fetch === 'function'
-          ? transport.fetch.bind(transport)
-          : (typeof scope.fetch === 'function' ? scope.fetch.bind(scope) : null);
-        if (!fetcher) return Promise.reject(viewError(READ_ERROR_MESSAGE));
-        const signal = options && options.signal;
-        let responsePromise;
-        try {
-          responsePromise = Promise.resolve(fetcher(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId }),
-            signal: signal,
-          }));
-        } catch (err) {
-          if (err && err.name === 'AbortError') return Promise.reject(err);
-          return Promise.reject(viewError(READ_ERROR_MESSAGE));
+        slot.count += 1;
+        if (typeof row.meterVersion === 'number' && Number.isFinite(row.meterVersion)
+          && !slot.meterVersions.includes(row.meterVersion)) {
+          slot.meterVersions.push(row.meterVersion);
         }
-        return responsePromise.then(async (response) => {
-          if (!response || typeof response.json !== 'function') throw viewError('压缩视图响应格式异常');
-          let payload;
+        if (typeof row.netTokens === 'number' && Number.isFinite(row.netTokens)) {
+          slot.netSum = (slot.netSum === null ? 0 : slot.netSum) + row.netTokens;
+        }
+        if (typeof row.grossTokens === 'number' && Number.isFinite(row.grossTokens)) {
+          slot.grossSum = (slot.grossSum === null ? 0 : slot.grossSum) + row.grossTokens;
+        }
+        if (typeof row.summaryTokens === 'number' && Number.isFinite(row.summaryTokens)) {
+          slot.summarySum = (slot.summarySum === null ? 0 : slot.summarySum) + row.summaryTokens;
+        }
+      }
+      return [...map.values()].sort((a, b) => a.day.localeCompare(b.day));
+    }
+
+    // ---------------------------------------------------------------- 同源传输
+
+    function resolveFetch(scope) {
+      const transport = scope.__DSH_TRANSPORT__;
+      if (transport && typeof transport.fetch === 'function') return transport.fetch.bind(transport);
+      if (typeof scope.fetch === 'function') return scope.fetch.bind(scope);
+      return null;
+    }
+
+    function resolveUrl(scope, path) {
+      const doc = scope.document || (typeof document !== 'undefined' ? document : undefined);
+      const base = doc && typeof doc.baseURI === 'string' && doc.baseURI ? doc.baseURI : 'http://localhost/';
+      return new URL(path, base).toString();
+    }
+
+    /**
+     * 传输只做 HTTP 与契约形状校验。所有业务错误统一成 StatsReadError，
+     * 保留 code/retryable，让控制器能区分游标失效与普通失败。
+     */
+    function createStatsTransport(env) {
+      const scope = env || (typeof globalThis !== 'undefined' ? globalThis : {});
+      return {
+        async read(request, options) {
+          const fetcher = resolveFetch(scope);
+          if (!fetcher) throw statsError('统计读取通道不可用', 'transport-unavailable');
+          let url;
+          try { url = resolveUrl(scope, STATS_ROUTE_PATH); }
+          catch { throw statsError('统计路由地址无法解析', 'bad-url'); }
+          const signal = options && options.signal;
+          let response;
           try {
-            payload = await response.json();
-          } catch {
-            if (response.ok) throw viewError('压缩视图响应格式异常');
-            payload = undefined;
+            response = await fetcher(url, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(Object.assign({ contractVersion: CONTRACT_VERSION }, request)),
+              signal,
+            });
+          } catch (err) {
+            if (isAbort(err)) throw err;
+            throw statsError('统计服务暂时无法连接', 'network', true);
+          }
+          if (!response || typeof response.json !== 'function') {
+            throw statsError('统计响应格式异常', 'bad-response');
+          }
+          let payload;
+          try { payload = await response.json(); }
+          catch {
+            if (!response.ok) throw statsError('统计读取失败（HTTP ' + response.status + '）', 'http-' + response.status, true);
+            throw statsError('统计响应格式异常', 'bad-response');
           }
           if (!response.ok || (payload && payload.status === 'error')) {
             const detail = payload && payload.error;
-            const message = detail && typeof detail.message === 'string' && detail.message.length > 0
-              ? detail.message
-              : READ_ERROR_MESSAGE;
-            const error = viewError(message, detail && detail.code);
-            if (detail && typeof detail.retryable === 'boolean') error.retryable = detail.retryable;
-            throw error;
+            throw statsError(
+              detail && typeof detail.message === 'string' && detail.message.length > 0
+                ? detail.message
+                : '统计读取失败（HTTP ' + response.status + '）',
+              detail && detail.code,
+              detail && typeof detail.retryable === 'boolean' ? detail.retryable : true,
+            );
           }
-          if (payload && payload.status === 'pending') return { status: 'pending' };
-          if (payload && payload.status === 'ready' && payload.view && typeof payload.view === 'object') {
-            // 完整契约下 ready 不应带残缺原文；防御性降级为 pending，不显示半视图。
-            if (payload.view.textsPending === true) return { status: 'pending' };
-            return { status: 'ready', view: payload.view };
+          if (!payload || payload.contractVersion !== CONTRACT_VERSION || payload.status !== 'ok'
+            || payload.kind !== request.kind) {
+            throw statsError('统计响应格式异常', 'bad-response');
           }
-          throw viewError('压缩视图响应格式异常');
-        }).catch((err) => {
-          if (err && err.name === 'AbortError') throw err;
-          if (err && err.name === 'ViewReadError') throw err;
-          throw viewError(READ_ERROR_MESSAGE);
-        });
+          if (request.kind === 'summary') {
+            const summary = payload.summary;
+            if (!summary || typeof summary !== 'object'
+              || !['available', 'missing', 'unavailable'].includes(summary.state)) {
+              throw statsError('摘要响应格式异常', 'bad-response');
+            }
+            if (summary.state === 'available') {
+              if (typeof summary.text !== 'string' || summary.text.length === 0) {
+                throw statsError('摘要响应缺少正文', 'bad-response');
+              }
+              if (summary.message !== null || summary.retryable !== false) {
+                throw statsError('摘要响应状态矛盾', 'bad-response');
+              }
+            } else if (summary.text !== null
+              || typeof summary.message !== 'string' || summary.message.length === 0
+              || typeof summary.retryable !== 'boolean') {
+              throw statsError('摘要响应缺少原因或字段类型异常', 'bad-response');
+            }
+            return payload;
+          }
+          if (typeof payload.availability !== 'string') {
+            throw statsError('统计响应格式异常', 'bad-response');
+          }
+          if (!['ready', 'initializing', 'unavailable'].includes(payload.availability)) {
+            throw statsError('统计响应状态未知', 'bad-response');
+          }
+          if (payload.availability === 'ready' && (typeof payload.dataVersion !== 'string' || !payload.dataVersion)) {
+            throw statsError('统计响应缺少数据版本', 'bad-response');
+          }
+          return payload;
+        },
+      };
+    }
+
+    // ---------------------------------------------------------------- 状态控制器
+
+    function initialStatsState() {
+      return {
+        loading: true,
+        checking: false,
+        availability: 'loading',
+        page: null,
+        dataVersion: null,
+        observedAt: null,
+        progress: null,
+        unavailable: null,
+        refreshError: null,
+        sort: 'net',
+        sessions: [],
+        nextSessionsCursor: null,
+        sessionsLoading: false,
+        sessionsError: null,
+        selectedSessionId: null,
+        trend: { rows: [], nextCursor: null, loading: false, error: null },
+        facts: { rows: [], nextCursor: null, loading: false, error: null },
+        summaries: {},
       };
     }
 
     /**
-     * 页签读取控制器（与 React 解耦便于生命周期推理）：
-     * - start 开/切会话：清 timer、abort 旧请求、递增代次、清旧视图并立刻读取；
-     * - invalidate：投影帧只作失效信号，120ms 去抖；在途只标 dirty，不并发；
-     * - 完成时仅当前代次可写状态；dirty 在成功响应后补一次合并读取；
-     * - pending/error 不自动轮询，retry 才再请求；stop 清理 timer/abort/代次。
+     * 页签读取控制器（与 React 解耦）：
+     * - page 读取单飞：在途重复触发不排队，请求代号丢弃过期结果；
+     * - 旧快照在刷新失败/库不可用时保留，错误单独展示，不清数字；
+     * - 只在进入页签时读取一次；不轮询、不连接事件流、不随可见性自动重读；
+     * - 用户手动刷新才重新读取，失败时保留已有数字并展示原因；
+     * - 会话榜与事实页各有 AbortController 与请求代号，切排序/会话取消旧请求；
+     * - 游标失效（409 cursor-invalid）重置到第一页重新取，不把两页拼接。
      */
-    function createViewLoader(fetchView, onState, options) {
-      const scheduleTimeout = (options && options.setTimeout)
-        || ((fn, ms) => setTimeout(fn, ms));
-      const cancelTimeout = (options && options.clearTimeout)
-        || ((handle) => clearTimeout(handle));
-      const debounceMs = options && typeof options.debounceMs === 'number'
-        ? options.debounceMs
-        : DEBOUNCE_MS;
+    function createStatsController(transport, onState, options) {
+      const opt = options || {};
+      const listLimit = typeof opt.listLimit === 'number' ? opt.listLimit : 20;
+      const factsLimit = typeof opt.factsLimit === 'number' ? opt.factsLimit : PAGE_LIMIT;
+
+      let state = initialStatsState();
       let active = false;
-      let generation = 0;
-      let inflight = false;
-      let dirty = false;
-      let timer = null;
-      let controller = null;
-      let sessionId = null;
-      let state = { status: 'loading', sessionId: null };
+      let pageInflight = false;
+      let pageCtrl = null;
+      let pageSeq = 0;
+      let listCtrl = null;
+      let listSeq = 0;
+      let trendCtrl = null;
+      let trendSeq = 0;
+      let factsCtrl = null;
+      let factsSeq = 0;
+      let trendInitialized = false;
+      let factsInitialized = false;
+      let summarySeq = 0;
+      const summaryControllers = new Map();
+      const summaryTokens = new Map();
 
-      function emit(next) {
-        state = next;
-        onState(next);
+      function emit(patch) {
+        state = Object.assign({}, state, patch);
+        try { onState(state); } catch { /* 展示层异常不影响控制器继续收尾 */ }
       }
-      function clearTimer() {
-        if (timer !== null) {
-          cancelTimeout(timer);
-          timer = null;
-        }
-      }
-      function abortInFlight() {
+
+      function abort(controller) {
         if (controller) {
-          try { controller.abort(); } catch { /* 已结束或已释放 */ }
+          try { controller.abort(); } catch { /* 已结束 */ }
         }
-        controller = null;
-        inflight = false;
-      }
-      function isCurrent(gen, sid) {
-        return active && gen === generation && sid === sessionId;
-      }
-      function schedule(delay) {
-        if (!active || timer !== null || inflight) return;
-        timer = scheduleTimeout(() => {
-          timer = null;
-          if (active && !inflight) fetchNow();
-        }, delay);
       }
 
-      function fetchNow() {
-        if (!active || inflight) return;
-        clearTimer();
-        const sid = sessionId;
-        const gen = ++generation;
-        dirty = false;
-        inflight = true;
-        const ac = typeof AbortController === 'function' ? new AbortController() : null;
-        controller = ac;
-        const hasView = state && state.sessionId === sid
-          && state.view && typeof state.view === 'object';
-        if (hasView) {
-          emit({ status: 'refreshing', sessionId: sid, view: state.view });
-        } else if (!(state && state.sessionId === sid && state.status === 'loading')) {
-          emit({ status: 'loading', sessionId: sid });
-        }
-        let promise;
-        try {
-          promise = Promise.resolve(fetchView(sid, ac ? { signal: ac.signal } : undefined));
-        } catch (err) {
-          promise = Promise.reject(err);
-        }
-        promise.then((result) => {
-          if (!isCurrent(gen, sid) || controller !== ac) return;
-          controller = null;
-          inflight = false;
-          if (result && result.status === 'ready' && result.view && typeof result.view === 'object') {
-            emit({ status: 'ready', sessionId: sid, view: result.view });
-            if (dirty && active) {
-              dirty = false;
-              schedule(debounceMs);
-            }
-          } else if (result && result.status === 'pending') {
-            dirty = false;
-            emit({ status: 'pending', sessionId: sid, message: PENDING_MESSAGE });
-          } else {
-            dirty = false;
-            emit({ status: 'error', sessionId: sid, message: '压缩视图响应格式异常' });
-          }
-        }, (err) => {
-          if (!isCurrent(gen, sid) || controller !== ac) return;
-          controller = null;
-          inflight = false;
-          dirty = false;
-          if (err && err.name === 'AbortError') return;
-          const message = err && typeof err.message === 'string' && err.message.length > 0
-            ? err.message
-            : READ_ERROR_MESSAGE;
-          emit({ status: 'error', sessionId: sid, message });
+      function failWithoutSnapshot(err) {
+        const info = errorInfo(err);
+        emit({
+          checking: false,
+          loading: false,
+          availability: state.page ? state.availability : 'unavailable',
+          unavailable: state.page ? state.unavailable : info,
+          refreshError: info,
+          observedAt: state.observedAt,
         });
       }
 
+      async function refreshPage() {
+        if (!active || pageInflight) return;
+        pageInflight = true;
+        const seq = ++pageSeq;
+        const ctrl = new AbortController();
+        pageCtrl = ctrl;
+        const startPatch = { checking: true, loading: state.page ? state.loading : true };
+        if (!state.page) startPatch.availability = 'loading';
+        emit(startPatch);
+        let payload;
+        try {
+          payload = await transport.read({ kind: 'page', limit: listLimit }, { signal: ctrl.signal });
+        } catch (err) {
+          if (!active || seq !== pageSeq || isAbort(err)) return;
+          pageCtrl = null;
+          pageInflight = false;
+          failWithoutSnapshot(err);
+          return;
+        }
+        if (!active || seq !== pageSeq) return;
+        pageCtrl = null;
+        pageInflight = false;
+
+        if (payload.availability === 'ready') {
+          const previousVersion = state.dataVersion;
+          const firstSnapshot = state.page === null;
+          const versionChanged = !firstSnapshot && previousVersion !== payload.dataVersion;
+          const replaceLists = firstSnapshot || versionChanged;
+          const patch = {
+            loading: false,
+            checking: false,
+            availability: 'ready',
+            page: payload,
+            dataVersion: payload.dataVersion,
+            observedAt: payload.observedAt || null,
+            progress: payload.progress || null,
+            unavailable: null,
+            refreshError: null,
+          };
+          // 同版本的手动刷新只更新概览；已加载的多页会话/游标不能被第一页覆盖。
+          if (replaceLists) {
+            if (state.sort === 'net') {
+              // net 排序的第一页已随 page 返回；同时作废在途的旧页，避免跳页拼接。
+              listSeq += 1;
+              abort(listCtrl);
+              listCtrl = null;
+              patch.sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+              patch.nextSessionsCursor = payload.nextSessionsCursor || null;
+              patch.sessionsLoading = false;
+              patch.sessionsError = null;
+            } else {
+              // 其它排序必须按当前排序重取，不能展示上一版本的榜或旧游标。
+              patch.sessions = [];
+              patch.nextSessionsCursor = null;
+              patch.sessionsLoading = false;
+              patch.sessionsError = null;
+            }
+          }
+          emit(patch);
+          if (versionChanged || (firstSnapshot && state.sort !== 'net')) loadSessions({ reset: true });
+          if (!trendInitialized || versionChanged) loadTrend({ reset: true });
+          if (state.selectedSessionId && (!factsInitialized || versionChanged)) loadFacts({ reset: true });
+        } else if (payload.availability === 'initializing') {
+          emit({
+            loading: false,
+            checking: false,
+            availability: 'initializing',
+            dataVersion: state.page ? state.dataVersion : null,
+            observedAt: payload.observedAt || null,
+            progress: payload.progress || null,
+            unavailable: null,
+            refreshError: null,
+          });
+        } else {
+          const unavailable = payload.unavailable && typeof payload.unavailable === 'object'
+            ? payload.unavailable
+            : { code: 'unavailable', message: '统计库暂时不可用', retryable: true };
+          emit({
+            loading: false,
+            checking: false,
+            availability: 'unavailable',
+            observedAt: payload.observedAt || state.observedAt,
+            unavailable,
+            refreshError: null,
+          });
+        }
+      }
+
+      async function loadSessions(opts) {
+        const reset = !opts || opts.reset !== false;
+        const cursor = reset ? null : state.nextSessionsCursor;
+        if (!reset && (!cursor || state.sessionsLoading)) return;
+        abort(listCtrl);
+        const seq = ++listSeq;
+        const ctrl = new AbortController();
+        listCtrl = ctrl;
+        const sortAtCall = state.sort;
+        emit({ sessionsLoading: true, sessionsError: null });
+        let payload;
+        try {
+          const request = { kind: 'sessions', sort: sortAtCall, limit: listLimit };
+          if (cursor) request.cursor = cursor;
+          payload = await transport.read(request, { signal: ctrl.signal });
+        } catch (err) {
+          if (!active || seq !== listSeq || isAbort(err)) return;
+          listCtrl = null;
+          if ((err && err.code === 'cursor-invalid') && cursor) {
+            emit({ sessions: [], nextSessionsCursor: null, sessionsLoading: false, sessionsError: null });
+            loadSessions({ reset: true });
+            return;
+          }
+          emit({ sessionsLoading: false, sessionsError: errorInfo(err).message });
+          return;
+        }
+        if (!active || seq !== listSeq || sortAtCall !== state.sort) return;
+        listCtrl = null;
+        if (payload.availability !== 'ready') {
+          const message = payload.unavailable && typeof payload.unavailable.message === 'string'
+            ? payload.unavailable.message
+            : '统计库正在重新建立索引，稍后重试';
+          emit({ sessionsLoading: false, sessionsError: message });
+          return;
+        }
+        const rows = Array.isArray(payload.sessions) ? payload.sessions : [];
+        let nextRows;
+        if (reset) nextRows = rows;
+        else {
+          const seen = new Set(state.sessions.map((row) => row.sessionId));
+          nextRows = state.sessions.concat(rows.filter((row) => !seen.has(row.sessionId)));
+        }
+        emit({
+          sessions: nextRows,
+          nextSessionsCursor: payload.nextCursor || null,
+          sessionsLoading: false,
+          sessionsError: null,
+        });
+      }
+
+      async function loadTrend(opts) {
+        const reset = !opts || opts.reset !== false;
+        const cursor = reset ? null : state.trend.nextCursor;
+        if (!reset && (!cursor || state.trend.loading)) return;
+        abort(trendCtrl);
+        const seq = ++trendSeq;
+        const ctrl = new AbortController();
+        trendCtrl = ctrl;
+        trendInitialized = true;
+        emit({ trend: Object.assign({}, state.trend, { loading: true, error: null }) });
+        let payload;
+        try {
+          const request = { kind: 'facts', limit: factsLimit };
+          if (cursor) request.cursor = cursor;
+          payload = await transport.read(request, { signal: ctrl.signal });
+        } catch (err) {
+          if (!active || seq !== trendSeq || isAbort(err)) return;
+          trendCtrl = null;
+          if ((err && err.code === 'cursor-invalid') && cursor) {
+            emit({ trend: { rows: [], nextCursor: null, loading: false, error: null } });
+            loadTrend({ reset: true });
+            return;
+          }
+          emit({ trend: Object.assign({}, state.trend, { loading: false, error: errorInfo(err).message }) });
+          return;
+        }
+        if (!active || seq !== trendSeq) return;
+        trendCtrl = null;
+        if (payload.availability !== 'ready') {
+          const message = payload.unavailable && typeof payload.unavailable.message === 'string'
+            ? payload.unavailable.message
+            : '统计库正在重新建立索引，稍后重试';
+          emit({ trend: Object.assign({}, state.trend, { loading: false, error: message }) });
+          return;
+        }
+        const rows = Array.isArray(payload.facts) ? payload.facts : [];
+        let nextRows;
+        if (reset) nextRows = rows;
+        else {
+          const seen = new Set(state.trend.rows.map((row) => row.compactionId));
+          nextRows = state.trend.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
+        }
+        emit({ trend: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null } });
+      }
+
+      async function loadFacts(opts) {
+        const reset = !opts || opts.reset !== false;
+        const cursor = reset ? null : state.facts.nextCursor;
+        if (!state.selectedSessionId) return;
+        if (!reset && (!cursor || state.facts.loading)) return;
+        abort(factsCtrl);
+        const seq = ++factsSeq;
+        const ctrl = new AbortController();
+        factsCtrl = ctrl;
+        factsInitialized = true;
+        const sessionAtCall = state.selectedSessionId;
+        emit({ facts: Object.assign({}, state.facts, { loading: true, error: null }) });
+        let payload;
+        try {
+          const request = { kind: 'facts', sessionId: sessionAtCall, limit: factsLimit };
+          if (cursor) request.cursor = cursor;
+          payload = await transport.read(request, { signal: ctrl.signal });
+        } catch (err) {
+          if (!active || seq !== factsSeq || sessionAtCall !== state.selectedSessionId || isAbort(err)) return;
+          factsCtrl = null;
+          if ((err && err.code === 'cursor-invalid') && cursor) {
+            emit({ facts: { rows: [], nextCursor: null, loading: false, error: null } });
+            loadFacts({ reset: true });
+            return;
+          }
+          emit({ facts: Object.assign({}, state.facts, { loading: false, error: errorInfo(err).message }) });
+          return;
+        }
+        if (!active || seq !== factsSeq || sessionAtCall !== state.selectedSessionId) return;
+        factsCtrl = null;
+        if (payload.availability !== 'ready') {
+          const message = payload.unavailable && typeof payload.unavailable.message === 'string'
+            ? payload.unavailable.message
+            : '统计库正在重新建立索引，稍后重试';
+          emit({ facts: Object.assign({}, state.facts, { loading: false, error: message }) });
+          return;
+        }
+        const rows = Array.isArray(payload.facts) ? payload.facts : [];
+        let nextRows;
+        if (reset) nextRows = rows;
+        else {
+          const seen = new Set(state.facts.rows.map((row) => row.compactionId));
+          nextRows = state.facts.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
+        }
+        emit({ facts: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null } });
+      }
+
+      function start() {
+        if (active) return;
+        active = true;
+        trendInitialized = false;
+        factsInitialized = false;
+        state = initialStatsState();
+        refreshPage();
+      }
+
+      function stop() {
+        active = false;
+        pageSeq += 1;
+        listSeq += 1;
+        trendSeq += 1;
+        factsSeq += 1;
+        summarySeq += 1;
+        pageInflight = false;
+        abort(pageCtrl); pageCtrl = null;
+        abort(listCtrl); listCtrl = null;
+        abort(trendCtrl); trendCtrl = null;
+        abort(factsCtrl); factsCtrl = null;
+        for (const ctrl of summaryControllers.values()) abort(ctrl);
+        summaryControllers.clear();
+        summaryTokens.clear();
+      }
+
+      function retry() {
+        if (!active) return;
+        refreshPage();
+        if (state.sessionsError) loadSessions({ reset: true });
+        if (state.trend.error) loadTrend({ reset: true });
+        if (state.selectedSessionId && state.facts.error) loadFacts({ reset: true });
+      }
+
+      function setSort(sort) {
+        if (!active || !SORT_LABEL[sort] || state.sort === sort) return;
+        emit({ sort });
+        loadSessions({ reset: true });
+      }
+
+      function selectSession(sessionId) {
+        if (!active || !sessionId || state.selectedSessionId === sessionId) return;
+        abort(factsCtrl);
+        factsSeq += 1;
+        factsInitialized = false;
+        emit({
+          selectedSessionId: sessionId,
+          facts: { rows: [], nextCursor: null, loading: false, error: null },
+        });
+        loadFacts({ reset: true });
+      }
+
+      async function loadSummary(sessionId, compactionId) {
+        if (!active) return;
+        const key = sessionId + '\u0000' + compactionId;
+        const previous = summaryControllers.get(key);
+        if (previous) abort(previous);
+        const token = ++summarySeq;
+        const ctrl = new AbortController();
+        summaryControllers.set(key, ctrl);
+        summaryTokens.set(key, token);
+        emit({
+          summaries: Object.assign({}, state.summaries, {
+            [key]: { open: true, status: 'loading', text: null, message: null, retryable: false },
+          }),
+        });
+        let payload;
+        try {
+          payload = await transport.read({ kind: 'summary', sessionId, compactionId }, { signal: ctrl.signal });
+        } catch (err) {
+          if (!active || summaryTokens.get(key) !== token || isAbort(err)) return;
+          summaryControllers.delete(key);
+          const info = errorInfo(err);
+          emit({
+            summaries: Object.assign({}, state.summaries, {
+              [key]: {
+                open: true, status: 'unavailable', text: null,
+                message: info.message || '读取当时摘要失败，请重试', retryable: info.retryable !== false,
+              },
+            }),
+          });
+          return;
+        }
+        if (!active || summaryTokens.get(key) !== token) return;
+        summaryControllers.delete(key);
+        const summary = payload && payload.summary;
+        const stillOpen = state.summaries[key] ? state.summaries[key].open : true;
+        if (summary && summary.state === 'available') {
+          emit({
+            summaries: Object.assign({}, state.summaries, {
+              [key]: { open: stillOpen, status: 'ready', text: summary.text, message: null, retryable: false },
+            }),
+          });
+        } else {
+          emit({
+            summaries: Object.assign({}, state.summaries, {
+              [key]: {
+                open: stillOpen, status: 'unavailable', text: null,
+                message: (summary && summary.message) || '暂时无法读取当时摘要',
+                retryable: !summary || summary.retryable !== false,
+              },
+            }),
+          });
+        }
+      }
+
+      function toggleSummary(sessionId, compactionId) {
+        if (!active || !sessionId || !compactionId) return;
+        const key = sessionId + '\u0000' + compactionId;
+        const current = state.summaries[key];
+        if (current && current.open) {
+          emit({ summaries: Object.assign({}, state.summaries, { [key]: Object.assign({}, current, { open: false }) }) });
+          return;
+        }
+        if (current && current.status === 'ready') {
+          emit({ summaries: Object.assign({}, state.summaries, { [key]: Object.assign({}, current, { open: true }) }) });
+          return;
+        }
+        loadSummary(sessionId, compactionId);
+      }
+
+      function retrySummary(sessionId, compactionId) {
+        if (!active || !sessionId || !compactionId) return;
+        loadSummary(sessionId, compactionId);
+      }
+
+      function loadMoreSessions() { loadSessions({ reset: false }); }
+      function loadMoreTrend() { loadTrend({ reset: false }); }
+      function loadMoreFacts() { loadFacts({ reset: false }); }
+      function retrySessions() { loadSessions({ reset: true }); }
+      function retryTrend() { loadTrend({ reset: true }); }
+      function retryFacts() { loadFacts({ reset: true }); }
+
       return {
-        start(sid) {
-          active = true;
-          clearTimer();
-          abortInFlight();
-          generation += 1;
-          dirty = false;
-          sessionId = sid;
-          emit({ status: 'loading', sessionId: sid });
-          fetchNow();
-        },
-        stop() {
-          active = false;
-          clearTimer();
-          generation += 1;
-          dirty = false;
-          abortInFlight();
-        },
-        invalidate() {
-          if (!active) return;
-          if (inflight || timer !== null) {
-            dirty = true;
-            return;
-          }
-          schedule(debounceMs);
-        },
-        retry() {
-          if (!active) return;
-          clearTimer();
-          if (inflight) {
-            dirty = true;
-            return;
-          }
-          fetchNow();
-        },
+        start,
+        stop,
+        retry,
+        setSort,
+        selectSession,
+        loadMoreSessions,
+        loadMoreTrend,
+        loadMoreFacts,
+        retrySessions,
+        retryTrend,
+        retryFacts,
+        toggleSummary,
+        retrySummary,
+        getState() { return state; },
       };
     }
 
-    const KIND_LABEL = {
-      user: '用户',
-      developer: '系统',
-      assistant: '助手',
-      checkpoint: '检查点摘要',
-      standing: '常驻块',
-      unknown: '其他',
-    };
-    const STATUS_LABEL = {
-      candidate: '可压缩',
-      protected: '受保护',
-      retired: '已退休',
-      standing: '常驻',
-    };
-    const STATUS_BG = {
-      candidate: 'rgba(34,197,94,0.16)',
-      standing: 'rgba(59,130,246,0.16)',
-      protected: 'rgba(128,128,128,0.16)',
-      retired: 'rgba(245,158,11,0.20)',
-    };
-    const TX_KIND_LABEL = {
-      compress: '压缩',
-      retire: '退休',
-      rewrite: '改写',
-      restore: '恢复',
-    };
-    const ORIGIN_LABEL = { plugin: '插件', native: '宿主原生' };
+    // ---------------------------------------------------------------- 呈现组件
 
-    const BORDER = '1px solid rgba(128,128,128,0.28)';
-    const TABULAR = { fontVariantNumeric: 'tabular-nums' };
+    const STATS_CSS = `
+.strata-stats-root {
+  --s-bg: light-dark(#f3f5f8, #0d1016);
+  --s-panel: light-dark(#ffffff, #151a22);
+  --s-soft: light-dark(#f7f9fb, #1a212b);
+  --s-border: light-dark(rgba(23, 38, 59, .10), rgba(220, 232, 245, .09));
+  --s-border-strong: light-dark(rgba(23, 38, 59, .16), rgba(220, 232, 245, .16));
+  --s-text: light-dark(#172335, #edf2f7);
+  --s-muted: light-dark(#68778b, #94a2b4);
+  --s-faint: light-dark(#8a98aa, #748195);
+  --s-accent: light-dark(#0b8569, #4fd3ae);
+  --s-accent-soft: light-dark(rgba(11, 133, 105, .09), rgba(79, 211, 174, .11));
+  --s-danger: light-dark(#bb3e36, #ff8278);
+  --s-danger-soft: light-dark(rgba(187, 62, 54, .08), rgba(255, 130, 120, .10));
+  --s-warn: light-dark(#94621a, #e7b565);
+  --s-shadow: light-dark(0 1px 2px rgba(15, 28, 46, .04), 0 1px 2px rgba(0, 0, 0, .22));
+  height: 100%;
+  overflow-y: auto;
+  background:
+    radial-gradient(900px 260px at 15% -8%, light-dark(rgba(11, 133, 105, .07), rgba(79, 211, 174, .06)), transparent 70%),
+    var(--s-bg);
+  color: var(--s-text);
+  font: 13px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  container-type: inline-size;
+  scrollbar-gutter: stable;
+}
+.strata-stats-root *, .strata-stats-root *::before, .strata-stats-root *::after { box-sizing: border-box; }
+.strata-stats-root button { font: inherit; color: inherit; }
+.strata-stats-root button:focus-visible, .strata-stats-root [role="button"]:focus-visible, .strata-stats-root summary:focus-visible {
+  outline: 2px solid var(--s-accent);
+  outline-offset: 2px;
+}
+.strata-stats-shell { max-width: 1240px; margin: 0 auto; padding: 22px 24px 36px; }
+.strata-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  justify-content: space-between;
+  gap: 18px 28px;
+  flex-wrap: wrap;
+  padding: 24px 26px 22px;
+  border-radius: 22px;
+  color: #edfff9;
+  background:
+    radial-gradient(420px 220px at 88% -30%, rgba(156, 255, 224, .22), transparent 70%),
+    linear-gradient(130deg, #0a5b4c 0%, #0a7a62 48%, #0f9878 100%);
+  box-shadow: 0 10px 28px rgba(6, 80, 64, .22), inset 0 1px 0 rgba(255, 255, 255, .13);
+}
+.strata-hero::after {
+  content: "";
+  position: absolute;
+  right: -54px;
+  bottom: -86px;
+  width: 218px;
+  height: 218px;
+  border-radius: 50%;
+  border: 30px solid rgba(255, 255, 255, .055);
+  pointer-events: none;
+}
+.strata-hero-main { position: relative; z-index: 1; min-width: 0; flex: 1 1 330px; }
+.strata-eyebrow { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 650; letter-spacing: .11em; color: rgba(235, 255, 249, .76); }
+.strata-eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #8dffd9; box-shadow: 0 0 0 3px rgba(141, 255, 217, .16); }
+.strata-hero-number { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; font-size: clamp(36px, 5.4cqi, 56px); line-height: 1.08; font-weight: 700; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.strata-hero-number small { font-size: 13px; font-weight: 500; letter-spacing: 0; color: rgba(235, 255, 249, .67); }
+.strata-hero-caption { margin-top: 3px; color: rgba(235, 255, 249, .76); font-size: 12px; }
+.strata-hero-facts { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: 19px; padding-top: 15px; border-top: 1px solid rgba(255, 255, 255, .14); }
+.strata-hero-fact { min-width: 0; }
+.strata-hero-fact span { display: block; font-size: 11px; color: rgba(235, 255, 249, .64); }
+.strata-hero-fact strong { display: block; margin-top: 1px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.strata-hero-side { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 9px; padding-top: 2px; }
+.strata-hero-updated { font-size: 11px; color: rgba(235, 255, 249, .68); text-align: right; }
+.strata-hero-actions { display: flex; align-items: center; gap: 9px; }
+.strata-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: rgba(235, 255, 249, .78); }
+.strata-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #7cf5ce; box-shadow: 0 0 0 3px rgba(124, 245, 206, .16); }
+.strata-live.is-warn { color: #ffe0a6; }
+.strata-live.is-warn::before { background: #ffd078; box-shadow: none; }
+.strata-refresh { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .12); color: #f3fffb; cursor: pointer; font-size: 12px; font-weight: 600; backdrop-filter: blur(4px); transition: background .15s ease, border-color .15s ease; }
+.strata-refresh:hover:not(:disabled) { background: rgba(255, 255, 255, .20); border-color: rgba(255, 255, 255, .36); }
+.strata-refresh:disabled { opacity: .65; cursor: default; }
+.strata-refresh svg.spin { animation: strata-spin .9s linear infinite; }
+@keyframes strata-spin { to { transform: rotate(360deg); } }
+.strata-scope { display: flex; align-items: flex-start; gap: 8px; padding: 11px 4px 0; color: var(--s-muted); font-size: 12px; line-height: 1.7; }
+.strata-scope-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--s-accent); margin-top: 7px; }
+.strata-scope-text { min-width: 0; }
+.strata-warn-pill { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--s-danger-soft); color: var(--s-danger); font-size: 11px; font-weight: 600; }
+.strata-alert { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 13px; border-radius: 12px; border: 1px solid var(--s-border-strong); background: var(--s-soft); font-size: 12px; }
+.strata-alert.is-danger, .strata-alert.is-warn { border-color: color-mix(in srgb, var(--s-danger) 28%, transparent); background: var(--s-danger-soft); color: var(--s-danger); }
+.strata-alert.is-warn { border-color: color-mix(in srgb, var(--s-warn) 28%, transparent); background: var(--s-danger-soft); color: var(--s-warn); }
+.strata-text-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--s-border-strong); background: var(--s-panel); color: var(--s-text); cursor: pointer; font-size: 12px; font-weight: 600; }
+.strata-text-btn:hover:not(:disabled) { border-color: var(--s-accent); color: var(--s-accent); }
+.strata-text-btn:disabled { opacity: .55; cursor: default; }
+.strata-text-btn.is-primary { background: var(--s-accent); border-color: var(--s-accent); color: light-dark(#fff, #062a22); }
+.strata-text-btn.is-ghost { border-color: transparent; background: transparent; color: var(--s-accent); }
+.strata-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 300px; margin-top: 16px; padding: 38px 24px; text-align: center; border-radius: 20px; border: 1px solid var(--s-border); background: var(--s-panel); box-shadow: var(--s-shadow); }
+.strata-stage-mark { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 4px; border-radius: 15px; background: var(--s-accent-soft); color: var(--s-accent); }
+.strata-stage.is-error .strata-stage-mark { background: var(--s-danger-soft); color: var(--s-danger); }
+.strata-stage h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.strata-stage p { max-width: 560px; margin: 0; color: var(--s-muted); font-size: 12px; line-height: 1.8; }
+.strata-stage .strata-text-btn { margin-top: 9px; }
+.strata-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: strata-spin .9s linear infinite; }
+ .strata-workspace { display: grid; grid-template-columns: minmax(290px, .82fr) minmax(0, 1.25fr); gap: 18px; align-items: stretch; margin-top: 17px; }
+ .strata-board, .strata-detail { min-width: 0; position: sticky; top: 0; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; border: 1px solid var(--s-border); border-radius: 18px; background: var(--s-panel); box-shadow: var(--s-shadow); }
+ .strata-board { overflow-x: hidden; }
+.strata-board-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 17px 17px 12px; }
+.strata-section-title { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+.strata-section-hint { margin-top: 2px; color: var(--s-muted); font-size: 11px; }
+.strata-sorts { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--s-soft); border: 1px solid var(--s-border); }
+.strata-sort { padding: 4px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--s-muted); cursor: pointer; font-size: 11px; font-weight: 550; white-space: nowrap; }
+.strata-sort:hover { color: var(--s-text); }
+.strata-sort.is-active { background: var(--s-panel); color: var(--s-accent); font-weight: 650; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.strata-board .strata-alert, .strata-board-empty { margin: 0 13px 12px; }
+.strata-board-empty { padding: 20px 8px 24px; text-align: center; color: var(--s-muted); font-size: 12px; }
+.strata-session-list { padding: 0 8px 8px; }
+.strata-session-wrap { border-radius: 12px; }
+.strata-session-row { display: flex; align-items: center; gap: 9px; padding: 10px 9px; border: 1px solid transparent; border-radius: 12px; cursor: pointer; transition: background .14s ease, border-color .14s ease; }
+.strata-session-row:hover { background: var(--s-soft); }
+.strata-session-row.is-selected { background: var(--s-accent-soft); border-color: color-mix(in srgb, var(--s-accent) 26%, transparent); }
+.strata-rank { flex: none; width: 23px; text-align: center; font-size: 10px; font-weight: 650; color: var(--s-faint); font-variant-numeric: tabular-nums; }
+.strata-session-row.is-selected .strata-rank { color: var(--s-accent); }
+.strata-session-ident { flex: 1 1 auto; min-width: 0; }
+.strata-session-name { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 600; }
+.strata-session-row.is-selected .strata-session-name { color: light-dark(#075c49, #8ef2d4); }
+.strata-session-identity { display: block; margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--s-accent); font-size: 10px; font-weight: 600; line-height: 1.5; }
+.strata-session-id { display: block; margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--s-faint); font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.strata-session-net { flex: none; text-align: right; min-width: 61px; }
+.strata-session-net span { display: block; font-size: 9px; color: var(--s-faint); letter-spacing: .03em; }
+.strata-session-net strong { display: block; font-size: 13px; font-weight: 650; color: var(--s-accent); font-variant-numeric: tabular-nums; }
+.strata-session-net strong.is-negative, .strata-fact-net strong.is-negative { color: var(--s-danger); }
+.strata-session-count { flex: none; min-width: 40px; text-align: right; color: var(--s-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.strata-session-meter { display: block; width: 46px; height: 3px; margin-top: 4px; margin-left: auto; overflow: hidden; border-radius: 99px; background: var(--s-border); }
+.strata-session-meter i { display: block; height: 100%; border-radius: inherit; background: var(--s-accent); opacity: .72; }
+.strata-board-more { padding: 0 16px 14px; }
+.strata-detail-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 300px; padding: 30px; color: var(--s-muted); text-align: center; }
+.strata-detail-empty strong { color: var(--s-text); font-size: 14px; }
+.strata-detail-body { padding: 20px 21px 20px; }
+.strata-detail-eyebrow { color: var(--s-accent); font-size: 10px; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; }
+.strata-detail-title { margin: 4px 0 0; font-size: 20px; font-weight: 680; line-height: 1.35; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.strata-detail-identity { display: inline-flex; align-items: center; max-width: 100%; margin-top: 7px; padding: 2px 8px; border-radius: 999px; background: var(--s-accent-soft); color: var(--s-accent); font-size: 10px; font-weight: 650; line-height: 1.6; overflow-wrap: anywhere; }
+.strata-detail-idline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; margin-top: 7px; }
+.strata-detail-id { min-width: 0; color: var(--s-faint); font: 10px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+.strata-copy { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid var(--s-border); border-radius: 6px; background: var(--s-soft); color: var(--s-muted); cursor: pointer; font-size: 10px; white-space: nowrap; }
+.strata-copy:hover { color: var(--s-accent); border-color: var(--s-accent); }
+.strata-detail-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.strata-detail-metric { min-width: 0; padding: 10px 11px; border: 1px solid var(--s-border); border-radius: 11px; background: var(--s-soft); }
+.strata-detail-metric span { display: block; color: var(--s-muted); font-size: 10px; }
+.strata-detail-metric strong { display: block; margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.strata-detail-metric.is-accent { background: var(--s-accent-soft); border-color: color-mix(in srgb, var(--s-accent) 20%, transparent); }
+.strata-detail-metric.is-accent strong { color: var(--s-accent); }
+.strata-detail-metric strong.is-negative { color: var(--s-danger); }
+.strata-detail-meta { display: flex; flex-wrap: wrap; gap: 5px 11px; margin-top: 9px; color: var(--s-faint); font-size: 10px; }
+.strata-facts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 19px 0 9px; padding-top: 15px; border-top: 1px solid var(--s-border); }
+.strata-facts-head strong { font-size: 12px; font-weight: 650; }
+.strata-facts-head span { color: var(--s-faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+.strata-facts-note { margin-bottom: 9px; }
+.strata-fact { margin-top: 8px; padding: 13px 14px 12px; border: 1px solid var(--s-border); border-radius: 13px; background: var(--s-soft); transition: border-color .15s ease; }
+.strata-fact:hover { border-color: var(--s-border-strong); }
+.strata-fact-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; color: var(--s-faint); font-size: 10px; }
+.strata-fact-index { color: var(--s-text); font-size: 11px; font-weight: 650; }
+.strata-fact-seq { padding: 1px 5px; border-radius: 5px; background: var(--s-panel); font: 9px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.strata-fact-time { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.strata-fact-main { display: grid; grid-template-columns: auto minmax(70px, 1fr) auto; align-items: end; gap: 3px 13px; margin-top: 9px; }
+.strata-fact-net span { display: block; color: var(--s-muted); font-size: 10px; }
+.strata-fact-net strong { display: inline-block; min-width: 43px; color: var(--s-accent); font-size: 20px; line-height: 1.25; font-weight: 700; font-variant-numeric: tabular-nums; }
+.strata-fact-ratio { align-self: center; justify-self: end; text-align: right; }
+.strata-bar { height: 5px; margin-bottom: 5px; overflow: hidden; border-radius: 99px; background: var(--s-border); }
+.strata-bar i { display: block; height: 100%; min-width: 0; border-radius: inherit; background: var(--s-accent); opacity: .8; }
+.strata-bar i.is-negative { background: var(--s-danger); }
+.strata-fact-ratio span { display: block; color: var(--s-faint); font-size: 9px; white-space: nowrap; }
+.strata-fact-ratio strong { display: block; font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--s-text); }
+.strata-fact-ratio strong.is-negative { color: var(--s-danger); }
+.strata-fact-ratio strong.is-neutral { color: var(--s-faint); font-weight: 500; }
+.strata-fact-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 9px; color: var(--s-muted); font-size: 10px; }
+.strata-fact-flow b { color: var(--s-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.strata-fact-flow .arrow { color: var(--s-faint); }
+.strata-fact-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--s-border); }
+.strata-summary-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; border: 0; background: transparent; color: var(--s-accent); cursor: pointer; font-size: 11px; font-weight: 600; }
+.strata-summary-toggle:hover { text-decoration: underline; }
+.strata-summary-toggle svg { transition: transform .15s ease; }
+.strata-summary-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.strata-summary-body { margin-top: 9px; padding: 11px 12px; border-radius: 9px; border: 1px solid var(--s-border); background: var(--s-panel); animation: strata-reveal .16s ease-out; }
+@keyframes strata-reveal { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+.strata-summary-label { margin-bottom: 6px; color: var(--s-faint); font-size: 9px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
+.strata-summary-body pre { margin: 0; max-height: 310px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--s-text); font: 12px/1.8 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif; }
+.strata-summary-state { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; color: var(--s-muted); font-size: 11px; line-height: 1.75; }
+.strata-summary-state .strata-spinner { flex: none; width: 12px; height: 12px; margin-top: 3px; border-width: 1.5px; color: var(--s-accent); }
+.strata-summary-state.is-error { color: var(--s-danger); }
+.strata-summary-state .strata-text-btn { margin-left: auto; }
+.strata-skeleton { display: grid; gap: 8px; }
+.strata-skeleton i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(90deg, var(--s-border) 20%, var(--s-border-strong) 50%, var(--s-border) 80%); background-size: 200% 100%; animation: strata-shimmer 1.25s linear infinite; }
+.strata-skeleton i:nth-child(2) { width: 72%; }
+.strata-skeleton i:nth-child(3) { width: 45%; }
+@keyframes strata-shimmer { to { background-position: -200% 0; } }
+.strata-facts-more { margin-top: 10px; text-align: center; }
+.strata-empty-inline { padding: 15px 8px; text-align: center; color: var(--s-muted); font-size: 11px; line-height: 1.8; }
+.strata-inline-detail { display: none; }
+.strata-trend { margin-top: 18px; border: 1px solid var(--s-border); border-radius: 16px; background: var(--s-panel); box-shadow: var(--s-shadow); }
+.strata-trend summary { display: flex; align-items: center; gap: 9px; padding: 14px 17px; cursor: pointer; list-style: none; border-radius: 16px; }
+.strata-trend summary::-webkit-details-marker { display: none; }
+.strata-trend summary::before { content: "›"; display: inline-block; width: 13px; color: var(--s-muted); font-size: 19px; line-height: 1; transform: rotate(0deg); transition: transform .15s ease; }
+.strata-trend[open] summary::before { transform: rotate(90deg); }
+.strata-trend summary .title { font-size: 13px; font-weight: 650; }
+.strata-trend summary .hint { color: var(--s-muted); font-size: 11px; }
+.strata-trend summary .badge { margin-left: auto; padding: 2px 7px; border-radius: 99px; background: var(--s-soft); color: var(--s-muted); font-size: 10px; white-space: nowrap; }
+.strata-trend-body { padding: 0 17px 15px; }
+.strata-trend-row { display: grid; grid-template-columns: 88px minmax(80px, 1fr) auto; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--s-border); }
+.strata-trend-day { color: var(--s-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.strata-trend-bar { height: 4px; overflow: hidden; border-radius: 99px; background: var(--s-border); }
+.strata-trend-bar i { display: block; height: 100%; border-radius: inherit; background: var(--s-accent); opacity: .7; }
+.strata-trend-stats { display: flex; align-items: baseline; justify-content: flex-end; flex-wrap: wrap; gap: 3px 9px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.strata-trend-stats b { color: var(--s-accent); font-weight: 650; }
+.strata-trend-stats span { color: var(--s-muted); font-size: 10px; }
+.strata-trend-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 10px; }
+.strata-foot-note { margin-top: 14px; color: var(--s-faint); font-size: 10px; text-align: center; }
+@container (max-width: 860px) {
+  .strata-stats-shell { padding: 15px 14px 28px; }
+  .strata-hero { padding: 20px 19px 18px; border-radius: 18px; }
+  .strata-hero-side { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; padding-top: 0; }
+  .strata-hero-updated { text-align: left; }
+   .strata-workspace { display: block; margin-top: 13px; }
+   .strata-board { position: static; max-height: none; overflow: visible; }
+  .strata-detail { display: none; }
+  .strata-session-list { padding-bottom: 9px; }
+  .strata-session-row.is-selected { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; }
+  .strata-inline-detail { display: block; margin: -1px 0 8px; padding: 0 10px 3px; border: 1px solid color-mix(in srgb, var(--s-accent) 26%, transparent); border-top: 0; border-radius: 0 0 12px 12px; background: var(--s-accent-soft); }
+  .strata-inline-detail .strata-detail-body { padding: 4px 3px 12px; }
+  .strata-inline-detail .strata-detail-eyebrow, .strata-inline-detail .strata-detail-title, .strata-inline-detail .strata-detail-idline { display: none; }
+  .strata-inline-detail .strata-detail-metrics { margin-top: 8px; }
+  .strata-inline-detail .strata-detail-metric { background: light-dark(rgba(255, 255, 255, .64), rgba(20, 26, 34, .58)); }
+  .strata-inline-detail .strata-facts-head { margin-top: 13px; padding-top: 11px; }
+  .strata-inline-detail .strata-fact { background: light-dark(#fff, #171d26); }
+  .strata-trend { margin-top: 13px; }
+  .strata-trend-row { grid-template-columns: 76px minmax(48px, 1fr) auto; gap: 8px; }
+}
+@container (max-width: 460px) {
+  .strata-hero-number { font-size: 38px; }
+  .strata-hero-facts { gap: 9px 18px; }
+  .strata-session-count { display: none; }
+  .strata-detail-metrics { gap: 5px; }
+  .strata-detail-metric { padding: 8px; }
+  .strata-detail-metric strong { font-size: 14px; }
+  .strata-fact-main { grid-template-columns: auto minmax(40px, 1fr); }
+  .strata-fact-ratio { grid-column: 1 / -1; justify-self: stretch; display: flex; align-items: center; gap: 8px; text-align: left; }
+  .strata-fact-ratio .strata-bar { flex: 1; margin: 0; }
+  .strata-trend summary .hint { display: none; }
+  .strata-trend-row { grid-template-columns: 70px minmax(30px, 1fr); }
+  .strata-trend-stats { grid-column: 1 / -1; justify-content: flex-start; padding-top: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .strata-stats-root *, .strata-stats-root *::before, .strata-stats-root *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+`;
 
-    // token 紧凑格式化（纯展示）：千以内原样，千/百万/十亿用 k/m/b 一位小数。
-    function fmtTok(n) {
-      if (n === null || n === undefined) return '—';
-      const abs = Math.abs(n);
-      if (abs < 1000) return String(n);
-      const units = [[1e9, 'b'], [1e6, 'm'], [1e3, 'k']];
-      for (let i = 0; i < units.length; i++) {
-        if (abs >= units[i][0]) {
-          let idx = i;
-          let r = Math.round((n / units[idx][0]) * 10) / 10;
-          if (Math.abs(r) >= 1000 && idx > 0) {
-            idx -= 1;
-            r = Math.round((n / units[idx][0]) * 10) / 10;
-          }
-          return (Number.isInteger(r) ? String(r) : r.toFixed(1)) + units[idx][1];
-        }
+    function installStatsStyles(scope) {
+      try {
+        const doc = scope && scope.document;
+        if (!doc || !doc.head || typeof doc.createElement !== 'function') return;
+        const existing = typeof doc.getElementById === 'function' ? doc.getElementById('strata-stats-styles') : null;
+        if (existing) { existing.textContent = STATS_CSS; return; }
+        const style = doc.createElement('style');
+        style.id = 'strata-stats-styles';
+        style.textContent = STATS_CSS;
+        doc.head.appendChild(style);
+      } catch { /* 样式注入失败时仍可依靠语义结构阅读 */ }
+    }
+
+    function icon(name, size) {
+      const common = {
+        width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+      };
+      if (name === 'refresh') return h('svg', common, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' }));
+      if (name === 'copy') return h('svg', common, h('rect', { x: 8, y: 8, width: 11, height: 11, rx: 2 }), h('path', { d: 'M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2' }));
+      if (name === 'chevron') return h('svg', common, h('path', { d: 'm6 9 6 6 6-6' }));
+      if (name === 'pulse') return h('svg', common, h('path', { d: 'M3 12h4l2.5-6 4.5 12 2.5-6H21' }));
+      if (name === 'empty') return h('svg', common, h('path', { d: 'M4 7h16M4 12h10M4 17h7' }));
+      return null;
+    }
+
+    function displayTokens(value) {
+      return typeof value === 'number' && Number.isFinite(value) ? fmtTokens(value) : '—';
+    }
+
+    function isNegative(value) {
+      return typeof value === 'number' && Number.isFinite(value) && value < 0;
+    }
+
+    function fmtLocalTime(value) {
+      if (value === null || value === undefined || value === '') return '—';
+      const ms = timeMilliseconds(value);
+      if (!Number.isFinite(ms)) return '时间格式异常';
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '时间格式异常';
+      const pad = (n) => String(n).padStart(2, '0');
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+        + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+    }
+
+    function shortSessionId(sessionId) {
+      const text = typeof sessionId === 'string' ? sessionId : '';
+      return text.length > 12 ? text.slice(0, 8) : text;
+    }
+
+    function isSubagentSession(session) {
+      return !!(session && session.sessionKind === 'subagent');
+    }
+
+    function sessionDisplayName(session) {
+      const name = session && typeof session.name === 'string' ? session.name.trim() : '';
+      if (name) return name;
+      return isSubagentSession(session) ? '未命名子代理' : '未命名会话';
+    }
+
+    function sessionIdentityLabel(session) {
+      if (!isSubagentSession(session)) return null;
+      const parentName = typeof session.parentSessionName === 'string' ? session.parentSessionName.trim() : '';
+      const parentId = typeof session.parentSessionId === 'string' ? session.parentSessionId.trim() : '';
+      return '子代理 · 父会话 ' + (parentName || (parentId ? shortSessionId(parentId) : '未知'));
+    }
+
+    /** 净节省占比只在压缩前合计为正且净节省有限时计算；负值如实写成净增。 */
+    function netRatio(fact) {
+      const gross = fact && fact.grossTokens;
+      const net = fact && fact.netTokens;
+      if (typeof gross !== 'number' || !Number.isFinite(gross) || gross <= 0
+        || typeof net !== 'number' || !Number.isFinite(net)) {
+        return { text: '—', negative: false, percent: 0 };
       }
-      return String(n);
-    }
-
-    function txNullNote(tx) {
-      if (tx.checkpointBlockId === null || tx.checkpointBlockId === undefined) {
-        return '已恢复（不计入）';
-      }
-      // 页签只渲染完整 ready 视图；此处的空摘要不再是「在途补齐」，而是不可用。
-      if (tx.summaryText === null || tx.summaryText === undefined) return '摘要不可用';
-      return '数字不齐';
-    }
-
-    function toggleIn(set, key) {
-      const next = new Set(set);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    }
-
-    function chip(text, tinted) {
-      return h('span', {
-        style: {
-          fontSize: 12, padding: '2px 9px', borderRadius: 999,
-          border: BORDER,
-          background: tinted ? 'rgba(59,130,246,0.12)' : 'rgba(128,128,128,0.10)',
-        },
-      }, text);
-    }
-
-    function summaryPanel(text) {
-      return h('pre', {
-        style: {
-          background: 'rgba(128,128,128,0.07)', border: BORDER, borderRadius: 8,
-          padding: '12px 14px', margin: 0, fontSize: 13, lineHeight: 1.75,
-          fontFamily: 'inherit', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-          maxHeight: 208, overflowY: 'auto',
-        },
-      }, text);
-    }
-
-    function statCard(label, valueText, title, note, unitText) {
-      return h('div', {
-        style: { border: BORDER, borderRadius: 12, padding: '16px 18px', background: 'rgba(128,128,128,0.05)' },
-      },
-        h('div', { style: { fontSize: 12, opacity: 0.65, letterSpacing: '0.04em', marginBottom: 6 } }, label),
-        h('div', Object.assign({ title: title, style: Object.assign({ fontSize: 26, fontWeight: 650, lineHeight: 1.15 }, TABULAR) },
-          valueText === null ? {} : {}),
-          valueText,
-          unitText ? h('span', { style: { fontSize: 13, fontWeight: 400, opacity: 0.6, marginLeft: 4 } }, unitText) : null),
-        note ? h('div', { style: { fontSize: 12, opacity: 0.7, marginTop: 6, lineHeight: 1.5 } }, note) : null);
-    }
-
-    function statusPanel(title, message, onRetry) {
-      return h('div', { style: { padding: '20px 24px 28px', width: '100%', minWidth: 0, maxWidth: 880, margin: '0 auto', boxSizing: 'border-box' } },
-        h('div', { style: { border: BORDER, borderRadius: 12, padding: '18px 20px', background: 'rgba(128,128,128,0.05)' } },
-          h('div', { style: { fontSize: 15, fontWeight: 650, marginBottom: 8 } }, title),
-          h('div', { style: { fontSize: 13, opacity: 0.8, lineHeight: 1.6 } }, message),
-          onRetry
-            ? h('button', {
-                type: 'button',
-                onClick: onRetry,
-                style: { marginTop: 14, fontSize: 13, padding: '6px 16px', borderRadius: 999, border: BORDER, background: 'rgba(128,128,128,0.08)', color: 'inherit', cursor: 'pointer' },
-              }, '重试')
-            : null));
+      const rounded = Math.round(net / gross * 100);
+      const magnitude = Math.abs(rounded);
+      if (rounded < 0) return { text: '净增 ' + magnitude + '%', negative: true, percent: 0 };
+      const width = Math.max(0, Math.min(100, net / gross * 100));
+      return { text: '省约 ' + rounded + '%', negative: false, percent: width };
     }
 
     function StrataCompressionView(props) {
-      // 投影值只作失效信号：不再作为正文渲染，也不因它保留旧「补齐中」帧。
-      const hint = props.useProjection(VIEW_KEY);
-      const [requestState, setRequestState] = React.useState(() => ({ status: 'loading', sessionId: props.sessionId }));
-      const loaderRef = React.useRef(null);
-      if (loaderRef.current === null) {
-        loaderRef.current = createViewLoader(createHttpFetcher(), (next) => setRequestState(next));
-      }
-      const [collapsedTxs, setCollapsedTxs] = React.useState(() => new Set());
-      const [openBlocks, setOpenBlocks] = React.useState(() => new Set());
-      const [blocksOpen, setBlocksOpen] = React.useState(false);
-      const rootRef = React.useRef(null);
-      const initedFor = React.useRef(null);
-      const hintRef = React.useRef({ sessionId: props.sessionId, hint: hint });
-      const prevSessionRef = React.useRef(props.sessionId);
-      if (prevSessionRef.current !== props.sessionId) {
-        // 切会话：本会话的一次性初始化作废（render 期 prev-props 模式）
-        prevSessionRef.current = props.sessionId;
-        initedFor.current = null;
-      }
-
-      // 打开页签 / 切会话：立刻加载新会话的完整视图；旧请求中止且其响应作废。
-      React.useEffect(() => {
-        const loader = loaderRef.current;
-        loader.start(props.sessionId);
-        return () => { loader.stop(); };
-      }, [props.sessionId]);
-
-      // 新投影帧只触发失效重读（去抖、在途合并）；切会话后的首个 hint 只作基线。
-      React.useEffect(() => {
-        if (hintRef.current.sessionId !== props.sessionId) {
-          hintRef.current = { sessionId: props.sessionId, hint: hint };
-          return;
-        }
-        if (hintRef.current.hint === hint) return;
-        hintRef.current = { sessionId: props.sessionId, hint: hint };
-        loaderRef.current.invalidate();
-      }, [props.sessionId, hint]);
-
-      // 同一渲染帧内 props 已切、会话 effect 尚未跑时也必须隐藏上一会话的正文。
-      const current = requestState && requestState.sessionId === props.sessionId
-        ? requestState
-        : { status: 'loading', sessionId: props.sessionId };
-      const view = current.view && (current.status === 'ready' || current.status === 'refreshing')
-        ? current.view
-        : undefined;
-
-      // 默认视图（用户真机指令）：仅最新一笔展开、其余收起，挂载落在首屏。
-      // 一次性初始化（initedFor 按 sessionId 只跑一次），用户手动展开/收起后
-      // 不再被后续视图帧覆盖。
-      React.useEffect(() => {
-        if (view === undefined || view === null) return;
-        if (initedFor.current === props.sessionId) return;
-        initedFor.current = props.sessionId;
-        const txs = view.transactions || [];
-        setCollapsedTxs(new Set(txs.map((tx) => tx.compactionId).slice(1)));
-        setOpenBlocks(new Set());
-        setBlocksOpen(false);
-      }, [props.sessionId, view]);
-
-      // 打开页签默认显示第一屏：把最近可滚动祖先（及根自身）滚回顶部。
-      React.useLayoutEffect(() => {
-        if (view === undefined || view === null) return;
-        if (initedFor.current === props.sessionId) return;
-        let el = rootRef.current;
-        while (el) {
-          const oy = getComputedStyle(el).overflowY;
-          if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
-            el.scrollTop = 0;
-            break;
-          }
-          el = el.parentElement;
-        }
-        if (rootRef.current) rootRef.current.scrollTop = 0;
-      }, [props.sessionId, view]);
-
-      if (current.status === 'loading') {
-        return h('div', { style: { padding: 16, opacity: 0.7 } }, '压缩视图加载中…');
-      }
-      if (current.status === 'pending') {
-        return statusPanel('压缩摘要尚未补齐', current.message || PENDING_MESSAGE, () => loaderRef.current.retry());
-      }
-      if (current.status === 'error') {
-        return statusPanel('压缩视图暂时无法显示', current.message || READ_ERROR_MESSAGE, () => loaderRef.current.retry());
-      }
-      if (view === undefined || view === null) {
-        return h('div', { style: { padding: 16, opacity: 0.7 } }, '压缩视图加载中…');
-      }
-
-      const { totals, counts, blocks, transactions } = view;
-
-      const children = [];
-
-      if (current.status === 'refreshing') {
-        children.push(h('div', { key: 'refreshing', style: { display: 'inline-block', fontSize: 13, padding: '2px 12px', borderRadius: 999, border: BORDER, background: 'rgba(128,128,128,0.08)', marginBottom: 14 } }, '正在刷新压缩视图…'));
-      }
-      if (counts.lockActive) {
-        children.push(h('div', { key: 'status', style: { display: 'inline-block', fontSize: 13, padding: '2px 12px', borderRadius: 999, border: '1px solid rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.14)', marginBottom: 14 } }, '正在压缩…'));
-      } else if (view.textsPending) {
-        children.push(h('div', { key: 'status', style: { display: 'inline-block', fontSize: 13, padding: '2px 12px', borderRadius: 999, border: '1px solid rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.14)', marginBottom: 14 } }, '摘要不完整，请重试'));
-      }
-
-      children.push(
-        h('div', {
-          key: 'stats',
-          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 26 },
-        },
-          statCard('现在多大', fmtTok(totals.surfaceTokens),
-            '表面块占用 ≈ ' + totals.surfaceTokens + ' tokens',
-            '表面块占用 ≈；其中约 ' + fmtTok(totals.candidateTokens) + ' 可压缩（不含工具定义）', 'tokens'),
-          statCard('总共省下多少',
-            view.cumulativeNetTokens === null || view.cumulativeNetTokens === undefined
-              ? '—' : '≈' + fmtTok(view.cumulativeNetTokens),
-            view.cumulativeNetTokens === null || view.cumulativeNetTokens === undefined
-              ? undefined : '累计净省 ≈ ' + view.cumulativeNetTokens + ' tokens',
-            '此刻仍生效的净省' + (view.uncomputableRows > 0 ? '；另有 ' + view.uncomputableRows + ' 笔暂时算不出' : ''),
-            view.cumulativeNetTokens === null || view.cumulativeNetTokens === undefined ? null : 'tokens'),
-          statCard('共压缩多少次', String(counts.compressCompleted), undefined,
-            '插件 ' + counts.compressCompleted + ' 次 · 宿主原生 ' + counts.nativeCompressCompleted + ' 次', '次')),
-      );
-
-      if (transactions.length === 0) {
-        children.push(h('div', {
-          key: 'tx-empty',
-          style: { border: '1px dashed rgba(128,128,128,0.4)', borderRadius: 10, padding: '14px 16px', opacity: 0.75, marginBottom: 12 },
-        }, '还没有压缩记录——压缩发生后这里会逐笔出现'));
-      } else {
-        const txRows = transactions.map((tx) => {
-          const key = tx.compactionId;
-          const expanded = !collapsedTxs.has(key);
-          const hasNet = tx.netTokens !== null && tx.netTokens !== undefined;
-          const headParts = [
-            h('span', { key: 'chev', style: { opacity: 0.55, fontSize: 12, width: 12, flex: 'none' } }, expanded ? '▾' : '▸'),
-            h('span', { key: 'ochip' }, chip(ORIGIN_LABEL[tx.origin] || tx.origin, false)),
-            h('span', { key: 'kchip' }, chip(TX_KIND_LABEL[tx.kind] || tx.kind, true)),
-            hasNet
-              ? h('span', { key: 'saved', style: { marginLeft: 'auto', fontSize: 14, flex: 'none' } },
-                  '省了 ',
-                  h('strong', { title: tx.netTokens + ' tokens', style: Object.assign({ fontWeight: 650 }, TABULAR) }, '≈' + fmtTok(tx.netTokens)))
-              : h('span', { key: 'saved', style: { marginLeft: 'auto', fontSize: 13, fontStyle: 'italic', opacity: 0.6, flex: 'none' } }, '暂时算不出'),
-          ];
-          const parts = [
-            h('div', {
-              key: 'head', role: 'button', tabIndex: 0,
-              style: { display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' },
-              onClick: () => setCollapsedTxs((s) => toggleIn(s, key)),
-            }, headParts),
-          ];
-          if (expanded) {
-            const detail = [];
-            if (!hasNet) {
-              detail.push(h('div', {
-                key: 'note',
-                style: { fontSize: 13, padding: '8px 12px', borderRadius: 8, marginBottom: 10, border: '1px solid rgba(245,158,11,0.35)', background: 'rgba(245,158,11,0.12)' },
-              }, txNullNote(tx)));
-            }
-            detail.push(h('div', {
-              key: 'nums',
-              style: Object.assign({ display: 'flex', gap: 22, flexWrap: 'wrap', fontSize: 13, opacity: 0.85, marginBottom: 10 }, TABULAR),
-            },
-              h('span', null, '压前 ', h('b', { style: { fontWeight: 600 } }, '≈' + fmtTok(tx.grossTokens))),
-              h('span', null, '摘要 ', h('b', { style: { fontWeight: 600 } }, '≈' + fmtTok(tx.summaryTokens))),
-              h('span', null, '净省 ', h('b', { style: { fontWeight: 600 } }, '≈' + fmtTok(tx.netTokens)))));
-            if (tx.summaryText !== null && tx.summaryText !== undefined) {
-              detail.push(summaryPanel(tx.summaryText));
-            }
-            if (tx.checkpointBlockId !== null && tx.checkpointBlockId !== undefined) {
-              detail.push(h('div', {
-                key: 'blockid',
-                style: { fontSize: 12, opacity: 0.55, marginTop: 8, fontFamily: 'ui-monospace, Consolas, monospace' },
-              }, '现行检查点块 ' + tx.checkpointBlockId));
-            }
-            parts.push(h('div', {
-              key: 'detail',
-              style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(128,128,128,0.3)' },
-            }, detail));
-          }
-          return h('div', {
-            key: 'tx:' + key,
-            style: { border: BORDER, borderRadius: 10, padding: '12px 16px', marginBottom: 10 },
-          }, parts);
+      const [, forceRender] = React.useState(0);
+      const controllerRef = React.useRef(null);
+      const mountedRef = React.useRef(false);
+      const detailRef = React.useRef(null);
+      const autoSelectedRef = React.useRef(false);
+      const [copied, setCopied] = React.useState('');
+      const hostSlots = props && props.strataSlots;
+      const viewSessionId = props && props.sessionId;
+      if (controllerRef.current === null) {
+        const scope = typeof window !== 'undefined' ? window : globalThis;
+        const transport = createStatsTransport(scope);
+        controllerRef.current = createStatsController(transport, () => {
+          if (mountedRef.current) forceRender((n) => n + 1);
         });
-        children.push(h('div', { key: 'tx-list', style: { marginBottom: 14 } },
-          h('div', { style: { fontSize: 15, fontWeight: 650, marginBottom: 10, display: 'flex', alignItems: 'baseline', gap: 8 } },
-            '逐笔明细',
-            h('span', { style: { fontSize: 12, fontWeight: 400, opacity: 0.55 } },
-              '共 ' + transactions.length + ' 笔 · 最新在前')),
-          txRows));
+      }
+      const controller = controllerRef.current;
+      React.useEffect(() => {
+        mountedRef.current = true;
+        controller.start();
+        return () => {
+          mountedRef.current = false;
+          controller.stop();
+        };
+      }, []);
+      // 仅在本页签挂载期间接管当前会话的输入区。宿主保持默认输入区挂载但隐藏，
+      // 草稿不丢；切回聊天或切到别的页签时卸载即释放，审批/提问等更靠前的接管
+      // 仍优先命中，本条目只挡住默认输入区。
+      React.useEffect(() => {
+        if (!hostSlots || typeof hostSlots.register !== 'function' || typeof viewSessionId !== 'string') return undefined;
+        const release = hostSlots.register({
+          name: 'conversation.composer',
+          priority: 100,
+          select: (owner) => owner && owner.sessionId === viewSessionId ? true : null,
+        }, () => null);
+        return () => {
+          if (typeof release === 'function') release();
+        };
+      }, [hostSlots, viewSessionId]);
+      installStatsStyles(typeof window !== 'undefined' ? window : globalThis);
+
+      const state = controller.getState();
+      const page = state.page;
+      // 旧快照只在成功读取后存在；之后即使手动刷新失败或库暂时不可用，
+      // 也继续画出这份快照，只在上方加状态说明，不抹掉已有数字。
+      const hasSnapshot = page !== null && page !== undefined;
+      const rollup = hasSnapshot && page.rollup ? page.rollup : null;
+      const ready = hasSnapshot && rollup !== null;
+      const progress = hasSnapshot ? (page.progress || null) : state.progress;
+      const sessions = state.sessions || [];
+      const selectedId = state.selectedSessionId;
+      const selectedSession = selectedId ? sessions.find((item) => item.sessionId === selectedId) || null : null;
+      const trendDays = groupFactsByDay(state.trend.rows);
+
+      React.useEffect(() => {
+        if (!autoSelectedRef.current && ready && !selectedId && sessions.length > 0) {
+          autoSelectedRef.current = true;
+          controller.selectSession(sessions[0].sessionId);
+        }
+      }, [ready, selectedId, sessions.length]);
+
+      React.useEffect(() => {
+        const node = detailRef.current;
+        if (node && typeof node.scrollTo === 'function') node.scrollTo(0, 0);
+        else if (node) node.scrollTop = 0;
+        if (copied) setCopied('');
+      }, [selectedId]);
+
+      function copySessionId(sessionId) {
+        const scope = typeof window !== 'undefined' ? window : globalThis;
+        const clipboard = scope && scope.navigator && scope.navigator.clipboard;
+        if (clipboard && typeof clipboard.writeText === 'function') {
+          Promise.resolve(clipboard.writeText(sessionId)).then(() => {
+            if (mountedRef.current) setCopied('已复制');
+          }).catch(() => {
+            if (mountedRef.current) setCopied('复制失败，请手动选择 ID');
+          });
+        } else {
+          setCopied('复制不可用，请手动选择 ID');
+        }
       }
 
-      const blockRows = blocks.map((blk) => {
-        const isCheckpoint = blk.kind === 'checkpoint';
-        const expanded = openBlocks.has(blk.id);
-        const rowParts = [
-          h('span', { key: 'id', style: { fontFamily: 'ui-monospace, Consolas, monospace', opacity: 0.7, width: 44, flex: 'none' } }, blk.id),
-          h('span', { key: 'kind', style: { minWidth: 76 } }, KIND_LABEL[blk.kind] || blk.kind),
-          h('span', { key: 'tok', style: Object.assign({ minWidth: 110 }, TABULAR), title: blk.tokens + ' tokens' },
-            fmtTok(blk.tokens) + ' tokens'),
-          h('span', {
-            key: 'st',
-            style: {
-              fontSize: 12, padding: '2px 9px', borderRadius: 999,
-              background: STATUS_BG[blk.status] || 'rgba(128,128,128,0.16)',
-            },
-          }, STATUS_LABEL[blk.status] || blk.status),
-        ];
-        if (isCheckpoint) {
-          rowParts.push(h('button', {
-            key: 'toggle', type: 'button',
-            style: { marginLeft: 'auto', fontSize: 12, padding: '3px 10px', borderRadius: 6, border: BORDER, background: 'transparent', color: 'inherit', cursor: 'pointer', flex: 'none' },
-            onClick: () => setOpenBlocks((s) => toggleIn(s, blk.id)),
-          }, expanded ? '收起摘要' : '看摘要'));
-        }
-        const wrapParts = [
-          h('div', {
-            key: 'row',
-            style: { display: 'flex', alignItems: 'center', gap: 10, padding: '9px 16px', flexWrap: 'wrap' },
-          }, rowParts),
-        ];
-        if (isCheckpoint && expanded) {
-          wrapParts.push(h('div', { key: 'sum', style: { margin: '0 16px 12px' } },
-            summaryPanel(blk.summaryText === null || blk.summaryText === undefined ? '摘要不可用' : blk.summaryText)));
-        }
-        return h('div', {
-          key: 'blk:' + blk.id,
-          style: { borderBottom: '1px solid rgba(128,128,128,0.15)' },
-        }, wrapParts);
-      });
+      function retryButton(label, action, disabled, primary) {
+        return h('button', {
+          type: 'button', className: 'strata-text-btn' + (primary ? ' is-primary' : ''),
+          onClick: action, disabled: !!disabled,
+        }, label);
+      }
 
-      children.push(
-        h('div', { key: 'blocks', style: { marginBottom: 12 } },
-          h('button', {
-            type: 'button',
-            style: { fontSize: 13, padding: '7px 16px', borderRadius: 999, border: BORDER, background: 'rgba(128,128,128,0.06)', color: 'inherit', cursor: 'pointer' },
-            onClick: () => setBlocksOpen((v) => !v),
-          }, (blocksOpen ? '▾ ' : '▸ ') + '块表（' + totals.surfaceBlockCount + ' 块）'),
-          blocksOpen ? h('div', { style: { marginTop: 12, border: BORDER, borderRadius: 10, overflow: 'hidden' } }, blockRows) : null,
-          h('div', { key: 'blocknote', style: { fontSize: 12, opacity: 0.55, marginTop: 8 } },
-            '块号为本次快照编号')),
-        h('div', {
-          key: 'footer',
-          style: { fontSize: 13, opacity: 0.75, marginTop: 6, paddingTop: 14, borderTop: '1px solid rgba(128,128,128,0.2)' },
-        }, '已沉底原文 ' + totals.shadowedBlockCount + ' 块'),
-      );
+      function alertRow(key, message, onRetry, tone) {
+        return h('div', { key, className: 'strata-alert' + (tone ? ' ' + tone : ''), role: tone === 'is-danger' ? 'alert' : undefined },
+          h('span', null, message),
+          onRetry ? retryButton('重试', onRetry) : null);
+      }
 
-      // 宿主 .viewArea 是 flex column；flex item 的 cross-axis auto margin 会阻止 stretch，
-      // 只给 maxWidth 会让根容器按内容 max-content 收缩（明细收起后整列变窄）。显式占满。
-      return h('div', { ref: rootRef, style: { padding: '20px 24px 28px', width: '100%', minWidth: 0, maxWidth: 880, margin: '0 auto', lineHeight: 1.6, height: '100%', overflowY: 'auto', boxSizing: 'border-box' } }, children);
+      function renderSummary(sessionId, fact) {
+        const key = sessionId + '\u0000' + fact.compactionId;
+        const entry = state.summaries[key];
+        if (!entry || !entry.open) return null;
+        if (entry.status === 'loading') {
+          return h('div', { className: 'strata-summary-body', key: 'summary' },
+            h('div', { className: 'strata-summary-label' }, '当时摘要'),
+            h('div', { className: 'strata-summary-state', role: 'status' },
+              h('span', { className: 'strata-spinner', 'aria-hidden': 'true' }),
+              h('span', null, '正在读取原始会话日志中的当时摘要…')));
+        }
+        if (entry.status === 'ready') {
+          return h('div', { className: 'strata-summary-body', key: 'summary' },
+            h('div', { className: 'strata-summary-label' }, '当时摘要正文 · 来自原始会话日志'),
+            h('pre', null, entry.text));
+        }
+        return h('div', { className: 'strata-summary-body', key: 'summary' },
+          h('div', { className: 'strata-summary-label' }, '当时摘要'),
+          h('div', { className: 'strata-summary-state is-error', role: 'status' },
+            h('span', null, entry.message || '暂时无法读取当时摘要'),
+            entry.retryable
+              ? retryButton('重试读取', () => controller.retrySummary(sessionId, fact.compactionId))
+              : null));
+      }
+
+      function renderFact(sessionId, fact, index) {
+        const key = sessionId + '\u0000' + fact.compactionId;
+        const entry = state.summaries[key];
+        const open = !!(entry && entry.open);
+        const ratio = netRatio(fact);
+        const netNegative = isNegative(fact.netTokens);
+        const netText = displayTokens(fact.netTokens);
+        const grossText = displayTokens(fact.grossTokens);
+        const summaryText = displayTokens(fact.summaryTokens);
+        return h('article', { className: 'strata-fact', key: fact.compactionId },
+          h('div', { className: 'strata-fact-top' },
+            h('span', { className: 'strata-fact-index' }, '压缩 #' + (index + 1)),
+            h('span', { className: 'strata-fact-seq', title: '压缩覆盖的会话事件序号' }, '#' + fact.startSeq + '–' + fact.endSeq),
+            h('span', { className: 'strata-fact-time', title: '完成时间（本地时区）' }, fmtLocalTime(fact.completedAt))),
+          h('div', { className: 'strata-fact-main' },
+            h('div', { className: 'strata-fact-net' },
+              h('span', null, '净节省 tokens'),
+              h('strong', { className: netNegative ? 'is-negative' : undefined, title: netNegative ? '摘要估算高于压缩前，净节省为负' : '摘要估算与压缩前估算之差' }, netText)),
+            h('div', { className: 'strata-fact-ratio' },
+              h('div', { className: 'strata-bar', 'aria-hidden': 'true' },
+                h('i', {
+                  className: netNegative ? 'is-negative' : undefined,
+                  style: { width: (netNegative ? 100 : ratio.percent) + '%' },
+                })),
+              h('div', null,
+                h('span', null, '净节省占压缩前'),
+                h('strong', { className: ratio.negative ? 'is-negative' : (ratio.text === '—' ? 'is-neutral' : undefined) }, ratio.text)))),
+          h('div', { className: 'strata-fact-flow' },
+            h('span', null, '压缩前 ', h('b', null, grossText)),
+            h('span', { className: 'arrow', 'aria-hidden': 'true' }, '→'),
+            h('span', null, '摘要估算 ', h('b', null, summaryText)),
+            h('span', null, '· 压缩前估算与摘要估算均为 tokens')),
+          h('div', { className: 'strata-fact-actions' },
+            h('button', {
+              type: 'button', className: 'strata-summary-toggle',
+              'aria-expanded': open ? 'true' : 'false',
+              onClick: () => controller.toggleSummary(sessionId, fact.compactionId),
+            }, open ? '收起当时摘要' : '查看当时摘要', icon('chevron', 13)),
+            entry && entry.status === 'unavailable' && !open
+              ? h('span', { style: { color: 'var(--s-faint)', fontSize: '10px' } }, '上次读取未成功') : null),
+          open ? renderSummary(sessionId, fact) : null);
+      }
+
+      function renderDetail() {
+        if (!selectedId) {
+          return h('div', { className: 'strata-detail-empty' },
+            icon('pulse', 22),
+            h('strong', null, '选择一个会话查看压缩记录'),
+            h('span', null, '每笔记录可按需展开当时的摘要正文。'));
+        }
+        const displayName = sessionDisplayName(selectedSession);
+        const identityLabel = sessionIdentityLabel(selectedSession);
+        const facts = state.facts.rows || [];
+        const factsError = state.facts.error;
+        return h('div', { className: 'strata-detail-body' },
+          h('div', { className: 'strata-detail-eyebrow' }, identityLabel ? '选中子代理 · 压缩记录' : '选中会话 · 压缩记录'),
+          h('h2', { className: 'strata-detail-title' }, displayName),
+          identityLabel
+            ? h('div', { className: 'strata-detail-identity' }, identityLabel)
+            : null,
+          h('div', { className: 'strata-detail-idline' },
+            h('span', { className: 'strata-detail-id' }, selectedId),
+            h('button', { type: 'button', className: 'strata-copy', onClick: () => copySessionId(selectedId), title: '复制完整会话 ID' },
+              icon('copy', 11), copied || '复制 ID')),
+          selectedSession
+            ? h('div', { className: 'strata-detail-metrics' },
+              h('div', { className: 'strata-detail-metric is-accent' },
+                h('span', null, '会话净节省合计'),
+                h('strong', { className: isNegative(selectedSession.netSum) ? 'is-negative' : undefined }, displayTokens(selectedSession.netSum))),
+              h('div', { className: 'strata-detail-metric' },
+                h('span', null, '压缩前估算合计'),
+                h('strong', null, displayTokens(selectedSession.grossSum))),
+              h('div', { className: 'strata-detail-metric' },
+                h('span', null, '摘要估算合计'),
+                h('strong', null, displayTokens(selectedSession.summarySum))))
+            : h('div', { className: 'strata-alert' }, '该会话的来源名称未在当前已加载会话榜中，仍可在下方查看已读取的压缩记录。'),
+          selectedSession
+            ? h('div', { className: 'strata-detail-meta' },
+              h('span', null, '已提交 ' + fmtCount(selectedSession.compressCount) + ' 次'),
+              h('span', null, '最近完成 ' + fmtLocalTime(selectedSession.lastCompletedAt)),
+              selectedSession.meterVersions && selectedSession.meterVersions.length > 1
+                ? h('span', { className: 'strata-warn-pill' }, '混合口径，数值不可直接混比') : null)
+            : null,
+          h('div', { className: 'strata-facts-head' },
+            h('strong', null, '逐笔压缩记录'),
+            h('span', null, state.facts.loading && facts.length === 0 ? '正在读取…'
+              : (facts.length > 0 ? '已加载 ' + facts.length + ' 条' : ''))),
+          factsError
+            ? alertRow('facts-error', '会话明细读取失败：' + factsError + (facts.length > 0 ? '。下方保留已加载记录。' : ''), () => controller.retryFacts(), 'is-danger')
+            : null,
+          facts.length === 0
+            ? (state.facts.loading
+              ? h('div', { className: 'strata-fact', role: 'status', 'aria-label': '正在读取会话明细' },
+                h('div', { className: 'strata-skeleton' }, h('i'), h('i'), h('i')),
+                h('div', { className: 'strata-empty-inline' }, '正在读取会话的压缩记录…'))
+              : (!factsError ? h('div', { className: 'strata-empty-inline' }, '该会话暂无已提交的压缩统计记录。') : null))
+            : h('div', null, facts.map((fact, index) => renderFact(selectedId, fact, index))),
+          state.facts.nextCursor
+            ? h('div', { className: 'strata-facts-more' },
+              retryButton(state.facts.loading ? '正在加载…' : '加载更多明细', () => controller.loadMoreFacts(), state.facts.loading))
+            : null);
+      }
+
+      const shell = [];
+
+      if (state.availability === 'unavailable' && !page) {
+        const info = state.unavailable || state.refreshError || { message: '统计库暂时不可用' };
+        shell.push(h('div', { key: 'stage', className: 'strata-stage is-error', role: 'alert' },
+          h('div', { className: 'strata-stage-mark' }, icon('pulse', 23)),
+          h('h2', null, '统计库暂不可用'),
+          h('p', null, info.message || '统计库暂时不可用'),
+          retryButton('重试读取', () => controller.retry(), false, true)));
+      } else if (!ready) {
+        const unavailable = state.availability === 'unavailable';
+        const info = state.refreshError || state.unavailable;
+        shell.push(h('div', { key: 'stage', className: 'strata-stage', role: 'status', 'aria-live': 'polite' },
+          h('div', { className: 'strata-stage-mark' }, unavailable ? icon('pulse', 23) : h('span', { className: 'strata-spinner', 'aria-hidden': 'true' })),
+          h('h2', null, unavailable ? '暂时未能读取统计' : '尚无已统计结果，正在读取会话'),
+          h('p', null, info && info.message ? info.message : formatCoverage(null, progress, state.availability)),
+          unavailable
+            ? retryButton('重试读取', () => controller.retry(), false, true)
+            : (state.availability === 'initializing'
+              ? retryButton('刷新统计', () => controller.retry(), false, true)
+              : null)));
+      } else {
+        const mixed = Array.isArray(page.meterVersions) && page.meterVersions.length > 1;
+        const readModeLabel = '进入时读取一次 · 可手动刷新';
+        shell.push(h('header', { key: 'hero', className: 'strata-hero' },
+          h('div', { className: 'strata-hero-main' },
+            h('div', { className: 'strata-eyebrow' }, 'dsh-context-strata · 压缩统计 · 全局累计'),
+            h('div', { className: 'strata-hero-number', title: '所有已提交压缩的净节省估算合计（tokens）' },
+              displayTokens(rollup.netSum), h('small', null, 'tokens')),
+            h('div', { className: 'strata-hero-caption' }, '累计净节省估算 · 压缩摘要相对原文的 token 差值'),
+            h('div', { className: 'strata-hero-facts' },
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '压缩前估算合计'), h('strong', null, displayTokens(rollup.grossSum))),
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '摘要估算合计'), h('strong', null, displayTokens(rollup.summarySum))),
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '已提交压缩'), h('strong', null, fmtCount(rollup.compressCount) + ' 次')),
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '最近完成'), h('strong', { title: fmtTime(rollup.lastCompletedAt) }, fmtLocalTime(rollup.lastCompletedAt))))),
+          h('div', { className: 'strata-hero-side' },
+            h('div', { className: 'strata-hero-updated' }, '更新至：' + fmtTime(page.observedAt)),
+            state.checking ? h('div', { className: 'strata-hero-updated', role: 'status' }, '正在更新…') : null,
+            h('div', { className: 'strata-hero-actions' },
+              h('span', { className: 'strata-live', title: '进入本页时读取一次已提交统计；点「刷新」重新读取' },
+                readModeLabel),
+              h('button', {
+                type: 'button', className: 'strata-refresh', disabled: !!state.checking,
+                onClick: () => controller.retry(), title: '立即重新读取已提交统计',
+              }, h('svg', {
+                className: state.checking ? 'spin' : undefined, width: 13, height: 13, viewBox: '0 0 24 24',
+                fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+              }, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' })), '刷新')))));
+        shell.push(h('div', { key: 'scope', className: 'strata-scope' },
+          h('span', { className: 'strata-scope-dot', 'aria-hidden': 'true' }),
+          h('div', { className: 'strata-scope-text' },
+            formatCoverage(rollup, progress, 'ready'),
+            mixed ? h('span', { className: 'strata-warn-pill', title: '统计中同时存在不同计量版本，数字不可直接混比' }, '混合口径，数值不可直接混比') : null)));
+        if (state.availability === 'unavailable') {
+          const info = state.unavailable || { message: '原因未知' };
+          shell.push(alertRow('unavailable', '统计库暂不可用：' + (info.message || '原因未知') + '。下方是上次成功读取的旧数据。', () => controller.retry(), 'is-danger'));
+        } else if (state.availability === 'initializing') {
+          shell.push(alertRow('initializing', '统计库正在重新建立索引；下方暂为上次成功读取的旧数据。', null, 'is-warn'));
+        }
+        if (state.refreshError) {
+          shell.push(alertRow('refresh-error', '刷新失败：' + state.refreshError.message, () => controller.retry(), 'is-danger'));
+        }
+
+        const maxAbsNet = sessions.reduce((max, item) => {
+          const value = item && typeof item.netSum === 'number' && Number.isFinite(item.netSum) ? Math.abs(item.netSum) : 0;
+          return Math.max(max, value);
+        }, 0);
+        const sessionList = [];
+        if (state.sessionsError) {
+          sessionList.push(alertRow('sessions-error', '会话榜读取失败：' + state.sessionsError, () => controller.retrySessions(), 'is-danger'));
+        }
+        if (sessions.length === 0) {
+          sessionList.push(h('div', { key: 'sessions-empty', className: 'strata-board-empty', role: state.sessionsLoading ? 'status' : undefined },
+            state.sessionsLoading ? '正在读取会话榜…' : '暂无已提交的会话统计'));
+        } else {
+          sessionList.push(h('div', { key: 'sessions', className: 'strata-session-list' },
+            sessions.map((session, index) => {
+              const selected = session.sessionId === selectedId;
+              const title = sessionDisplayName(session);
+              const identityLabel = sessionIdentityLabel(session);
+              const idShort = shortSessionId(session.sessionId);
+              const barWidth = maxAbsNet > 0 && typeof session.netSum === 'number' && Number.isFinite(session.netSum)
+                ? Math.max(4, Math.round(Math.abs(session.netSum) / maxAbsNet * 100)) : 0;
+              const row = h('div', {
+                key: session.sessionId, role: 'button', tabIndex: 0,
+                className: 'strata-session-row' + (selected ? ' is-selected' : ''),
+                'aria-pressed': selected ? 'true' : 'false',
+                'aria-label': title + (identityLabel ? '，' + identityLabel : '') + '，会话 ' + session.sessionId + '，净节省 ' + displayTokens(session.netSum) + ' tokens，' + fmtCount(session.compressCount) + ' 次压缩',
+                title: title + (identityLabel ? '\n' + identityLabel : '') + '\n' + session.sessionId,
+                onClick: () => controller.selectSession(session.sessionId),
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    if (typeof event.preventDefault === 'function') event.preventDefault();
+                    controller.selectSession(session.sessionId);
+                  }
+                },
+              },
+              h('span', { className: 'strata-rank' }, String(index + 1).padStart(2, '0')),
+              h('div', { className: 'strata-session-ident' },
+                h('span', { className: 'strata-session-name' }, title),
+                identityLabel
+                  ? h('span', { className: 'strata-session-identity' }, identityLabel)
+                  : null,
+                h('span', { className: 'strata-session-id' }, '#' + idShort)),
+              h('div', { className: 'strata-session-net' },
+                h('span', null, '净节省'),
+                h('strong', { className: isNegative(session.netSum) ? 'is-negative' : undefined }, displayTokens(session.netSum)),
+                h('span', { className: 'strata-session-meter', 'aria-hidden': 'true' }, h('i', { style: { width: barWidth + '%' } }))),
+              h('div', { className: 'strata-session-count' }, fmtCount(session.compressCount) + ' 次'));
+              if (!selected) return row;
+              return h('div', { key: session.sessionId, className: 'strata-session-wrap' },
+                row,
+                h('div', { className: 'strata-inline-detail' }, renderDetail()));
+            })));
+        }
+
+        const board = h('section', { key: 'board', className: 'strata-board', 'aria-label': '会话榜' },
+          h('div', { className: 'strata-board-head' },
+            h('div', null,
+              h('h2', { className: 'strata-section-title' }, '会话榜'),
+              h('div', { className: 'strata-section-hint' }, state.sessionsLoading && sessions.length > 0 ? '正在更新…' : '按所选口径排序 · 点选查看逐笔记录')),
+            h('div', { className: 'strata-sorts', role: 'group', 'aria-label': '会话榜排序' },
+              Object.keys(SORT_LABEL).map((sort) => h('button', {
+                key: sort, type: 'button', className: 'strata-sort' + (state.sort === sort ? ' is-active' : ''),
+                'aria-pressed': state.sort === sort ? 'true' : 'false',
+                onClick: () => controller.setSort(sort),
+              }, SORT_LABEL[sort])))),
+          sessionList,
+          state.nextSessionsCursor
+            ? h('div', { className: 'strata-board-more' },
+              retryButton(state.sessionsLoading ? '正在加载…' : '加载更多会话', () => controller.loadMoreSessions(), state.sessionsLoading))
+            : null);
+
+        const detail = h('aside', { key: 'detail', className: 'strata-detail', 'aria-label': '选中会话详情', ref: detailRef },
+          selectedId ? renderDetail() : renderDetail());
+
+        shell.push(h('div', { key: 'workspace', className: 'strata-workspace' }, board, detail));
+
+        let maxTrend = 0;
+        for (const day of trendDays) {
+          const value = typeof day.netSum === 'number' && Number.isFinite(day.netSum) ? Math.abs(day.netSum) : 0;
+          if (value > maxTrend) maxTrend = value;
+        }
+        const trendRows = trendDays.map((day) => h('div', { key: day.day, className: 'strata-trend-row' },
+          h('span', { className: 'strata-trend-day' }, day.day),
+          h('div', { className: 'strata-trend-bar', 'aria-hidden': 'true' },
+            h('i', { style: { width: (maxTrend > 0 && typeof day.netSum === 'number' && Number.isFinite(day.netSum) ? Math.max(4, Math.round(Math.abs(day.netSum) / maxTrend * 100)) : 0) + '%' } })),
+          h('div', { className: 'strata-trend-stats' },
+            h('span', null, fmtCount(day.count) + ' 次'),
+            h('b', null, '净节省 ' + displayTokens(day.netSum)),
+            h('span', null, '压缩前 ' + displayTokens(day.grossSum) + ' · 摘要 ' + displayTokens(day.summarySum)),
+            day.meterVersions.length > 1 ? h('span', { className: 'strata-warn-pill' }, '混合口径') : null)));
+        const trendBody = [];
+        if (state.trend.error) {
+          trendBody.push(alertRow('trend-error', '趋势读取失败：' + state.trend.error, () => controller.retryTrend(), 'is-danger'));
+        }
+        if (trendRows.length === 0) {
+          trendBody.push(h('div', { key: 'trend-empty', className: 'strata-empty-inline', role: state.trend.loading ? 'status' : undefined },
+            state.trend.loading ? '正在读取趋势…' : '暂无已提交的压缩事实'));
+        } else {
+          trendBody.push(h('div', { key: 'trend-rows' }, trendRows));
+        }
+        trendBody.push(h('div', { key: 'trend-foot', className: 'strata-trend-foot' },
+          h('span', { style: { color: 'var(--s-faint)', fontSize: '10px' } },
+            '按完成日（UTC）汇总当前已加载的已提交事实，不代表全部历史趋势。'),
+          state.trend.nextCursor
+            ? retryButton(state.trend.loading ? '正在加载…' : '加载更多趋势', () => controller.loadMoreTrend(), state.trend.loading)
+            : null));
+        shell.push(h('details', { key: 'trend', className: 'strata-trend' },
+          h('summary', null,
+            h('span', { className: 'title' }, '最近压缩趋势'),
+            h('span', { className: 'hint' }, '按完成日汇总已加载事实'),
+            h('span', { className: 'badge' }, state.trend.loading && trendDays.length === 0 ? '读取中…' : trendDays.length + ' 天')),
+          h('div', { className: 'strata-trend-body' }, trendBody)));
+
+      }
+
+      return h('div', { className: 'strata-stats-root' },
+        h('div', { className: 'strata-stats-shell' }, shell));
     }
 
-    return {
+    const plugin = {
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view',
           id: 'strata-compression',
           order: 25,
-          label: () => '压缩',
+          label: () => '压缩统计',
+          inject: () => ({ strataSlots: ctx.slots }),
         }, StrataCompressionView));
       },
     };
+
+    // 只给测试直接驱动纯函数/控制器；宿主只读取 inject/apply。
+    plugin.__strataTest = {
+      createStatsTransport,
+      createStatsController,
+      fmtTokens,
+      fmtTime,
+      formatCoverage,
+      meterVersionNote,
+      groupFactsByDay,
+      initialStatsState,
+      displayTokens,
+      fmtLocalTime,
+      netRatio,
+    };
+    return plugin;
   },
 });

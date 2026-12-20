@@ -52,6 +52,17 @@ export interface MeteredTransaction {
 }
 
 /**
+ * 持久化计量口径的版本。收紧或改变摘要文本取法/估值公式时递增；
+ * 索引器发现库内旧版本事实会保留旧贡献直至整会话后台重建。
+ */
+export const METER_VERSION = 1;
+
+/** 摘要文本的唯一计量入口；落盘回执、只读视图与日志索引共用。 */
+export function meterSummaryTokens(summaryText: string): number {
+  return estimateNodeTokens(summaryText);
+}
+
+/**
  * 计量三数单一公式：`net = gross − summary` 不钳位（摘要长于源时为负）。
  * gross 非有限归零（与块 fold 防御同口径）；summary = `estimateNodeTokens(现行文本)`。
  * 入参 gross 由调用方求得（落盘侧 = span 块 fold 和；视图侧 = 块齐求和或
@@ -59,7 +70,7 @@ export interface MeteredTransaction {
  */
 export function meterTransaction(grossTokens: number, summaryText: string): MeteredTransaction {
   const gross = Number.isFinite(grossTokens) ? grossTokens : 0;
-  const summaryTokens = estimateNodeTokens(summaryText);
+  const summaryTokens = meterSummaryTokens(summaryText);
   return { grossTokens: gross, summaryTokens, netTokens: gross - summaryTokens };
 }
 

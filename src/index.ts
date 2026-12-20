@@ -32,13 +32,26 @@ import { decide, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
 import {
   acceptSnapshot,
-  AnchorStore,
   runtimeFromSnapshot,
   type PersistedAnchorSnapshot,
 } from './host/anchor-store.js';
+import { AnchorGateway, type AnchorHandle } from './host/anchor-gateway.js';
+import { importLegacyAnchorsOnce } from './host/legacy-anchor-importer.js';
+import { createSessionLogSource, type SessionLogPersistence } from './host/session-log-source.js';
+import { registerStatsRoutes } from './host/stats-route.js';
+import { StatsInvalidationHub } from './host/stats-events.js';
+import { AnchorRepository } from './store/anchor-repository.js';
+import { IndexRepository } from './store/index-repository.js';
+import { acquireStoreLifecycle } from './store/lifecycle.js';
+import { openStoreWithRecovery, type CorruptStoreRecovery } from './store/recovery.js';
+import { StoreFailureError, type StoreClient } from './store/store-client.js';
+import { resolveStorePath } from './store/store-path.js';
+import { IndexCoordinator } from './indexing/coordinator.js';
+import { StatsReadService } from './stats/read-service.js';
+import { createSessionIdentityResolver } from './stats/session-title-resolver.js';
+import { createSummaryResolver } from './stats/summary-resolver.js';
 import { STRATA_NUDGE_SOURCE } from './host/sources.js';
 import { createWarnOnce } from './host/warn-once.js';
-import { registerCompressionViewRoute } from './host/view-route.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
@@ -51,7 +64,14 @@ import { createContextStatusTool } from './tools/status.js';
 export interface StrataInstallation {
   adapter: HostAdapter;
   store: SessionRuntimeStore;
-  anchorStore: AnchorStore;
+  /** Absent only when the SQLite store could not be opened (volatile fallback). */
+  anchorStore: AnchorGateway | undefined;
+  /** Present for the lifetime of the installation; closed first on dispose. */
+  statsEvents: StatsInvalidationHub;
+  /** Absent in trimmed test stacks without a session persistence service. */
+  indexCoordinator: IndexCoordinator | undefined;
+  /** Present only when a corrupt store family was quarantined and reopened. */
+  storeRecovery?: CorruptStoreRecovery;
   config: PluginConfig;
   handlePreStep(payload: any, next: any): Promise<any>;
   dispose(): Promise<void>;
@@ -64,22 +84,124 @@ export async function installStrata(
 ): Promise<StrataInstallation> {
   // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
   const config: PluginConfig = Object.freeze(normalizePluginConfig(rawConfig ?? {}));
-  // config 注入（只读压缩视图候选规划同源）：与本函数冻结归一配置同值，
-  // adapter 侧缺省时候选集恒空（仅测试接缝），生产路径必传。
-  const adapter = new HostAdapter(ctx, undefined, { config });
-  await adapter.registerProjectionUnit();
-  const store = new SessionRuntimeStore();
-  // 锚定状态持久化（可选服务；缺失时 AnchorStore 内部降级为易失）
-  const anchorStore = new AnchorStore(ctx, config);
   // 失败吞没点告警：调度主体/投递失败同键只报一次，不再静默无痕。
   const warnOnce = createWarnOnce();
+  const statsEvents = new StatsInvalidationHub();
+  let anchorStore: AnchorGateway | undefined;
+  let storeClient: StoreClient | undefined;
+  let storeRecovery: CorruptStoreRecovery | undefined;
+  let releaseStoreSlot: (() => void) | undefined;
+  let indexCoordinator: IndexCoordinator | undefined;
+  let disposed = false;
+  const dbPath = resolveStorePath(config);
+  try {
+    releaseStoreSlot = await acquireStoreLifecycle(dbPath);
+    const opened = await openStoreWithRecovery({ dbPath });
+    storeClient = opened.store;
+    storeRecovery = opened.recovery;
+    if (storeRecovery !== undefined) {
+      warnOnce('store.corrupt', new Error(
+        `corrupt store quarantined to ${storeRecovery.diagnostics.join(', ')}; `
+        + `original error: ${storeRecovery.originalError.message}`,
+      ));
+    }
+    // 先完成旧锚定的校验、事务导入/归档或空库激活，再允许新写入和对外
+    // 装配。blocked 绝不创建 AnchorGateway：旧数据不激活、不半导入。
+    const imported = await importLegacyAnchorsOnce({ store: storeClient });
+    if (imported.status === 'blocked') {
+      warnOnce('anchor.import', new Error(`${imported.code}: ${imported.detail}`));
+    } else {
+      const repository = new AnchorRepository(storeClient);
+      anchorStore = new AnchorGateway(repository, {
+        onWarn: (stage, error) => warnOnce(stage, error),
+        onSealed: (agent, sessionId) => store.disposeOwned(agent, sessionId),
+      });
+    }
+  } catch (err) {
+    // A broken store must not take the scheduling plugin down. Volatile
+    // runtime remains available, but no unread fresh state is persisted.
+    warnOnce('anchor.open', err);
+    anchorStore = undefined;
+    try { await storeClient?.close(); } catch { /* already failed */ }
+    storeClient = undefined;
+    releaseStoreSlot?.();
+    releaseStoreSlot = undefined;
+  }
+  // config 注入：与本函数冻结归一配置同值，adapter 缺省时候选集恒空（仅
+  // 测试接缝），生产路径必传。投影 unit 在库/旧错定导入完成之后才注册。
+  const adapter = new HostAdapter(ctx);
+  try {
+    await adapter.registerProjectionUnit();
+  } catch (error) {
+    try { await storeClient?.close(); } catch { /* startup already failing */ }
+    storeClient = undefined;
+    releaseStoreSlot?.();
+    releaseStoreSlot = undefined;
+    statsEvents.close();
+    throw error;
+  }
+  const store = new SessionRuntimeStore();
   const cleanups: Array<() => unknown> = [];
+  const persistence = (ctx as any).sessionPersistence as SessionLogPersistence | undefined;
+  const hasPersistencePort = persistence !== undefined
+    && typeof persistence.list === 'function'
+    && typeof persistence.stat === 'function'
+    && typeof persistence.open === 'function';
+  const offStatsRoutes = await registerStatsRoutes(ctx, {
+    reader: new StatsReadService(
+      storeClient ?? {
+        read: () => Promise.reject(new StoreFailureError({
+          code: 'unavailable', retryable: true, detail: '统计库当前不可用',
+        })),
+      },
+      {
+        resolveSessionIdentity: createSessionIdentityResolver(ctx),
+        ...(hasPersistencePort ? { resolveSummary: createSummaryResolver(persistence!) } : {}),
+      },
+    ),
+    hub: statsEvents,
+  });
 
-  // 压缩页签按需读取：插件自有精确只读路由（owner-only 由宿主鉴权）。
-  // 能力缺失的可选探测让直调 installStrata 的工具面测试无 connection 也可装配；
-  // 真实插件由 ContextStrata.inject 保证 sessions/connection 在场。
-  const offViewRoute = registerCompressionViewRoute(ctx, adapter);
-  if (offViewRoute !== undefined) cleanups.push(offViewRoute);
+  // 读 Worker 的 data_version 提示只标失效，不携带任何事实或 revision。
+  const offStoreChanges = storeClient?.watchChanges(() => { statsEvents.invalidate(); });
+  if (offStoreChanges !== undefined) cleanups.push(offStoreChanges);
+
+  // 独立索引协调器只在库与宿主持久化只读端口同时可用时启动；读池或写
+  // Worker 后来退出由协调器自身重试/退避，页面统计则显式报库不可用。
+  if (storeClient !== undefined && hasPersistencePort) {
+    try {
+      indexCoordinator = new IndexCoordinator({
+        repository: new IndexRepository(storeClient),
+        logSource: createSessionLogSource(persistence!),
+        onInvalidated: () => { statsEvents.invalidate(); },
+      });
+    } catch (error) {
+      warnOnce('index.setup', error);
+      indexCoordinator = undefined;
+    }
+  }
+
+  const safeNotifyPersisted = (sessionId: string, priority: boolean): void => {
+    if (disposed || indexCoordinator === undefined) return;
+    try {
+      indexCoordinator.notifyPersisted(sessionId, { priority });
+    } catch (error) {
+      // A hint is advisory; it must never change a tool receipt or block a step.
+      warnOnce('index.hint', error);
+    }
+  };
+
+  // 宿主 session/event 是提交后的 fire-and-forget feed；它只是让索引尽快
+  // 核对，不保证持久化后端已写完，也不直接写事实。周期发现是最终保底。
+  const onHostEvent = (ctx as any).on;
+  if (typeof onHostEvent === 'function' && indexCoordinator !== undefined) {
+    const off = onHostEvent.call(ctx, 'session/event', (session: any) => {
+      const id = session?.id;
+      if (id !== undefined && id !== null) safeNotifyPersisted(String(id), false);
+    });
+    if (typeof off === 'function') cleanups.push(off);
+  }
+  indexCoordinator?.start();
 
   // 会话销毁回收易失态：session/disposed 的 payload 为 Session
   // 对象（dsh-session 事件声明 + emitDisposed callbackArgs=[session]，与投影
@@ -89,7 +211,7 @@ export async function installStrata(
   if (typeof onDisposed === 'function') {
     const off = onDisposed.call(ctx, 'session/disposed', (session: any) => {
       const id = session?.id;
-      if (id !== undefined && id !== null) store.dispose(String(id));
+      if (id !== undefined && id !== null) store.disposeUnowned(String(id));
     });
     if (typeof off === 'function') cleanups.push(off);
   }
@@ -112,20 +234,29 @@ export async function installStrata(
     );
     if (typeof offStatus === 'function') cleanups.push(offStatus);
     const offCompress = toolsService.register(
-      createContextCompressTool({ adapter, store, config }),
+      createContextCompressTool({
+        adapter, store, config,
+        onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
+      }),
     );
     if (typeof offCompress === 'function') cleanups.push(offCompress);
     // context_retire 检查点生命周期三动作编排（retire/restore 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（落盘后块表迁移，与 compress 同纪律）。
     // adapter 结构面满足 RetireAdapter（getOriginTexts 前置解析面为既有只读扩面）。
     const offRetire = toolsService.register(
-      createContextRetireTool({ adapter, store, config }),
+      createContextRetireTool({
+        adapter, store, config,
+        onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
+      }),
     );
     if (typeof offRetire === 'function') cleanups.push(offRetire);
     // context_rewrite 检查点生命周期文本动作编排（rewrite 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（恒先解析后快照 + 落盘后块表迁移）。
     const offRewrite = toolsService.register(
-      createContextRewriteTool({ adapter, store, config }),
+      createContextRewriteTool({
+        adapter, store, config,
+        onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
+      }),
     );
     if (typeof offRewrite === 'function') cleanups.push(offRewrite);
     // retrieve/search parallel-safe 只读——同无条件出口注册，
@@ -160,6 +291,7 @@ export async function installStrata(
    * 无论成败恒单次 `return next(payload)` 放行——严禁双调 next。
    */
   async function handlePreStep(payload: any, next: any): Promise<any> {
+    if (disposed) return next(payload);
     try {
       await applyPreStep(payload);
     } catch (err) {
@@ -177,16 +309,26 @@ export async function installStrata(
     // subagent/fork/普通会话同走本路径（基线恒以步进口径建）。
 
     const sessionId = String(session.id);
+    // Production agents always carry their scope context. A real context
+    // that refuses registration grants no permit and no runtime handoff.
+    // Older direct fixtures omit ctx entirely; they remain volatile-only and
+    // never reach the durable write path.
+    let permit: AnchorHandle | undefined;
+    if (anchorStore !== undefined && agent?.ctx !== undefined) {
+      permit = anchorStore.acquire(agent, sessionId);
+      if (permit === undefined) return;
+    }
+    const owned = permit !== undefined && typeof agent === 'object' && agent !== null;
 
     // 恢复（锚定状态持久化）：进程内首次遇到该会话时异步读一次
     // 快照；这是本流程唯一的 await，且必须发生在 getSnapshot/采样之前——
     // getSnapshot → sampleAnchor → decide 之间不得插 await（同尾一致性前提）。
-    let runtime = store.get(sessionId);
+    let runtime = owned ? store.getOwned(agent, sessionId) : store.get(sessionId);
     let seed: PersistedAnchorSnapshot | undefined;
-    if (runtime === undefined) {
-      seed = await anchorStore.loadOnce(sessionId);
+    if (runtime === undefined && permit !== undefined) {
+      seed = await permit.load();
       // await 期间同 session 可能已被另一 pre-step 建链：以内存态为准。
-      runtime = store.get(sessionId);
+      runtime = store.getOwned(agent, sessionId);
     }
 
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
@@ -211,13 +353,9 @@ export async function installStrata(
     ) {
       restored = runtimeFromSnapshot(seed, config, snapshot.meter.stepTokens);
     }
-    runtime = store.getOrCreate(
-      sessionId,
-      config,
-      snapshot.meter.stepTokens,
-      snapshot.counts.modelStepsCompleted,
-      restored,
-    );
+    runtime = owned
+      ? store.getOrCreateOwned(agent, sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted, restored)
+      : store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted, restored);
 
     // 累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
     // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
@@ -309,12 +447,13 @@ export async function installStrata(
       },
       deferSkipArmed: armed,
     };
-    store.set(sessionId, finalRuntime);
+    if (owned) store.setOwned(agent, sessionId, finalRuntime);
+    else store.set(sessionId, finalRuntime);
 
     // 持久化：跳变点立即写，其余 250ms 防抖合并、只写最新值。
     const resyncFlipped =
       (runtime.anchorResyncPending === true) !== (finalRuntime.anchorResyncPending === true);
-    anchorStore.save(sessionId, finalRuntime, {
+    permit?.save(finalRuntime, {
       immediate:
         decision !== 'none'
         || increments.compressCompleted > 0
@@ -364,28 +503,45 @@ export async function installStrata(
   const offPreStep = (ctx as any).on?.('agent/pre-step', handlePreStep);
   if (typeof offPreStep === 'function') cleanups.push(offPreStep);
 
-  let disposed = false;
-  return {
+  const installation: StrataInstallation = {
     adapter,
     store,
     anchorStore,
     config,
+    statsEvents,
+    indexCoordinator,
+    ...(storeRecovery !== undefined ? { storeRecovery } : {}),
     handlePreStep,
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      // 逆序：先拒新工作并中止统计读/事件流，再停索引与工具/事件提示，
+      // 然后封存锚定写入许可等其结算，最后有界关库。
+      try {
+        await offStatsRoutes?.();
+      } catch { /* 路由卸载失败不阻断其余清理 */ }
+      statsEvents.close();
       for (const fn of cleanups.splice(0)) {
         try { await fn(); } catch { /* 清理失败不阻断其余清理 */ }
       }
       try {
-        await anchorStore.close();
+        await indexCoordinator?.stop();
+      } catch { /* 停止索引失败仍须封存写入许可 */ }
+      try {
+        await anchorStore?.sealAll();
       } catch {
-        // 持久化面失败不阻断插件销毁（内部已降级告警）
+        // 写入许可结算失败不阻断关库；Worker 关闭会让在途写失败返回。
       }
+      try {
+        await storeClient?.close();
+      } catch { /* 存储关闭失败仍须释放槽位与内存 */ }
+      releaseStoreSlot?.();
+      releaseStoreSlot = undefined;
       store.clear();
       await adapter.dispose();
     },
   };
+  return installation;
 }
 
 /** 真实插件类：装配委托 installStrata，初始化等待投影 unit 注册完成。 */
@@ -395,7 +551,7 @@ export class ContextStrata extends Service {
   // Cordis 对未声明 inject 的服务属性访问直接抛错（link 安装实测：cannot get
   // property "systemPrompt" without inject），直调 installStrata 的测试面不经
   // 此门、测不出该问题。
-  static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents', 'sessions', 'connection'];
+  static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents', 'sessions', 'sessionPersistence', 'connection'];
 
   #installation: Promise<StrataInstallation> | undefined;
 

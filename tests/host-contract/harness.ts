@@ -525,6 +525,12 @@ export interface AgentStackOptions {
   replyText?: (callNo: number) => string;
   /** Session id label (uniqueness suffix appended from Date.now()). */
   label?: string;
+  /**
+   * Optional JSONL persistence root. When set the real rc.4 JSONL backend is
+   * mounted before the persisted session-data service and agents are created,
+   * so live session/event traffic is written by the host's own writer.
+   */
+  persistenceRoot?: string;
 }
 
 /**
@@ -591,7 +597,12 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   const ctx = new host.Context();
   // 顺序定案（0.3.0-rc.1）：sessionData provider 须先于 session-store 与
   // session-projection 注册表（两者均注入 sessionData，未挂时不激活）。
-  // 不装持久化后端：会话数据纯内存（persisted 服务无后端时内存降级）。
+  // 默认不装持久化后端：会话数据纯内存（persisted 服务无后端时内存降级）。
+  // 验收栈按需挂真实 JSONL 后端（须先于 persisted 服务）。
+  if (opts.persistenceRoot !== undefined) {
+    const jsonl = await imp('dsh-session-persistence-jsonl/lib/index.js');
+    await ctx.plugin(jsonl.default ?? jsonl, { root: opts.persistenceRoot, compression: 'none' });
+  }
   await ctx.plugin(persistedMod.default ?? persistedMod.PersistedSessionDataService);
   await ctx.plugin(storeMod.default ?? storeMod.SessionStore);
   await ctx.plugin(projMod.default ?? projMod.SessionProjectionRegistry);

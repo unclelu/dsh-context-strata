@@ -554,9 +554,10 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
       return undefined;
     };
     const stack = await createAgentStack(host, { label: 't6-thread', genForCall });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
       stack.ctx.tools.register(makeProbeToolDef('probe_tool', async () => ({ pong: 'pong' })));
-      const installation = await installStrata(stack.ctx, config);
+      installation = await installStrata(stack.ctx, config);
       const { agent, calls } = stack;
       const sessionId = String(agent.session.id);
 
@@ -600,6 +601,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
       const nudges = agent.session.snapshotEvents().filter((e: any) => e.data?.source?.kind === 'strata-nudge');
       expect(nudges.length).toBeGreaterThanOrEqual(1);
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });
@@ -610,6 +612,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
       ...DEFAULT_PLUGIN_CONFIG, growthTokens: 1, nudgeCooldownSteps: 5, promptLocale: 'en', minCandidateTokens: 1, minNudgeTokens: 1, preserveRecentBlocks: 0,
     };
     const stack = await createAgentStack(host, { label: 't6-cross-turn' });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
       const session = stack.agent.session;
       const sessionId = String(session.id);
@@ -619,7 +622,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
       }));
       await stack.agent.whenIdle();
 
-      const installation = await installStrata(stack.ctx, config);
+      installation = await installStrata(stack.ctx, config);
       const { adapter, store } = installation;
       const seedSnap = asSnap(adapter.getSnapshot(session));
       expect(seedSnap.counts.modelStepsCompleted).toBeGreaterThanOrEqual(1);
@@ -653,6 +656,7 @@ describe('cursor-diff threading and delivery-step exclusion integration (install
       probeLog('cross-turn cumulative clock: second-turn emit with cumulative lastNudgeStep=',
         beforeSecond.counts.modelStepsCompleted);
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });
@@ -662,9 +666,10 @@ describe('obligation 7: fork/subagent session policy', () => {
   it('fork 子会话投影重放与父会话一致且工具可见；subagent 会话检测可靠并隐藏工具', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-fork' });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
       const config: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' };
-      const installation = await installStrata(stack.ctx, config);
+      installation = await installStrata(stack.ctx, config);
       const adapter = installation.adapter;
       const parent = stack.agent.session;
       // 父会话用真实 agent 轮次（fork 种子信封校验要求 assistant/message 带标识，
@@ -739,6 +744,7 @@ describe('obligation 7: fork/subagent session policy', () => {
       expect(installation.store.get(childId)?.defer.pending).toBeUndefined();
       probeLog('subagent included + fork visible policy verified');
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });
@@ -901,8 +907,9 @@ describe('tool visibility', () => {
   it('无条件注册 + getAll 声明集：subagent/fork/父三作用域均含 context_status', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-when' });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
-      const installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
       const adapter = installation.adapter;
       const parent = stack.agent;
       parent.followup(host.createUserMessage({
@@ -943,6 +950,7 @@ describe('tool visibility', () => {
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });
@@ -950,8 +958,9 @@ describe('tool visibility', () => {
   it('pre-step 主体抛错不穿透监听器且 next 恰调一次', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't6-prestep-throw' });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
-      const installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
       (installation.adapter as any).getSnapshot = () => { throw new Error('boom-probe'); };
       let nextCalls = 0;
       const payload = { agent: { session: stack.agent.session }, step: 1 };
@@ -964,6 +973,7 @@ describe('tool visibility', () => {
       expect(installation.store.get(String(stack.agent.session.id))).toBeUndefined();
       probeLog('[FIX] pre-step body throw swallowed, next called exactly once');
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });

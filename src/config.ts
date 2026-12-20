@@ -8,6 +8,8 @@ export type PromptLocale = 'auto' | 'zh' | 'en';
 
 /** 已解析的插件配置。字段与配置表逐项一致。 */
 export interface PluginConfig {
+  /** 唯一显式库路径覆盖；缺省为 $DSH_HOME/state/dsh-context-strata/strata.sqlite3。 */
+  storePath?: string;
   /** nudge 调度开关（关：停发自动提示，工具手动调用仍可用）。 */
   enabled: boolean;
   /** 两次 nudge 间的增长 token 量（计量口径随下行 `growthMeasurement`）。 */
@@ -109,6 +111,7 @@ export function normalizePluginConfig(raw: unknown): PluginConfig {
   };
   const d = DEFAULT_PLUGIN_CONFIG;
   return {
+    ...(typeof src.storePath === 'string' && src.storePath.trim().length > 0 ? { storePath: src.storePath.trim() } : {}),
     enabled: typeof src.enabled === 'boolean' ? src.enabled : d.enabled,
     growthTokens: positive('growthTokens', d.growthTokens),
     // 与 resolveGrowthMeasurement 同口径：仅字面 'heuristic' 生效，其余回 'anchor'。

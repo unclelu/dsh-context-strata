@@ -75,6 +75,8 @@ export interface ContextRewriteDeps {
   config: PluginConfig;
   /** compactionId 工厂（默认绑定 adapter 唯一铸造出口 `mintStrataCompactionId`）。 */
   mintCompactionId?: (kind?: StrataTransactionKind) => string;
+  /** 仅在本次日志整批写入成功返回后调用的索引提示；不得改变工具回执。 */
+  onPersisted?: (sessionId: string) => void;
 }
 
 /** 工具返回值形状（两工具同构，定型于 core/lifecycle）。 */
@@ -348,6 +350,7 @@ export function createContextRewriteTool(deps: ContextRewriteDeps) {
             warnings,
           });
         }
+        try { deps.onPersisted?.(String(session.id)); } catch { /* hint never changes a committed receipt */ }
 
         // 落盘后重取快照定位新块号：取快照失败/找不到都只降级为 null，
         // 不推翻已落盘成功（不穿透到外层入口兜底）。seqs 下标按 payloads

@@ -1,0 +1,283 @@
+import { Worker } from 'node:worker_threads';
+import { StoreFailureError, isStoreFailure } from './worker-protocol.js';
+import type { StoreFailure, StoreRequest, WorkerReply } from './worker-protocol.js';
+
+type Pending = {
+  resolve: (value: unknown) => void;
+  reject: (error: StoreFailureError) => void;
+};
+
+type FailureWithCode = StoreFailure & { code: StoreFailure['code'] };
+
+export type StoreOpenOptions = {
+  dbPath: string;
+  readWorkers?: number;
+  workerUrl?: URL;
+  /** How often each read connection checks SQLite's connection-local data_version. */
+  readWatchIntervalMs?: number;
+};
+
+const defaultWorkerUrl = new URL('./workers/runtime.mjs', import.meta.url);
+
+function abortError(): DOMException {
+  return new DOMException('The operation was aborted', 'AbortError');
+}
+
+export function assertLocalStorePath(dbPath: string): void {
+  if (!dbPath.trim() || dbPath.includes('\0')) {
+    throw new StoreFailureError({ code: 'invalid-request', retryable: false, detail: '库路径为空或含非法字符' });
+  }
+  if (/^(\\\\|\/\/)/.test(dbPath) || /^[a-zA-Z]:\\\\/.test(dbPath)) {
+    throw new StoreFailureError({ code: 'network-path', retryable: false, detail: '不支持网络或设备命名空间路径' });
+  }
+}
+
+class WorkerBroker {
+  readonly #worker: Worker;
+  readonly #pending = new Map<number, Pending>();
+  #nextId = 1;
+  #closed = false;
+  #terminating: Promise<void> | undefined;
+  readonly #dataVersionListeners = new Set<() => void>();
+
+  static async open(
+    dbPath: string,
+    mode: 'write' | 'read',
+    workerUrl: URL,
+    readWatchIntervalMs?: number,
+  ): Promise<WorkerBroker> {
+    const worker = new Worker(workerUrl, {
+      workerData: {
+        dbPath,
+        mode,
+        ...(mode === 'read' && readWatchIntervalMs !== undefined ? { readWatchIntervalMs } : {}),
+      },
+    });
+    const broker = new WorkerBroker(worker);
+    await broker.#waitReady(worker);
+    return broker;
+  }
+
+  private constructor(worker: Worker) {
+    this.#worker = worker;
+    worker.on('message', (message: WorkerReply) => this.#onMessage(message));
+    worker.on('error', (error) => this.#failAll({
+      code: 'worker-exited', retryable: true, detail: error instanceof Error ? error.message : String(error),
+    }));
+    worker.on('exit', () => {
+      this.#failAll({ code: 'worker-exited', retryable: true, detail: 'Worker 已退出' });
+    });
+  }
+
+  #waitReady(worker: Worker): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        worker.off('message', onMessage);
+        worker.off('error', onError);
+        worker.off('exit', onExit);
+      };
+      const onMessage = (message: WorkerReply) => {
+        if (message.kind === 'ready') {
+          cleanup();
+          resolve();
+        } else if (message.kind === 'fatal') {
+          cleanup();
+          void worker.terminate();
+          reject(new StoreFailureError(message.error));
+        }
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(new StoreFailureError({ code: 'worker-exited', retryable: true, detail: error.message }));
+      };
+      const onExit = (code: number) => {
+        cleanup();
+        reject(new StoreFailureError({ code: 'worker-exited', retryable: true, detail: `Worker 启动时退出 (${code})` }));
+      };
+      worker.on('message', onMessage);
+      worker.on('error', onError);
+      worker.on('exit', onExit);
+    });
+  }
+
+  #onMessage(message: WorkerReply): void {
+    if (message.kind === 'data-version') {
+      for (const listener of [...this.#dataVersionListeners]) {
+        try { listener(); } catch { /* observers are advisory */ }
+      }
+      return;
+    }
+    if (message.kind !== 'reply') return;
+    const pending = this.#pending.get(message.id);
+    if (!pending) return;
+    this.#pending.delete(message.id);
+    if (message.ok) pending.resolve(message.value);
+    else pending.reject(new StoreFailureError(message.error));
+  }
+
+  #failAll(failure: FailureWithCode): void {
+    for (const [id, pending] of this.#pending) {
+      this.#pending.delete(id);
+      pending.reject(new StoreFailureError(failure));
+    }
+  }
+
+  onDataVersion(listener: () => void): void {
+    this.#dataVersionListeners.add(listener);
+  }
+
+  request<T>(request: StoreRequest, signal?: AbortSignal): Promise<T> {
+    if (this.#closed || this.#terminating) {
+      return Promise.reject(new StoreFailureError({ code: 'closed', retryable: false, detail: '存储已关闭' }));
+    }
+    if (signal?.aborted) return Promise.reject(abortError());
+    const id = this.#nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const finish = (fn: () => void) => {
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => {
+        if (!this.#pending.delete(id)) return;
+        reject(abortError());
+      };
+      this.#pending.set(id, {
+        resolve: (value) => finish(() => resolve(value as T)),
+        reject: (error) => finish(() => reject(error)),
+      });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.#worker.postMessage({ kind: 'request', id, request });
+    });
+  }
+
+  async close(timeoutMs = 2_000): Promise<void> {
+    if (this.#closed) return;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const id = this.#nextId++;
+        const timer = setTimeout(() => {
+          if (!this.#pending.delete(id)) return;
+          reject(new Error(`Worker 关闭超时 (${timeoutMs}ms)`));
+        }, Math.max(1, timeoutMs));
+        timer.unref?.();
+        this.#pending.set(id, {
+          resolve: () => { clearTimeout(timer); resolve(); },
+          reject: (error) => { clearTimeout(timer); reject(error); },
+        });
+        this.#worker.postMessage({ kind: 'close', id });
+      });
+    } catch {
+      // A dead worker has no live connection to close.
+    }
+    this.#closed = true;
+    await this.#terminate();
+  }
+
+  async terminate(): Promise<void> {
+    this.#closed = true;
+    await this.#terminate();
+  }
+
+  async #terminate(): Promise<void> {
+    if (!this.#terminating) {
+      this.#terminating = this.#worker.terminate().then(() => undefined);
+    }
+    await this.#terminating;
+    this.#failAll({ code: 'closed', retryable: true, detail: 'Worker 已终止' });
+  }
+
+  get alive(): boolean {
+    return !this.#closed && !this.#terminating;
+  }
+}
+
+export class StoreClient {
+  readonly #writer: WorkerBroker;
+  readonly #readers: WorkerBroker[];
+  readonly #changeListeners = new Set<() => void>();
+  #readerCursor = 0;
+  #closed = false;
+
+  constructor(writer: WorkerBroker, readers: WorkerBroker[]) {
+    this.#writer = writer;
+    this.#readers = readers;
+    for (const reader of readers) {
+      reader.onDataVersion(() => this.#notifyChanged());
+    }
+  }
+
+  #notifyChanged(): void {
+    if (this.#closed) return;
+    for (const listener of [...this.#changeListeners]) {
+      try { listener(); } catch { /* invalidation observers never break reads */ }
+    }
+  }
+
+  /**
+   * Subscribe to "another connection may have committed" hints observed by
+   * read Workers through PRAGMA data_version. No revision, row or fact is
+   * carried: consumers must re-read a snapshot to obtain any number.
+   */
+  watchChanges(listener: () => void): () => void {
+    if (this.#closed) return () => {};
+    this.#changeListeners.add(listener);
+    return () => { this.#changeListeners.delete(listener); };
+  }
+
+  write<T>(request: StoreRequest): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new StoreFailureError({ code: 'closed', retryable: false, detail: '存储已关闭' }));
+    }
+    return this.#writer.request<T>(request);
+  }
+
+  read<T>(request: StoreRequest, options: { signal?: AbortSignal } = {}): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new StoreFailureError({ code: 'closed', retryable: false, detail: '存储已关闭' }));
+    }
+    if (options.signal?.aborted) return Promise.reject(abortError());
+    const readers = this.#readers.filter((reader) => reader.alive);
+    if (readers.length === 0) {
+      return Promise.reject(new StoreFailureError({ code: 'worker-exited', retryable: true, detail: '没有可用的读取 Worker' }));
+    }
+    const reader = readers[this.#readerCursor++ % readers.length]!;
+    return reader.request<T>(request, options.signal);
+  }
+
+  async terminateWriter(): Promise<void> {
+    await this.#writer.terminate();
+  }
+
+  /** Terminates all read-only workers; the writer worker stays available. */
+  async terminateReaders(): Promise<void> {
+    await Promise.all(this.#readers.map((reader) => reader.terminate()));
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#changeListeners.clear();
+    await Promise.all([this.#writer.close(), ...this.#readers.map((reader) => reader.close())]);
+  }
+}
+
+export async function openStore(options: StoreOpenOptions): Promise<StoreClient> {
+  assertLocalStorePath(options.dbPath);
+  const workerUrl = options.workerUrl ?? defaultWorkerUrl;
+  const writer = await WorkerBroker.open(options.dbPath, 'write', workerUrl);
+  const readers: WorkerBroker[] = [];
+  try {
+    const count = Math.max(1, Math.min(options.readWorkers ?? 2, 8));
+    const watchMs = Math.max(5, Math.min(options.readWatchIntervalMs ?? 100, 60_000));
+    for (let i = 0; i < count; i++) {
+      readers.push(await WorkerBroker.open(options.dbPath, 'read', workerUrl, watchMs));
+    }
+    return new StoreClient(writer, readers);
+  } catch (error) {
+    await Promise.allSettled([writer.close(), ...readers.map((reader) => reader.close())]);
+    throw error;
+  }
+}
+
+export { StoreFailureError, isStoreFailure };
+export type { StoreFailure };

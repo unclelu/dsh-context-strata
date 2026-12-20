@@ -229,8 +229,9 @@ describe('unconditional registration (subagent included after structural fix)', 
   it('getAll 声明集：父/fork/subagent 三作用域均含 context_retrieve + context_search', async () => {
     const host: HostBundle = await loadHost();
     const stack = await createAgentStack(host, { label: 't9-when' });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
-      await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
       const parent = stack.agent;
       parent.followup(host.createUserMessage({
         source: { kind: 'user' }, content: [{ type: 'text', text: 't9 when probe parent' }],
@@ -269,6 +270,7 @@ describe('unconditional registration (subagent included after structural fix)', 
       await forkHandle.dispose?.();
       await subHandle.dispose?.();
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });
@@ -555,8 +557,9 @@ describe('output schema vs host dispatch validation', () => {
       genForCall: (n: number) =>
         n === 1 ? toolCallStream('c1', CONTEXT_RETRIEVE_TOOL_NAME, { ref: 'h0' }) : undefined,
     });
+    let installation!: Awaited<ReturnType<typeof installStrata>>;
     try {
-      await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
+      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
       const agent = stack.agent;
       agent.followup(host.createUserMessage({
         source: { kind: 'user' },
@@ -574,6 +577,7 @@ describe('output schema vs host dispatch validation', () => {
       expect(second).not.toContain('must be a number');
       probeLog('[fix] real dispatch of non-truncated retrieve reaches model cleanly');
     } finally {
+      await installation?.dispose();
       await stack.dispose();
     }
   });

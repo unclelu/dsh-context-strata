@@ -48,7 +48,7 @@
   "scripts": {
     "test": "node scripts/gen-host-paths.mjs && vitest run",
     "typecheck": "node scripts/gen-host-paths.mjs && tsc --noEmit",
-    "build": "node scripts/gen-host-paths.mjs && tsc -p tsconfig.build.json"
+    "build": "node scripts/gen-host-paths.mjs && tsc -p tsconfig.build.json && node scripts/copy-store-workers.mjs"
   },
   "dependencies": {
     "zod": "4.6.6"
