@@ -39,6 +39,7 @@ class WorkerBroker {
   #closed = false;
   #terminating: Promise<void> | undefined;
   readonly #dataVersionListeners = new Set<() => void>();
+  #onAbortedIdle: (() => void) | undefined;
 
   static async open(
     dbPath: string,
@@ -61,12 +62,12 @@ class WorkerBroker {
   private constructor(worker: Worker) {
     this.#worker = worker;
     worker.on('message', (message: WorkerReply) => this.#onMessage(message));
-    worker.on('error', (error) => this.#failAll({
+    worker.on('error', (error) => this.#onWorkerGone({
       code: 'worker-exited', retryable: true, detail: error instanceof Error ? error.message : String(error),
     }));
-    worker.on('exit', () => {
-      this.#failAll({ code: 'worker-exited', retryable: true, detail: 'Worker 已退出' });
-    });
+    worker.on('exit', () => this.#onWorkerGone({
+      code: 'worker-exited', retryable: true, detail: 'Worker 已退出',
+    }));
   }
 
   #waitReady(worker: Worker): Promise<void> {
@@ -122,8 +123,31 @@ class WorkerBroker {
     }
   }
 
+  /**
+   * An unexpected error/exit leaves no Worker to answer postMessage. Close the
+   * broker so later requests fail immediately instead of becoming untracked
+   * pending Promises. Intentional shutdown owns its own failure code and is
+   * already marked closed/terminating before the Worker exits.
+   */
+  #onWorkerGone(failure: FailureWithCode): void {
+    if (this.#closed || this.#terminating) return;
+    this.#closed = true;
+    this.#failAll(failure);
+    // An 'error' event does not by itself guarantee that the thread exits.
+    void this.#worker.terminate().catch(() => undefined);
+  }
+
   onDataVersion(listener: () => void): void {
     this.#dataVersionListeners.add(listener);
+  }
+
+  /**
+   * Called after an aborted request leaves this broker with no other pending
+   * work. The synchronous SQLite call may still be running in the Worker, so
+   * the owner can retire this connection and open a fresh one.
+   */
+  onAbortedIdle(listener: () => void): void {
+    this.#onAbortedIdle = listener;
   }
 
   request<T>(request: StoreRequest, signal?: AbortSignal): Promise<T> {
@@ -140,6 +164,9 @@ class WorkerBroker {
       const onAbort = () => {
         if (!this.#pending.delete(id)) return;
         reject(abortError());
+        if (this.#pending.size === 0) {
+          try { this.#onAbortedIdle?.(); } catch { /* replacement is best effort */ }
+        }
       };
       this.#pending.set(id, {
         resolve: (value) => finish(() => resolve(value as T)),
@@ -194,16 +221,64 @@ class WorkerBroker {
 export class StoreClient {
   readonly #writer: WorkerBroker;
   readonly #readers: WorkerBroker[];
+  readonly #spawnReader: (() => Promise<WorkerBroker>) | undefined;
   readonly #changeListeners = new Set<() => void>();
+  readonly #retiring = new Set<Promise<void>>();
   #readerCursor = 0;
+  #readersEnabled = true;
   #closed = false;
 
-  constructor(writer: WorkerBroker, readers: WorkerBroker[]) {
+  constructor(
+    writer: WorkerBroker,
+    readers: WorkerBroker[],
+    spawnReader?: () => Promise<WorkerBroker>,
+  ) {
     this.#writer = writer;
     this.#readers = readers;
+    this.#spawnReader = spawnReader;
     for (const reader of readers) {
-      reader.onDataVersion(() => this.#notifyChanged());
+      this.#attachReader(reader);
     }
+  }
+
+  #attachReader(reader: WorkerBroker): void {
+    reader.onDataVersion(() => this.#notifyChanged());
+    if (this.#spawnReader) reader.onAbortedIdle(() => { this.#replaceReader(reader); });
+  }
+
+  /**
+   * A synchronous SQLite call cannot observe AbortSignal inside its Worker.
+   * Once an aborted request was the only pending work on its reader, stop that
+   * Worker and open a replacement; queued concurrent requests keep the old
+   * reader alive so none of them is discarded.
+   */
+  #replaceReader(reader: WorkerBroker): void {
+    if (!this.#spawnReader || this.#closed || !this.#readersEnabled) return;
+    const index = this.#readers.indexOf(reader);
+    if (index < 0) return;
+    this.#readers.splice(index, 1);
+    const task = this.#retireAndReplace(reader).catch(() => undefined);
+    this.#retiring.add(task);
+    void task.finally(() => { this.#retiring.delete(task); });
+  }
+
+  async #retireAndReplace(reader: WorkerBroker): Promise<void> {
+    try { await reader.terminate(); } catch { /* the stuck Worker is being discarded */ }
+    if (this.#closed || !this.#readersEnabled || !this.#spawnReader) return;
+    let fresh: WorkerBroker;
+    try {
+      fresh = await this.#spawnReader();
+    } catch {
+      // A failed replacement leaves the remaining pool intact. Reads fail
+      // fast with worker-exited (retryable), matching any other lost reader.
+      return;
+    }
+    if (this.#closed || !this.#readersEnabled) {
+      await fresh.terminate().catch(() => undefined);
+      return;
+    }
+    this.#attachReader(fresh);
+    this.#readers.push(fresh);
   }
 
   #notifyChanged(): void {
@@ -250,14 +325,21 @@ export class StoreClient {
 
   /** Terminates all read-only workers; the writer worker stays available. */
   async terminateReaders(): Promise<void> {
+    this.#readersEnabled = false;
     await Promise.all(this.#readers.map((reader) => reader.terminate()));
+    await Promise.all([...this.#retiring]);
   }
 
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#readersEnabled = false;
     this.#changeListeners.clear();
-    await Promise.all([this.#writer.close(), ...this.#readers.map((reader) => reader.close())]);
+    await Promise.all([
+      this.#writer.close(),
+      ...this.#readers.map((reader) => reader.close()),
+      ...this.#retiring,
+    ]);
   }
 }
 
@@ -272,7 +354,7 @@ export async function openStore(options: StoreOpenOptions): Promise<StoreClient>
     for (let i = 0; i < count; i++) {
       readers.push(await WorkerBroker.open(options.dbPath, 'read', workerUrl, watchMs));
     }
-    return new StoreClient(writer, readers);
+    return new StoreClient(writer, readers, () => WorkerBroker.open(options.dbPath, 'read', workerUrl, watchMs));
   } catch (error) {
     await Promise.allSettled([writer.close(), ...readers.map((reader) => reader.close())]);
     throw error;

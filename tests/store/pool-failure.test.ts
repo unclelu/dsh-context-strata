@@ -226,3 +226,120 @@ describe('写 Worker 失效（terminateWriter）', () => {
     expect(await reopened.read<string | null>({ op: 'anchorRead', sessionId: 'anchor-w' })).toBe(anchorSnapshot(3000));
   });
 });
+
+describe('Worker 自发退出（非显式 terminate）', () => {
+  async function settle<T>(promise: Promise<T>, ms = 300) {
+    return Promise.race([
+      promise.then(
+        (value) => ({ state: 'fulfilled' as const, value }),
+        (error: { code?: string; retryable?: boolean }) => ({ state: 'rejected' as const, error }),
+      ),
+      new Promise<{ state: 'hung' }>((resolve) => setTimeout(() => resolve({ state: 'hung' }), ms)),
+    ]);
+  }
+
+  it('在途请求立即失败、后续请求与 close 不再挂起', async () => {
+    const dbPath = tempDbPath();
+    const store = await openStore({
+      dbPath,
+      readWorkers: 1,
+      workerUrl: new URL('./fixtures/crash-on-request-worker.mjs', import.meta.url),
+    });
+    stores.push(store);
+
+    // The crash response and the subsequent requests must settle without any
+    // external timeout; this race only keeps a regression from hanging CI.
+    expect(await settle(store.write({ op: 'probe-crash' }))).toEqual({
+      state: 'rejected',
+      error: expect.objectContaining({ code: 'worker-exited', retryable: true }),
+    });
+
+    expect(await settle(store.write({ op: 'anything' }))).toEqual({
+      state: 'rejected',
+      error: expect.objectContaining({ code: 'closed', retryable: false }),
+    });
+    // The independent read pool is still alive and usable.
+    expect(await settle(store.read<{ queryOnly: number }>({ op: 'diagnostics' }))).toEqual({
+      state: 'fulfilled',
+      value: expect.objectContaining({ queryOnly: 1 }),
+    });
+    expect(await settle(store.close())).toEqual({ state: 'fulfilled', value: undefined });
+    stores.splice(stores.indexOf(store), 1);
+  });
+
+  it('读取 Worker 自发退出后，下一次读取立即失败而不是静默 pending', async () => {
+    const dbPath = tempDbPath();
+    const store = await openStore({
+      dbPath,
+      readWorkers: 2,
+      workerUrl: new URL('./fixtures/crash-on-request-worker.mjs', import.meta.url),
+    });
+    stores.push(store);
+
+    expect(await settle(store.read({ op: 'probe-crash' }))).toEqual({
+      state: 'rejected',
+      error: expect.objectContaining({ code: 'worker-exited', retryable: true }),
+    });
+
+    // Two readers are opened; only one received the crash probe. The round
+    // robin cursor must skip the dead one and use the surviving ready Worker.
+    expect(await settle(store.read({ op: 'probe-crash' }))).toEqual({
+      state: 'rejected',
+      error: expect.objectContaining({ code: 'worker-exited', retryable: true }),
+    });
+    // Both are now dead; a further read must fail synchronously from the pool.
+    expect(await settle(store.read({ op: 'diagnostics' }))).toEqual({
+      state: 'rejected',
+      error: expect.objectContaining({ code: 'worker-exited', retryable: true }),
+    });
+    expect(await settle(store.close())).toEqual({ state: 'fulfilled', value: undefined });
+    stores.splice(stores.indexOf(store), 1);
+  });
+});
+
+describe('已取消读的单线程 Worker', () => {
+  it('单飞读取消后终止并重建 reader，后续读取恢复而不是一直占用', async () => {
+    const dbPath = tempDbPath();
+    const store = await openStore({
+      dbPath,
+      readWorkers: 1,
+      readWatchIntervalMs: 10,
+      workerUrl: new URL('./fixtures/abort-once-read-worker.mjs', import.meta.url),
+    });
+    stores.push(store);
+
+    // The first read connection never answers: its in-flight request is an
+    // uninterruptible synchronous SQLite call in the Worker.
+    const controller = new AbortController();
+    const stalled = store.read({ op: 'diagnostics' }, { signal: controller.signal });
+    await sleep(20);
+    controller.abort();
+    await expect(stalled).rejects.toMatchObject({ name: 'AbortError' });
+
+    // The aborted read must release the single reader. Until its replacement
+    // is ready a new read may fail fast with the retryable worker-exited code;
+    // it must never sit behind the abandoned synchronous query.
+    let recovered: { queryOnly: number } | undefined;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const probeAbort = new AbortController();
+      const timer = setTimeout(() => probeAbort.abort(), 120);
+      try {
+        recovered = await store.read<{ queryOnly: number }>({ op: 'diagnostics' }, { signal: probeAbort.signal });
+        clearTimeout(timer);
+        break;
+      } catch (error) {
+        clearTimeout(timer);
+        const code = (error as { name?: string; code?: string }).name === 'AbortError'
+          ? 'AbortError'
+          : (error as { code?: string }).code;
+        if (code !== 'worker-exited' && code !== 'AbortError') throw error;
+        await sleep(10);
+      }
+    }
+    expect(recovered).toMatchObject({ queryOnly: 1 });
+
+    await expect(store.close()).resolves.toBeUndefined();
+    stores.splice(stores.indexOf(store), 1);
+  });
+});

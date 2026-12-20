@@ -107,6 +107,25 @@ describe('AnchorGateway write permits', () => {
     await gateway.sealAll();
   });
 
+  it('does not drop a save arriving after the pump found no work but before it became idle', async () => {
+    const repo = new ControlledStore();
+    const gateway = new AnchorGateway(repo);
+    const handle = gateway.acquire(agent(), 'late')!;
+    await handle.load();
+    handle.save(runtime(1), { immediate: true });
+    expect(repo.saves).toHaveLength(1);
+    repo.saves[0]!.reply.resolve();
+    // The reply continuation resumes the pump and lets it return before this
+    // microtask saves. The pump's finally cleanup has not run yet.
+    queueMicrotask(() => { handle.save(runtime(2), { immediate: true }); });
+    await tick();
+    expect(repo.saves).toHaveLength(2);
+    expect(repo.saves[1]!.snapshot.lastNudgeStep).toBe(2);
+    repo.saves[1]!.reply.resolve();
+    await gateway.sealAll();
+    expect(repo.saves).toHaveLength(2);
+  });
+
   it('keeps the latest value final when an older in-flight write fails', async () => {
     const repo = new ControlledStore();
     let warnings = 0;

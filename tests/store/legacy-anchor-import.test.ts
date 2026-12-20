@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -29,6 +29,7 @@ function workspace() {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const store of stores.splice(0)) await store.close().catch(() => undefined);
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -70,6 +71,22 @@ function imported(result: LegacyAnchorImportResult) {
 }
 
 describe('legacy anchor handoff × real SQLite/WAL store', () => {
+  it('treats a stage refused because another process just activated the import as already active', async () => {
+    const { dbPath, storagesRoot, backupRoot } = workspace();
+    const store = await open(dbPath);
+    writeRecord(storagesRoot, 'legacy-race', snap(1));
+    await new AnchorImportRepository(store).activateEmpty();
+    // Simulate the losing process having observed the state before the
+    // winner's finalize committed. Its real stage write is then refused.
+    vi.spyOn(AnchorImportRepository.prototype, 'status').mockResolvedValueOnce({
+      state: 'pending', stagedCount: 0, receipt: null,
+    });
+    const result = await importLegacyAnchorsOnce({ store, storagesRoot, backupRoot });
+    expect(result).toMatchObject({
+      status: 'already-active', imported: null, receipt: { mode: 'no-legacy-records' },
+    });
+  });
+
   it('keeps committed staging invisible until finalize and rejects readonly/duplicate writes', async () => {
     const { dbPath } = workspace();
     const store = await open(dbPath);

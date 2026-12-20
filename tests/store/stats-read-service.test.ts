@@ -356,6 +356,79 @@ describe('statistics read service over real SQLite', () => {
     expect(after).toMatchObject({ availability: 'ready', rollup: { netSum: 80, compressCount: 6 } });
   });
 
+  it('reports a stale read model before rejecting cursors issued at an earlier revision', async () => {
+    const { dbPath, store, repo } = await fresh();
+    await seedDataset(repo);
+    const service = new StatsReadService(store);
+    const firstSessions = await service.read(sessions('net', 2)) as StatsSessionsResponse;
+    const firstFacts = await service.read(facts({ limit: 2 })) as StatsFactsResponse;
+    expect(firstSessions.nextCursor).not.toBeNull();
+    expect(firstFacts.nextCursor).not.toBeNull();
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec('UPDATE store_rollup SET read_model_stale = 1 WHERE id = 1');
+      const stale = await service.read(sessions('net', 2, firstSessions.nextCursor!));
+      expect(stale).toMatchObject({
+        status: 'ok', kind: 'sessions', availability: 'unavailable', dataVersion: null,
+        sessions: [], nextCursor: null,
+        unavailable: { code: 'stale-read-model', retryable: true },
+      });
+      const staleFacts = await service.read(facts({ limit: 2, cursor: firstFacts.nextCursor! }));
+      expect(staleFacts).toMatchObject({
+        status: 'ok', kind: 'facts', availability: 'unavailable', dataVersion: null,
+        facts: [], nextCursor: null,
+        unavailable: { code: 'stale-read-model', retryable: true },
+      });
+    } finally {
+      raw.close();
+    }
+  });
+
+  it('rejects an unencodable page cursor through the wire contract instead of throwing', async () => {
+    const cases = [
+      {
+        sessionId: 's'.repeat(3_100), compactionId: 'strata:long-session',
+        requests: [page(1), sessions('net', 1), facts({ limit: 1 })],
+      },
+      {
+        sessionId: 'short', compactionId: `strata:${'f'.repeat(3_100)}`,
+        requests: [facts({ limit: 1 })],
+      },
+    ];
+    for (const item of cases) {
+      const { store, repo } = await fresh();
+      await seed(repo, item.sessionId, [fact(item.compactionId, 500, 10, 4, 6, 1, 1)]);
+      const service = new StatsReadService(store);
+      for (const request of item.requests) {
+        const response = await service.read(request);
+        expect(response).toMatchObject({
+          status: 'error', error: { code: 'invalid-request', retryable: false },
+        });
+      }
+    }
+  });
+
+  it('drops a page whose identity lookup outlives an abort', async () => {
+    const { store, repo } = await fresh();
+    await seedDataset(repo);
+    let release!: (value: null) => void;
+    const blocked = new Promise<null>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const lookupStarted = new Promise<void>((resolve) => { started = resolve; });
+    const ctrl = new AbortController();
+    const read = new StatsReadService(store, {
+      resolveSessionIdentity: () => {
+        started();
+        return blocked;
+      },
+      nameTimeoutMs: 1_000,
+    }).read(page(2), { signal: ctrl.signal });
+    await lookupStarted;
+    ctrl.abort();
+    release(null);
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('does not read facts for the overview and keeps every query on an index or primary key', async () => {
     const { dbPath, repo } = await fresh();
     await seedDataset(repo);

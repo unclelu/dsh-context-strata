@@ -23,6 +23,7 @@ import {
   encodeStatsCursor,
   type FactsCursorPayload,
   type SessionsCursorPayload,
+  type StatsCursorPayload,
 } from './cursor.js';
 import type { SummaryReadResult, SummaryResolver } from './summary-resolver.js';
 import type { SessionIdentityResolver } from './session-title-resolver.js';
@@ -77,6 +78,16 @@ function abortError(): DOMException {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError();
+}
+
+/** A page whose last positioning key cannot fit the wire bound must not throw or silently truncate. */
+function encodeCursorWithinBudget(payload: StatsCursorPayload): string | undefined {
+  try {
+    return encodeStatsCursor(payload);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 /**
@@ -226,14 +237,20 @@ export class StatsReadService {
     }
     const dataVersion = this.#dataVersion(raw.revision);
     const identities = await this.#resolveIdentities(raw.sessions.map((session) => session.sessionId));
+    throwIfAborted(signal);
     const sessions = raw.sessions.map((session) => this.#sessionWire(session, identities));
     const last = raw.sessions.at(-1);
-    const nextSessionsCursor = last && raw.sessions.length === limit
-      ? encodeStatsCursor({
+    let nextSessionsCursor: string | null = null;
+    if (last && raw.sessions.length === limit) {
+      const encoded = encodeCursorWithinBudget({
         v: 1, shape: 'sessions', sort: 'net', dv: dataVersion,
         value: last.netSum, sessionId: last.sessionId,
-      })
-      : null;
+      });
+      if (encoded === undefined) {
+        return this.#error('invalid-request', '分页键超出有界游标长度，无法继续翻页');
+      }
+      nextSessionsCursor = encoded;
+    }
     const response: StatsPageResponse = {
       contractVersion: 1, status: 'ok', kind: 'page', availability: 'ready',
       dataVersion, observedAt: this.#now(), meterVersions: raw.meterVersions,
@@ -270,26 +287,31 @@ export class StatsReadService {
       if (signal?.aborted) throw abortError();
       return this.#noRowsResponse('sessions', false, error);
     }
-    const dataVersion = this.#dataVersion(raw.revision);
-    if (decoded && decoded.dv !== dataVersion) {
-      return this.#error('cursor-invalid', 'data changed since this cursor was issued');
-    }
     const availability = this.#availability(raw);
     if (availability !== 'ready') {
       return this.#noRowsResponse('sessions', availability === 'stale', null,
         availability === 'initializing' ? 'initializing' : undefined);
     }
+    const dataVersion = this.#dataVersion(raw.revision);
+    if (decoded && decoded.dv !== dataVersion) {
+      return this.#error('cursor-invalid', 'data changed since this cursor was issued');
+    }
     const identities = await this.#resolveIdentities(raw.sessions.map((session) => session.sessionId));
     throwIfAborted(signal);
     const sessions = raw.sessions.map((session) => this.#sessionWire(session, identities));
     const last = raw.sessions.at(-1);
-    const nextCursor = last && raw.sessions.length === limit
-      ? encodeStatsCursor({
+    let nextCursor: string | null = null;
+    if (last && raw.sessions.length === limit) {
+      const encoded = encodeCursorWithinBudget({
         v: 1, shape: 'sessions', sort, dv: dataVersion,
         value: sort === 'count' ? last.compressCount : sort === 'recent' ? last.lastCompletedAt : last.netSum,
         sessionId: last.sessionId,
-      })
-      : null;
+      });
+      if (encoded === undefined) {
+        return this.#error('invalid-request', '分页键超出有界游标长度，无法继续翻页');
+      }
+      nextCursor = encoded;
+    }
     const response: StatsSessionsResponse = {
       contractVersion: 1, status: 'ok', kind: 'sessions', availability: 'ready',
       dataVersion, observedAt: this.#now(), sessions, nextCursor, unavailable: null,
@@ -334,23 +356,28 @@ export class StatsReadService {
       if (signal?.aborted) throw abortError();
       return this.#noRowsResponse('facts', false, error);
     }
-    const dataVersion = this.#dataVersion(raw.revision);
-    if (decoded && decoded.dv !== dataVersion) {
-      return this.#error('cursor-invalid', 'data changed since this cursor was issued');
-    }
     const availability = this.#availability(raw);
     if (availability !== 'ready') {
       return this.#noRowsResponse('facts', availability === 'stale', null,
         availability === 'initializing' ? 'initializing' : undefined);
     }
+    const dataVersion = this.#dataVersion(raw.revision);
+    if (decoded && decoded.dv !== dataVersion) {
+      return this.#error('cursor-invalid', 'data changed since this cursor was issued');
+    }
     throwIfAborted(signal);
     const last = raw.facts.at(-1);
-    const nextCursor = last && raw.facts.length === limit
-      ? encodeStatsCursor({
+    let nextCursor: string | null = null;
+    if (last && raw.facts.length === limit) {
+      const encoded = encodeCursorWithinBudget({
         v: 1, shape: 'facts', from, to, sessionId, dv: dataVersion,
         completedAt: last.completedAt, sessionIdAt: last.sessionId, compactionId: last.compactionId,
-      })
-      : null;
+      });
+      if (encoded === undefined) {
+        return this.#error('invalid-request', '分页键超出有界游标长度，无法继续翻页');
+      }
+      nextCursor = encoded;
+    }
     const response: StatsFactsResponse = {
       contractVersion: 1, status: 'ok', kind: 'facts', availability: 'ready',
       dataVersion, observedAt: this.#now(), facts: raw.facts.map((fact) => this.#factWire(fact)),

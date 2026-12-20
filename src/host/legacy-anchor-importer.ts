@@ -53,8 +53,7 @@ export async function importLegacyAnchorsOnce(options: LegacyAnchorImportOptions
     return { status: 'blocked', code: 'store-failed', detail: errorMessage(error) };
   }
   if (status.state === 'active') {
-    const imported = typeof status.receipt?.imported === 'number' ? status.receipt.imported : null;
-    return { status: 'already-active', imported, receipt: status.receipt };
+    return alreadyActive(status.receipt);
   }
 
   let pending;
@@ -109,6 +108,13 @@ export async function importLegacyAnchorsOnce(options: LegacyAnchorImportOptions
   try {
     await repo.stage(stagedInput);
   } catch (error) {
+    // Another process may have finalized between our initial status read and
+    // this write. Activation is authoritative: participate through the normal
+    // durable anchor store instead of degrading this process to memory-only.
+    try {
+      const current = await repo.status();
+      if (current.state === 'active') return alreadyActive(current.receipt);
+    } catch { /* keep the original stage failure below */ }
     return { status: 'blocked', code: 'stage-failed', detail: errorMessage(error) };
   }
   // Independent readback through a reader Worker, not just the writer's
@@ -127,6 +133,11 @@ export async function importLegacyAnchorsOnce(options: LegacyAnchorImportOptions
     return { status: 'blocked', code: 'staging-readback-failed', detail: errorMessage(error) };
   }
   return archiveAndFinalize(repo, backupRoot, options, stagedInput.length, inspection.files);
+}
+
+function alreadyActive(receipt: Record<string, unknown> | null): LegacyAnchorImportResult {
+  const imported = typeof receipt?.imported === 'number' ? receipt.imported : null;
+  return { status: 'already-active', imported, receipt };
 }
 
 async function archiveAndFinalize(

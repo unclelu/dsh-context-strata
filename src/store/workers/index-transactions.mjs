@@ -513,7 +513,10 @@ function handleRegister(db, request) {
       else if (old.status === 'source_unavailable') db.prepare('UPDATE store_rollup SET unavailable_count=unavailable_count-1, pending_count=pending_count+1, last_updated=? WHERE id=1').run(now);
     } else {
       let status = old.status;
-      if (status === 'ready' && targetSeq !== null && targetSeq > old.covered_seq) status = 'pending';
+      // A ready cursor is only trustworthy when the same identity still ends
+      // at the covered event. A shorter or unknown end means the old tail may
+      // no longer exist; force a fresh claim so the coordinator rebuilds it.
+      if (status === 'ready' && targetSeq !== old.covered_seq) status = 'pending';
       db.prepare('UPDATE source_session SET target_seq=?, status=?, updated_at=? WHERE session_id=?').run(targetSeq, status, now, sessionId);
       if (status !== old.status) {
         db.prepare('UPDATE store_rollup SET covered_count=covered_count-1, pending_count=pending_count+1, last_updated=? WHERE id=1').run(now);
@@ -713,7 +716,11 @@ function handleSettle(db, request) {
 function handleRepair(db, request) {
   const now = safe(request.now, 'now');
   return transaction(db, () => {
-    const sessions = db.prepare('SELECT DISTINCT session_id FROM compaction_fact ORDER BY session_id').all();
+    // A source with no compressions still owns a zero-valued stats row. Keep
+    // every known source (and any fact-only legacy row) across reconciliation.
+    const sessions = db.prepare(`SELECT session_id FROM source_session
+      UNION SELECT DISTINCT session_id FROM compaction_fact
+      ORDER BY session_id`).all();
     db.prepare('DELETE FROM session_stats').run();
     let facts = 0;
     for (const { session_id: sessionId } of sessions) {

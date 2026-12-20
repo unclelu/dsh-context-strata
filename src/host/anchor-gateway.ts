@@ -68,6 +68,7 @@ export class AnchorGateway {
   readonly #agents = new WeakMap<object, Permit>();
   readonly #permits = new Set<Permit>();
   #pumping = false;
+  #pumpAgain = false;
   #closed = false;
 
   constructor(store: AnchorPersistence, options: AnchorGatewayOptions = {}) {
@@ -235,9 +236,19 @@ export class AnchorGateway {
   }
 
   #kick(): void {
-    if (this.#pumping) return;
+    if (this.#pumping) {
+      this.#pumpAgain = true;
+      return;
+    }
     this.#pumping = true;
-    void this.#pump().finally(() => { this.#pumping = false; });
+    this.#pumpAgain = false;
+    void this.#pump().finally(() => {
+      this.#pumping = false;
+      if (this.#pumpAgain) {
+        this.#pumpAgain = false;
+        this.#kick();
+      }
+    });
   }
 
   async #pump(): Promise<void> {

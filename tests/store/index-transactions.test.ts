@@ -170,4 +170,25 @@ describe('lease and index transactions on real Workers', () => {
     expect(await a.sessionStats('s1')).toBeNull();
     expect(await a.rollup()).toMatchObject({ compressCount: 0, grossSum: null });
   });
+
+  it('rechecks a ready source when the same identity reports a shorter or unknown log end, then rebuilds away excess facts', async () => {
+    const { a } = await twoStores();
+    const lease = await registered(a, 's1', 'identity-1', 6);
+    await a.commitBatch(batch(lease));
+    await a.registerSource({ sessionId: 's1', logIdentity: 'identity-1', targetSeq: 3, now: 1100 });
+    expect(await a.source('s1')).toMatchObject({ status: 'pending', targetSeq: 3, coveredSeq: 6 });
+    expect(await a.rollup()).toMatchObject({ coveredCount: 0, pendingCount: 1, compressCount: 1 });
+    const rebuild = (await a.claim({ sessionId: 's1', owner: 'owner-a', now: 1100, leaseMs: 200 }))!;
+    expect(rebuild.baseline).toMatchObject({ targetSeq: 3, coveredSeq: 6, readOffset: 7 });
+    await a.commitBatch(batch(rebuild, {
+      now: 1101, mode: 'replace', targetSeq: 3, coveredSeq: 3, readOffset: 4, facts: [],
+    }));
+    expect(await a.facts('s1')).toEqual([]);
+    expect(await a.sessionStats('s1')).toMatchObject({ compressCount: 0, grossSum: null });
+    expect(await a.rollup()).toMatchObject({ coveredCount: 1, pendingCount: 0, compressCount: 0 });
+
+    await a.registerSource({ sessionId: 's1', logIdentity: 'identity-1', targetSeq: null, now: 1200 });
+    expect(await a.source('s1')).toMatchObject({ status: 'pending', targetSeq: null, coveredSeq: 3 });
+    expect(await a.rollup()).toMatchObject({ coveredCount: 0, pendingCount: 1 });
+  });
 });

@@ -14,7 +14,7 @@ import { chooseScanMode, foldLogPage, isContiguousPage } from './scan.js';
 export type IndexRepositoryPort = Pick<
   IndexRepository,
   'registerSource' | 'requestRecheck' | 'claim' | 'renewLease' | 'commitBatch' | 'settleWithoutBatch' | 'source'
->;
+> & Partial<Pick<IndexRepository, 'rollup' | 'repairReadModel'>>;
 
 export type IndexCoordinatorOptions = {
   repository: IndexRepositoryPort;
@@ -64,6 +64,42 @@ function isAbort(error: unknown): boolean {
 }
 
 /**
+ * A failed reconciliation rolls the batch back and seals the store as stale.
+ * When the repository exposes reconciliation, rebuild derived rows once and
+ * retry the same write; a second failure is left to the normal retry loop.
+ */
+function recoverReadModelWrites(
+  repository: IndexRepositoryPort,
+  now: () => number,
+  onInvalidated: (() => void) | undefined,
+): IndexRepositoryPort {
+  const repair = repository.repairReadModel;
+  if (typeof repair !== 'function') return repository;
+  const retryAfterRepair = <Input, Output>(write: (input: Input) => Promise<Output>) =>
+    async (input: Input): Promise<Output> => {
+      try {
+        return await write(input);
+      } catch (error) {
+        if (!isStoreFailure(error, 'stale-read-model')) throw error;
+        await repair.call(repository, { now: now() });
+        onInvalidated?.();
+        return write(input);
+      }
+    };
+  return {
+    source: repository.source.bind(repository),
+    registerSource: retryAfterRepair(repository.registerSource.bind(repository)),
+    requestRecheck: retryAfterRepair(repository.requestRecheck.bind(repository)),
+    claim: retryAfterRepair(repository.claim.bind(repository)),
+    renewLease: retryAfterRepair(repository.renewLease.bind(repository)),
+    commitBatch: retryAfterRepair(repository.commitBatch.bind(repository)),
+    settleWithoutBatch: retryAfterRepair(repository.settleWithoutBatch.bind(repository)),
+    repairReadModel: repair.bind(repository),
+    ...(repository.rollup ? { rollup: repository.rollup.bind(repository) } : {}),
+  };
+}
+
+/**
  * 单实例协调器。`start()` 启动发现与索引循环；`stop()` 先停发现与定时器，
  * 再中止读取并等待在途批次结算。`notifyPersisted` 只排队优先核对，不写事实。
  */
@@ -96,9 +132,9 @@ export class IndexCoordinator {
   #nextDiscoveryAt = 0;
   #discoveryBackoffMs = 0;
   #lastError: string | undefined;
+  #readModelChecked = false;
 
   constructor(options: IndexCoordinatorOptions) {
-    this.#repository = options.repository;
     this.#logSource = options.logSource;
     this.#owner = options.owner ?? `indexer-${process.pid}-${Math.random().toString(36).slice(2)}`;
     this.#now = options.now ?? (() => Date.now());
@@ -110,6 +146,7 @@ export class IndexCoordinator {
     this.#maxBackoffMs = Math.max(this.#baseBackoffMs, options.maxBackoffMs ?? 30_000);
     this.#missingConfirmations = Math.max(1, options.missingConfirmations ?? 3);
     this.#onInvalidated = options.onInvalidated;
+    this.#repository = recoverReadModelWrites(options.repository, this.#now, this.#onInvalidated);
   }
 
   get running(): boolean {
@@ -222,6 +259,10 @@ export class IndexCoordinator {
       while (!this.#abort.signal.aborted) {
         let worked = false;
         try {
+          if (!this.#readModelChecked) {
+            await this.#repairStaleReadModel();
+            this.#readModelChecked = true;
+          }
           const now = this.#now();
           if (now >= this.#nextDiscoveryAt) await this.#discover();
           const next = this.#pickDue();
@@ -246,6 +287,15 @@ export class IndexCoordinator {
         this.#wakeTimer = undefined;
       }
     }
+  }
+
+  async #repairStaleReadModel(): Promise<void> {
+    const { rollup, repairReadModel } = this.#repository;
+    if (typeof rollup !== 'function' || typeof repairReadModel !== 'function') return;
+    const state = await rollup();
+    if (!state.readModelStale) return;
+    await repairReadModel({ now: this.#now() });
+    this.#onInvalidated?.();
   }
 
   #nextWaitMs(): number {
