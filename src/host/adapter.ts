@@ -65,6 +65,11 @@ import {
 } from '../core/projection.js';
 import { buildSnapshot } from '../core/snapshot.js';
 import { isStandingSourceKindOf, standingKeyOf } from '../core/standing-policy.js';
+import { assessSurface } from '../core/assessment.js';
+import { planCandidates } from '../core/candidates.js';
+import { buildCompressionView, emptyCompressionView, type CompressionView } from '../core/viewmodel.js';
+import { compressionViewSchema } from './view-schema.js';
+import type { PluginConfig } from '../config.js';
 import {
   mintCalibrateTokens,
   mintStepTokens,
@@ -77,6 +82,7 @@ import {
   type SnapshotRoute,
   type StepTokens,
   type StrataTransactionKind,
+  type SurfaceBlockId,
 } from '../core/types.js';
 import { PROJECTION_STATE_VERSION, PROJECTION_UNIT_KEY } from './projection-unit.js';
 import { createWarnOnce } from './warn-once.js';
@@ -101,6 +107,16 @@ export type SnapshotResult = Snapshot | (GateResult & { ok: false });
 export function isGateFailure(r: SnapshotResult): r is GateResult & { ok: false } {
   return (r as { ok?: unknown }).ok === false;
 }
+
+/**
+ * 压缩页签按需读取回执：只返回足以渲染的完整视图，或明确状态。
+ * `pending`：重折已结束但原文覆盖仍不足（不把残缺视图标 ready）；
+ * `error`：读取/重建失败，可重试（不把空视图伪装成 ready）。
+ */
+export type CompressionViewReadResult =
+  | { status: 'ready'; view: CompressionView }
+  | { status: 'pending' }
+  | { status: 'error'; code: string; message: string; retryable: boolean };
 
 /** agent 入参的最小结构面（只需 options 供 route 回落；session 供调用方校验）。 */
 export interface AgentLike {
@@ -364,6 +380,28 @@ export function projectionStateSchema() {
 /** 空历史时的共享空捕获面（覆盖真空成立，避免 undefined 误判重建期）。 */
 const EMPTY_ORIGIN_TEXTS: ReadonlyMap<number, string> = new Map();
 
+/**
+ * 投影表面节点 tokens 和（单源）：`#computeStepTokens` 与只读压缩视图的
+ * 快照 stepTokens 共用；逐字出自拆分前 `#computeStepTokens` 内联式。
+ */
+export function surfaceTokensOf(state: ProjectionState): number {
+  return [...iterChunks(state.surfaceChunks)].reduce((sum, n) => sum + n.tokens, 0);
+}
+
+/**
+ * 原文覆盖判定（单源）：history 视图每条 seq 均在捕获 Map 中。
+ * `getOriginTexts` 的 covered 闭包与 `#buildView` 共用；空历史真空成立。
+ */
+export function textsCoverHistory(
+  state: ProjectionState,
+  texts?: ReadonlyMap<number, string>,
+): boolean {
+  for (const n of iterChunks(state.historyChunks)) {
+    if (texts?.has(n.seq) !== true) return false;
+  }
+  return true;
+}
+
 /** route 解析链：requestHeader().config（双非空）> agent.options；双缺失 undefined。 */
 function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | undefined {
   try {
@@ -390,6 +428,8 @@ function resolveRoute(session: Session, agent?: AgentLike): SnapshotRoute | unde
  */
 export class HostAdapter {
   readonly #ctx: Context;
+  /** 冻结归一配置（只读压缩视图候选规划入参；生产由 installStrata 必传，缺省时候选集恒空）。 */
+  readonly #config: PluginConfig | undefined;
   #handle: ProjectionHandle<ProjectionState> | undefined;
   /** apply 折叠期捕获的原文索引（状态对象身份键；随状态链自然回收，易失）。 */
   #originTexts = new WeakMap<ProjectionState, Map<number, string>>();
@@ -397,11 +437,14 @@ export class HostAdapter {
   #healFlight: Promise<void> | undefined;
   /** 是否曾成功注册过（heal 失败后 handle 为空时区分「从未注册」与「待重试注册」）。 */
   #everRegistered = false;
+  /** 最近一次 heal 的注册是否失败（成功注册即清除）；按需读取据此区分 error 与 pending。 */
+  #healFailed = false;
   /** 失败吞没点告警：同键只报一次，如 injectNudge 投递失败。 */
   readonly #warnOnce = createWarnOnce();
 
-  constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>) {
+  constructor(ctx: Context, handle?: ProjectionHandle<ProjectionState>, opts?: { config?: PluginConfig }) {
     this.#ctx = ctx;
+    this.#config = opts?.config;
     this.#handle = handle;
     this.#everRegistered = handle !== undefined;
   }
@@ -418,7 +461,7 @@ export class HostAdapter {
     return (message: unknown) => parseEstimateTokens(meter.estimateMessage(message));
   }
 
-  /** 初始化时注册投影 unit（host-only，无 wire）；重复调用返回既有 handle。 */
+  /** 初始化时注册投影 unit（能力齐备时带只读压缩视图 wire）；重复调用返回既有 handle。 */
   async registerProjectionUnit(): Promise<ProjectionHandle<ProjectionState>> {
     if (this.#handle !== undefined) return this.#handle;
     if (this.#healFlight !== undefined) {
@@ -434,11 +477,34 @@ export class HostAdapter {
     if (registry === undefined || typeof registry.register !== 'function') {
       throw new Error('PROJECTION_REGISTRY_UNAVAILABLE: ctx.sessionProjections.register not available');
     }
+    // 只读压缩视图 wire 能力探测（全仓唯一探测点）：rc.2 的 wire 语义未经
+    // 核（publishView 的 observed 门、summary 缺省、register 对未知字段的
+    // 行为），以 registry 是否具备 onChanged/getProjections 双面判定是否
+    // 附加 wire；缺失则注册无 wire 的 host unit（工具面不受影响，client
+    // 页签走能力缺席占位），绝不靠猜测路径降级。与 runtime 声明互指：
+    // projection-map.d.ts 的 SummaryExcluded 包裹 ⇔ 此处 summary:false。
+    const wireSupported =
+      typeof registry.onChanged === 'function' && typeof registry.getProjections === 'function';
+    if (!wireSupported) {
+      this.#warnOnce(
+        'view-wire-unsupported',
+        new Error('sessionProjections lacks onChanged/getProjections; compression view wire not attached'),
+      );
+    }
     const definition = {
       key: PROJECTION_UNIT_KEY,
       stateVersion: PROJECTION_STATE_VERSION,
       stateSchema: projectionStateSchema(),
       init: (): ProjectionState => emptyProjectionState(),
+      ...(wireSupported
+        ? {
+            wire: {
+              view: (state: ProjectionState): CompressionView => this.#buildView(state),
+              viewSchema: compressionViewSchema,
+              summary: false as const,
+            },
+          }
+        : {}),
       apply: (state: ProjectionState, event: unknown): ProjectionState => {
         const core = translateSessionEvent(event as HostSessionEventLike, this.#estimator);
         const next = applyCoreEvent(state, core);
@@ -462,6 +528,7 @@ export class HostAdapter {
     };
     this.#handle = (await registry.register(definition)) as ProjectionHandle<ProjectionState>;
     this.#everRegistered = true;
+    this.#healFailed = false;
     return this.#handle;
   }
 
@@ -506,8 +573,56 @@ export class HostAdapter {
    * 两意图共用，`getSnapshot` 恒定携带 `stepTokens`（品牌铸造点，adapter 唯一）。
    */
   #computeStepTokens(state: ProjectionState, session: Session): StepTokens {
-    const surfaceTokens = [...iterChunks(state.surfaceChunks)].reduce((sum, n) => sum + n.tokens, 0);
-    return mintStepTokens(surfaceTokens + this.#toolsTokens(session));
+    return mintStepTokens(surfaceTokensOf(state) + this.#toolsTokens(session));
+  }
+
+  /**
+   * 压缩视图纯拼装（快照 + 给定原文 Map + 候选集 + 检查点来源表），不触 heal、
+   * 不吞错。同步 wire 与按需读取共用，保证两个出口同一视图语义。
+   */
+  #assembleView(state: ProjectionState, texts: ReadonlyMap<number, string>): CompressionView {
+    const snapshot = buildSnapshot(state, { stepTokens: mintStepTokens(surfaceTokensOf(state)) });
+    const candidateIds = new Set<SurfaceBlockId>();
+    if (this.#config !== undefined) {
+      const plan = planCandidates(assessSurface(snapshot, this.#config), this.#config);
+      for (const range of plan.listed) {
+        for (const id of range.blockIds) candidateIds.add(id);
+      }
+    }
+    return buildCompressionView({
+      snapshot,
+      texts,
+      candidateIds,
+      checkpointSources: state.checkpointSources,
+    });
+  }
+
+  /**
+   * 同步 wire.view（兼容旧推送面）：仍可能先返回 textsPending 残缺面；
+   * 覆盖不足时延迟出 publishView 同步栈后触发单飞 heal，补齐后由下一次
+   * publish 或「按需读取」接口产出完整面。任何异常回空视图（R6）：
+   * 视图面永不打断宿主步进。页签正文不再消费此推送（以 readCompressionView
+   * 为唯一数据源）。
+   */
+  #buildView(state: ProjectionState): CompressionView {
+    try {
+      const texts = this.#originTexts.get(state) ?? EMPTY_ORIGIN_TEXTS;
+      if (!textsCoverHistory(state, texts)) {
+        // heal 必须延迟出 publishView 的同步栈（2026-12-20 真机「补齐中」
+        // 永不刷新取证）：同步起飞的 dispose() 在 publish 迭代中途释放
+        // 注册，生产时序下 flight 不收敛；延迟一个 microtask 让本帧
+        // publish 先完成。
+        void Promise.resolve()
+          .then(() => this.#heal())
+          .catch(() => {
+            /* 单飞内部已回滚处理；按需读取按覆盖与失败面返回明确状态 */
+          });
+      }
+      return this.#assembleView(state, texts);
+    } catch (err) {
+      this.#warnOnce('view-build-failed', err);
+      return emptyCompressionView();
+    }
   }
 
   /**
@@ -670,12 +785,8 @@ export class HostAdapter {
         return undefined;
       }
     };
-    const covered = (r: { state: ProjectionState; texts: Map<number, string> | undefined }): boolean => {
-      for (const n of iterChunks(r.state.historyChunks)) {
-        if (r.texts?.has(n.seq) !== true) return false;
-      }
-      return true;
-    };
+    const covered = (r: { state: ProjectionState; texts: Map<number, string> | undefined }): boolean =>
+      textsCoverHistory(r.state, r.texts);
     let current = read();
     if (current === undefined) return undefined;
     if (covered(current)) return current.texts ?? EMPTY_ORIGIN_TEXTS;
@@ -683,6 +794,41 @@ export class HostAdapter {
     current = read();
     if (current === undefined) return undefined;
     return covered(current) ? current.texts ?? EMPTY_ORIGIN_TEXTS : undefined;
+  }
+
+  /**
+   * 压缩页签按需读取的唯一数据源：先等待/触发既有单飞 heal，覆盖完整后
+   * 才同步拼装整视图返回 ready；重折成功仍无覆盖返回 pending；重建/读取
+   * 失败返回结构化 error，绝不返回残缺帧冒充就绪。路由 handler 负责把
+   * 该结果编码成 HTTP 响应。
+   */
+  async readCompressionView(session: Session): Promise<CompressionViewReadResult> {
+    try {
+      const texts = await this.getOriginTexts(session);
+      if (texts === undefined) {
+        return this.#healFailed
+          ? {
+              status: 'error',
+              code: 'VIEW_REBUILD_FAILED',
+              message: '压缩视图重建失败，请重试',
+              retryable: true,
+            }
+          : { status: 'pending' };
+      }
+      const handle = this.#handle;
+      if (handle === undefined) return { status: 'pending' };
+      const state = handle.stateOf(session) as ProjectionState;
+      if (!textsCoverHistory(state, texts)) return { status: 'pending' };
+      return { status: 'ready', view: this.#assembleView(state, texts) };
+    } catch (err) {
+      this.#warnOnce('view-read-failed', err);
+      return {
+        status: 'error',
+        code: 'VIEW_READ_FAILED',
+        message: '压缩视图读取失败，请重试',
+        retryable: true,
+      };
+    }
   }
 
   /**
@@ -702,7 +848,9 @@ export class HostAdapter {
       this.#handle = undefined;
       try {
         await (old as any)?.dispose?.();
-      } catch { /* 释放失败：见上注，覆盖复检 fail-closed */ }
+      } catch {
+        // 释放失败：见上注，覆盖复检 fail-closed
+      }
       try {
         this.#handle = await this.#registerFresh();
       } catch {
@@ -710,6 +858,7 @@ export class HostAdapter {
         // 仍经原 Registration 折叠），快照面不受损；本次覆盖复检必不过
         // fail-closed，下次调用重试 heal
         this.#handle = old;
+        this.#healFailed = true;
       }
     })();
     this.#healFlight = flight;

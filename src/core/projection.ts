@@ -123,7 +123,7 @@ export interface ProjectionState {
   compressCompleted: number;
   /** 原生 compress 成功落盘累计。 */
   nativeCompressCompleted: number;
-  /** 成功事务台账（append 序，有界保留最近 MAX_RETAINED_TRANSACTIONS 条）。 */
+  /** 成功事务台账（append 序，全量保留不截断——只读压缩视图累计净省按全量行现算）。 */
   compressTransactions: CompressTransactionRecord[];
   /**
    * 当前 surface 上、由 retire 事务落盘的检查点节点 seq 集合（append 序去重）：
@@ -138,9 +138,6 @@ export interface ProjectionState {
    */
   toolCalls: Record<string, number>;
 }
-
-/** 成功事务台账保留上限（status 只读最近数；防状态无限增长）。 */
-export const MAX_RETAINED_TRANSACTIONS = 50;
 
 /** 节点分块表 chunk 上限（写死 256，无配置项）。 */
 export const CHUNK_MAX = 256;
@@ -430,10 +427,7 @@ export function applyCoreEvent(state: ProjectionState, e: CoreEvent): Projection
           endSeq: e.seq,
         },
       ];
-      draft.compressTransactions =
-        txList.length > MAX_RETAINED_TRANSACTIONS
-          ? txList.slice(txList.length - MAX_RETAINED_TRANSACTIONS)
-          : txList;
+      draft.compressTransactions = txList;
     }
   } else if (e.type === 'session/end-seed') {
     // 锁底截断：未结算 summary 一并作废（fork/seed 继承的旧事务不计完成）

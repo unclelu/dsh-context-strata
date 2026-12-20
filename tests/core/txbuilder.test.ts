@@ -31,6 +31,7 @@ import {
   buildTransactions,
   formatHistoryRefs,
   historyIdsForSpan,
+  meterTransaction,
   stripRetrievalIndexSuffix,
   type LifecycleTxItem,
   type TransactionPayload,
@@ -563,5 +564,39 @@ describe('buildLifecycleTransactions（单块四连与倒序落盘）', () => {
     expect((err as TxBuildError).code).toBe('INVALID_RANGE');
     expect((err as TxBuildError).retryable).toBe(true);
     expect(calls()).toBe(0);
+  });
+});
+
+/**
+ * 计量三数单一公式点（只读压缩视图同源要求）：落盘侧与视图侧共用，
+ * 同一 gross 数值 + 同一摘要文本必产出逐字一致的三数。
+ */
+describe('meterTransaction — 计量单实现', () => {
+  it('正数净省：gross 原样、summary 按 ceil(len/4)、net=gross−summary', () => {
+    expect(meterTransaction(1000, 'x'.repeat(40))).toEqual({
+      grossTokens: 1000,
+      summaryTokens: 10,
+      netTokens: 990,
+    });
+  });
+
+  it('负净省不钳位：摘要长于源时 net 为负', () => {
+    const r = meterTransaction(10, 'x'.repeat(400));
+    expect(r.grossTokens).toBe(10);
+    expect(r.summaryTokens).toBe(100);
+    expect(r.netTokens).toBe(-90);
+  });
+
+  it('非有限 gross 归零（与块 fold 防御同口径）', () => {
+    expect(meterTransaction(NaN, 'xxxx')).toEqual({
+      grossTokens: 0,
+      summaryTokens: 1,
+      netTokens: -1,
+    });
+    expect(meterTransaction(Infinity, '').grossTokens).toBe(0);
+  });
+
+  it('空摘要文本 summary=0', () => {
+    expect(meterTransaction(5, '')).toEqual({ grossTokens: 5, summaryTokens: 0, netTokens: 5 });
   });
 });

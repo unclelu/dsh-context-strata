@@ -38,6 +38,7 @@ import {
 } from './host/anchor-store.js';
 import { STRATA_NUDGE_SOURCE } from './host/sources.js';
 import { createWarnOnce } from './host/warn-once.js';
+import { registerCompressionViewRoute } from './host/view-route.js';
 import { createStrataSection } from './prompt/section.js';
 import { resolvePromptLocale } from './prompt/text.js';
 import { SessionRuntimeStore } from './runtime.js';
@@ -63,7 +64,9 @@ export async function installStrata(
 ): Promise<StrataInstallation> {
   // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
   const config: PluginConfig = Object.freeze(normalizePluginConfig(rawConfig ?? {}));
-  const adapter = new HostAdapter(ctx);
+  // config 注入（只读压缩视图候选规划同源）：与本函数冻结归一配置同值，
+  // adapter 侧缺省时候选集恒空（仅测试接缝），生产路径必传。
+  const adapter = new HostAdapter(ctx, undefined, { config });
   await adapter.registerProjectionUnit();
   const store = new SessionRuntimeStore();
   // 锚定状态持久化（可选服务；缺失时 AnchorStore 内部降级为易失）
@@ -71,6 +74,12 @@ export async function installStrata(
   // 失败吞没点告警：调度主体/投递失败同键只报一次，不再静默无痕。
   const warnOnce = createWarnOnce();
   const cleanups: Array<() => unknown> = [];
+
+  // 压缩页签按需读取：插件自有精确只读路由（owner-only 由宿主鉴权）。
+  // 能力缺失的可选探测让直调 installStrata 的工具面测试无 connection 也可装配；
+  // 真实插件由 ContextStrata.inject 保证 sessions/connection 在场。
+  const offViewRoute = registerCompressionViewRoute(ctx, adapter);
+  if (offViewRoute !== undefined) cleanups.push(offViewRoute);
 
   // 会话销毁回收易失态：session/disposed 的 payload 为 Session
   // 对象（dsh-session 事件声明 + emitDisposed callbackArgs=[session]，与投影
@@ -366,7 +375,7 @@ export async function installStrata(
       if (disposed) return;
       disposed = true;
       for (const fn of cleanups.splice(0)) {
-        try { fn(); } catch { /* 清理失败不阻断其余清理 */ }
+        try { await fn(); } catch { /* 清理失败不阻断其余清理 */ }
       }
       try {
         await anchorStore.close();
@@ -382,10 +391,11 @@ export async function installStrata(
 /** 真实插件类：装配委托 installStrata，初始化等待投影 unit 注册完成。 */
 export class ContextStrata extends Service {
   // inject 必须覆盖装配与适配器经 ctx 属性访问的全部服务面（投影注册表、静态
-  // section、工具注册面、计量器、agent 注册表）：Cordis 对未声明 inject 的服务
-  // 属性访问直接抛错（link 安装实测：cannot get property "systemPrompt" without
-  // inject），直调 installStrata 的测试面不经此门、测不出该问题。
-  static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents'];
+  // section、工具注册面、计量器、agent 注册表、会话注册表、Connection Fetch）：
+  // Cordis 对未声明 inject 的服务属性访问直接抛错（link 安装实测：cannot get
+  // property "systemPrompt" without inject），直调 installStrata 的测试面不经
+  // 此门、测不出该问题。
+  static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents', 'sessions', 'connection'];
 
   #installation: Promise<StrataInstallation> | undefined;
 

@@ -23,7 +23,8 @@
  *   tests/host-contract/retrieval-index-contract.test.ts 证实。
  *   `historyBlockIds` = 快照桥对 span 的并集（history 序、去重精确集合）；
  *   桥无条目 → 空集 → 不附索引行、事务照常落盘（fail-open 于索引）。
- * - 计量：`shadowedTokenCount` = span 块 tokens 和（gross 口径）；
+ * - 计量：三数只经 `meterTransaction` 单一公式点（与只读压缩视图逐笔同源）；
+ *   `shadowedTokenCount` = span 块 tokens 和（gross 口径）；
  *   `summaryTokens` = 核心 `estimateNodeTokens(检查点实际文本)`（含索引行，
  *   ceil(len/4) 占位口径，真宿主计量在 adapter 侧，纯层不可得，实现局限登记；
  *   摘要成色门只判模型入参摘要，与计量刻意不同源）；`net = gross − summaryTokens`
@@ -42,6 +43,25 @@ import type {
   SurfaceBlock,
   SurfaceBlockId,
 } from './types.js';
+
+/** 逐笔计量三数（落盘回执与只读压缩视图同源共用的唯一公式点）。 */
+export interface MeteredTransaction {
+  grossTokens: number;
+  summaryTokens: number;
+  netTokens: number;
+}
+
+/**
+ * 计量三数单一公式：`net = gross − summary` 不钳位（摘要长于源时为负）。
+ * gross 非有限归零（与块 fold 防御同口径）；summary = `estimateNodeTokens(现行文本)`。
+ * 入参 gross 由调用方求得（落盘侧 = span 块 fold 和；视图侧 = 块齐求和或
+ * 台账回退值），本函数不关心块集来源，只锁公式——同 gross + 同文本两路必同三数。
+ */
+export function meterTransaction(grossTokens: number, summaryText: string): MeteredTransaction {
+  const gross = Number.isFinite(grossTokens) ? grossTokens : 0;
+  const summaryTokens = estimateNodeTokens(summaryText);
+  return { grossTokens: gross, summaryTokens, netTokens: gross - summaryTokens };
+}
 
 /** 纯文本内容块（四连载荷的文本单元；宿主消息组装在入口层，宿主类型只在入口/适配边界构造）。 */
 export interface TextContentBlock {
@@ -333,7 +353,7 @@ export function buildTransactions(
     const historyBlockIds = historyIdsForSpan(snapshot, blocks);
     const refsText = formatHistoryRefs(historyBlockIds);
     const checkpointText = appendRetrievalIndex(summaryText, refsText);
-    const summaryTokens = estimateNodeTokens(checkpointText);
+    const metered = meterTransaction(grossTokens, checkpointText);
 
     return {
       rangeIndex,
@@ -342,10 +362,10 @@ export function buildTransactions(
       fromBlock: range.fromBlock,
       toBlock: range.toBlock,
       shadowedSeqs: [...shadowedSeqs],
-      shadowedTokenCount: grossTokens,
-      grossTokens,
-      summaryTokens,
-      netTokens: grossTokens - summaryTokens,
+      shadowedTokenCount: metered.grossTokens,
+      grossTokens: metered.grossTokens,
+      summaryTokens: metered.summaryTokens,
+      netTokens: metered.netTokens,
       historyBlockIds: [...historyBlockIds],
       provider: route.provider,
       model: route.model,

@@ -18,6 +18,8 @@ import {
   projectionUnitDefinition,
   serializeProjectionState,
 } from '../../src/host/projection-unit.js';
+import { buildSnapshot } from '../../src/core/snapshot.js';
+import { mintStepTokens } from '../../src/core/types.js';
 import {
   makeAssistant,
   makeCheckpoint,
@@ -671,6 +673,42 @@ describe('Retired checkpoint set & ledger kind', () => {
       ...tx('native-42', 3),
     ]);
     expect(native.compressTransactions[0]).toMatchObject({ origin: 'native', kind: 'compress' });
+  });
+});
+
+describe('台账全量保留（无截断上限）', () => {
+  it('超过 50 笔完成事务时最早行仍在台账且进快照（累计不失真前提）', () => {
+    const summaryEvent = (seq: number, compactionId: string, shadowedSeqs: number[]) => ({
+      seq,
+      type: 'compaction/summary' as const,
+      compactionId,
+      shadowedSeqs,
+      shadowedTokenCount: 10,
+      text: '',
+    });
+    const N = 60;
+    const events: unknown[] = [makeSystem(0, 'sys!!!'), makeUser(1, 'u1'), makeAssistant(2, 'a1')];
+    for (let i = 0; i < N; i++) {
+      // 每笔事务影射各自的新 user 节点（重复 replace 同一 span 会触发锚点抛错）
+      const base = 3 + i * 5;
+      const id = `strata:bulk${i}-rand`;
+      events.push(
+        makeUser(base, `u-bulk-${i}`),
+        makeCompactionStart(base + 1, id, 0),
+        summaryEvent(base + 2, id, [base]),
+        makeReplaceCheckpoint(base + 3, id, [base], 'summary text'),
+        makeCompactionEnd(base + 4, id, 0),
+      );
+    }
+    const folded = reduceEvents(events as never[]);
+    expect(folded.compressTransactions).toHaveLength(N);
+    expect(folded.compressTransactions[0].compactionId).toBe('strata:bulk0-rand');
+    expect(folded.compressTransactions[N - 1].compactionId).toBe(`strata:bulk${N - 1}-rand`);
+    expect(folded.compressCompleted).toBe(N);
+
+    const snap = buildSnapshot(folded, { stepTokens: mintStepTokens(0) });
+    expect(snap.compressTransactions).toHaveLength(N);
+    expect(snap.compressTransactions[0].compactionId).toBe('strata:bulk0-rand');
   });
 });
 
