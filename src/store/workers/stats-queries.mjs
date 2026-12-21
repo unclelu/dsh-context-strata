@@ -86,6 +86,12 @@ function versionsFromText(text) {
   return parsed;
 }
 
+function snapshotText(value, label) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new Error(`${label} is not text`);
+  return value;
+}
+
 function sessionFromRow(row) {
   return {
     sessionId: row.session_id,
@@ -97,6 +103,9 @@ function sessionFromRow(row) {
     netSum: nullableChecked(row.net_sum, 'session netSum'),
     lastCompletedAt: nullableChecked(row.last_completed_at, 'session lastCompletedAt'),
     meterVersions: versionsFromText(row.meter_versions),
+    displayName: snapshotText(row.display_name, 'displayName'),
+    displayKind: snapshotText(row.display_kind, 'displayKind'),
+    displayParentSessionId: snapshotText(row.display_parent_session_id, 'displayParentSessionId'),
   };
 }
 

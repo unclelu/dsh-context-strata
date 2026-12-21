@@ -91,7 +91,7 @@ describe('corrupt store recovery', () => {
     expect(readFileSync(dbPath).subarray(0, 16).toString('utf8')).toBe('SQLite format 3\0');
     expect(readFileSync(dbPath).equals(original.main)).toBe(false);
     const info = await first.store.read<{ userVersion: number; tables: string[] }>({ op: 'diagnostics' });
-    expect(info.userVersion).toBe(3);
+    expect(info.userVersion).toBe(4);
     expect(info.tables).toEqual(expect.arrayContaining(['anchor_state', 'anchor_import_staging']));
 
     // Closing and opening again is an ordinary open: no new diagnostics, no recovery.

@@ -37,17 +37,29 @@ type ResolvedIdentity = {
   readonly parentSessionId: string | null;
 };
 
+export type TitleSnapshotRecorder = (
+  sessionId: string,
+  identity: { sessionKind: 'session' | 'subagent'; name: string; parentSessionId: string | null },
+) => void | Promise<void>;
+
 export type StatsReadServiceOptions = {
   /** Wall clock used only for observedAt; stored timestamps are untouched. */
   now?: () => number;
-  /** Optional bounded directory lookup. Its result is never persisted. */
+  /** Optional bounded directory lookup. Live results backfill missing snapshots. */
   resolveSessionName?: SessionNameResolver;
   /**
    * Optional bounded display-identity lookup (title or subagent label plus
-   * the direct parent). Its result is never persisted. When present it takes
-   * precedence over resolveSessionName.
+   * the direct parent). When present it takes precedence over
+   * resolveSessionName. Live identity wins over the stored snapshot; a
+   * differing live identity is written back via recordTitleSnapshot.
    */
   resolveSessionIdentity?: SessionIdentityResolver;
+  /**
+   * Optional best-effort snapshot write-back (read-repair). Called
+   * fire-and-forget when a live identity is missing from, or differs from,
+   * the stored snapshot; failures never affect the read being served.
+   */
+  recordTitleSnapshot?: TitleSnapshotRecorder;
   /** Whole name-enrichment budget, clamped to 1..1000 ms. Defaults to 200 ms. */
   nameTimeoutMs?: number;
   /** On-demand checkpoint text from host logs; absent means unsupported. */
@@ -99,6 +111,7 @@ export class StatsReadService {
   readonly #now: () => number;
   readonly #resolveSessionName: SessionNameResolver | undefined;
   readonly #resolveSessionIdentity: SessionIdentityResolver | undefined;
+  readonly #recordTitleSnapshot: TitleSnapshotRecorder | undefined;
   readonly #nameTimeoutMs: number;
   readonly #resolveSummary: SummaryResolver | undefined;
 
@@ -107,6 +120,7 @@ export class StatsReadService {
     this.#now = options.now ?? (() => Date.now());
     this.#resolveSessionName = options.resolveSessionName;
     this.#resolveSessionIdentity = options.resolveSessionIdentity;
+    this.#recordTitleSnapshot = options.recordTitleSnapshot;
     this.#nameTimeoutMs = Math.max(1, Math.min(options.nameTimeoutMs ?? 200, 1000));
     this.#resolveSummary = options.resolveSummary;
   }
@@ -236,7 +250,7 @@ export class StatsReadService {
       });
     }
     const dataVersion = this.#dataVersion(raw.revision);
-    const identities = await this.#resolveIdentities(raw.sessions.map((session) => session.sessionId));
+    const identities = await this.#resolveIdentities(raw.sessions);
     throwIfAborted(signal);
     const sessions = raw.sessions.map((session) => this.#sessionWire(session, identities));
     const last = raw.sessions.at(-1);
@@ -297,7 +311,7 @@ export class StatsReadService {
     if (decoded && decoded.dv !== dataVersion) {
       return this.#error('cursor-invalid', 'data changed since this cursor was issued');
     }
-    const identities = await this.#resolveIdentities(raw.sessions.map((session) => session.sessionId));
+    const identities = await this.#resolveIdentities(raw.sessions);
     throwIfAborted(signal);
     const sessions = raw.sessions.map((session) => this.#sessionWire(session, identities));
     const last = raw.sessions.at(-1);
@@ -473,17 +487,33 @@ export class StatsReadService {
   }
 
   /**
-   * Best-effort enrichment of only the rows already returned. Exceptions and
-   * the whole timeout budget degrade to missing display metadata, never
-   * missing numbers. Parent labels share the same budget as primary rows.
+   * Best-effort enrichment of only the rows already returned. Stored title
+   * snapshots seed the map so deleted sessions keep their titles; live
+   * resolution overlays fresh values and read-repairs stale snapshots.
+   * Exceptions and the whole timeout budget degrade to missing display
+   * metadata, never missing numbers. Parent labels share the same budget.
    */
-  async #resolveIdentities(sessionIds: string[]): Promise<Map<string, ResolvedIdentity>> {
+  async #resolveIdentities(sessions: StatsSessionRecord[]): Promise<Map<string, ResolvedIdentity>> {
     const identities = new Map<string, ResolvedIdentity>();
-    if (sessionIds.length === 0) return identities;
+    if (sessions.length === 0) return identities;
+    const snapshots = new Map<string, ResolvedIdentity>();
+    for (const session of sessions) {
+      if (session.displayName !== null
+        && (session.displayKind === 'session' || session.displayKind === 'subagent')) {
+        const snapshot: ResolvedIdentity = {
+          sessionKind: session.displayKind,
+          name: session.displayName,
+          parentSessionId: session.displayKind === 'subagent' ? session.displayParentSessionId : null,
+        };
+        snapshots.set(session.sessionId, snapshot);
+        identities.set(session.sessionId, snapshot);
+      }
+    }
     const deadline = Date.now() + this.#nameTimeoutMs;
     const identityResolver = this.#resolveSessionIdentity;
     const nameResolver = this.#resolveSessionName;
     if (identityResolver === undefined && nameResolver === undefined) return identities;
+    const sessionIds = sessions.map((session) => session.sessionId);
 
     const lookup = async (id: string): Promise<ResolvedIdentity | null> => {
       if (identityResolver !== undefined) {
@@ -517,7 +547,8 @@ export class StatsReadService {
               Promise.resolve().then(() => lookup(id)),
               new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), remaining); }),
             ]);
-            if (value !== null) identities.set(id, value);
+            // A nameless live result never clobbers a stored snapshot name.
+            if (value !== null && !(value.name === null && snapshots.has(id))) identities.set(id, value);
           } catch { /* a failed lookup keeps the row, only its display metadata is absent */ } finally {
             if (timer !== undefined) clearTimeout(timer);
           }
@@ -531,6 +562,27 @@ export class StatsReadService {
       .map((identity) => identity.parentSessionId!)
       .filter((id) => !identities.has(id)))];
     if (parents.length > 0) await resolveWithinBudget(parents, deadline);
+    // Read-repair: a fresh live identity that differs from the stored
+    // snapshot (or fills a missing one) is written back best-effort. When
+    // live resolution found nothing, identities holds the seed itself and
+    // the equality check below skips it.
+    const recorder = this.#recordTitleSnapshot;
+    if (identityResolver !== undefined && recorder !== undefined) {
+      for (const id of sessionIds) {
+        const live = identities.get(id);
+        if (!live || live.name === null) continue;
+        const snapshot = snapshots.get(id);
+        if (snapshot !== undefined
+          && snapshot.sessionKind === live.sessionKind
+          && snapshot.name === live.name
+          && snapshot.parentSessionId === live.parentSessionId) continue;
+        try {
+          void Promise.resolve(recorder(id, {
+            sessionKind: live.sessionKind, name: live.name, parentSessionId: live.parentSessionId,
+          })).catch(() => undefined);
+        } catch { /* snapshot write-back never affects this read */ }
+      }
+    }
     return identities;
   }
 }

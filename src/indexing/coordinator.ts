@@ -4,7 +4,7 @@
  */
 import { PermanentLogError, COMPRESSION_INDEXER_VERSION } from '../core/compression-log.js';
 import type { FactCandidate, OpenCompaction } from '../core/compression-log.js';
-import type { IndexRepository, ClaimedLease, SourceRecord, SourceOutcome, SourceStatus } from '../store/index-repository.js';
+import type { IndexRepository, ClaimedLease, SourceRecord, SourceOutcome, SourceStatus, TitleSnapshot } from '../store/index-repository.js';
 import { isStoreFailure } from '../store/worker-protocol.js';
 import type { SessionLogPersistence, SessionLogHandle, SessionLogSnapshot } from '../host/session-log-source.js';
 import { LogSourceError, classifySessionLogError, sessionLogIdentity } from '../host/session-log-source.js';
@@ -34,7 +34,20 @@ export type IndexCoordinatorOptions = {
   missingConfirmations?: number;
   /** 失效提示回调；只表示读模型 revision 可能变化，不携带事实。 */
   onInvalidated?: () => void;
+  /**
+   * Optional display-identity resolver. When a committed batch carries at
+   * least one new fact, the resolved identity is snapshotted into the same
+   * store transaction so deleting the session log later cannot blank the
+   * statistics titles. Resolution failure never blocks indexing.
+   */
+  resolveSessionIdentity?: SessionIdentityResolver;
 };
+
+export type SessionIdentityResolver = (sessionId: string) => Promise<{
+  sessionKind: 'session' | 'subagent';
+  name: string;
+  parentSessionId: string | null;
+} | null>;
 
 type CandidateResult = {
   abandoned?: boolean;
@@ -116,6 +129,7 @@ export class IndexCoordinator {
   readonly #maxBackoffMs: number;
   readonly #missingConfirmations: number;
   readonly #onInvalidated: (() => void) | undefined;
+  readonly #resolveSessionIdentity: SessionIdentityResolver | undefined;
 
   readonly #abort = new AbortController();
   readonly #due = new Set<string>();
@@ -146,6 +160,7 @@ export class IndexCoordinator {
     this.#maxBackoffMs = Math.max(this.#baseBackoffMs, options.maxBackoffMs ?? 30_000);
     this.#missingConfirmations = Math.max(1, options.missingConfirmations ?? 3);
     this.#onInvalidated = options.onInvalidated;
+    this.#resolveSessionIdentity = options.resolveSessionIdentity;
     this.#repository = recoverReadModelWrites(options.repository, this.#now, this.#onInvalidated);
   }
 
@@ -572,6 +587,27 @@ export class IndexCoordinator {
     return { status };
   }
 
+  /** Best-effort display snapshot; any resolver trouble simply skips it. */
+  async #captureTitleSnapshot(sessionId: string): Promise<TitleSnapshot | undefined> {
+    if (!this.#resolveSessionIdentity) return undefined;
+    let identity: Awaited<ReturnType<SessionIdentityResolver>>;
+    try {
+      identity = await this.#resolveSessionIdentity(sessionId);
+    } catch {
+      return undefined;
+    }
+    if (!identity || typeof identity.name !== 'string' || identity.name.length === 0) return undefined;
+    if (identity.sessionKind === 'session') {
+      return identity.parentSessionId === null
+        ? { name: identity.name, sessionKind: 'session', parentSessionId: null }
+        : undefined;
+    }
+    if (identity.sessionKind === 'subagent' && typeof identity.parentSessionId === 'string' && identity.parentSessionId.length > 0) {
+      return { name: identity.name, sessionKind: 'subagent', parentSessionId: identity.parentSessionId };
+    }
+    return undefined;
+  }
+
   async #commitAppend(
     lease: ClaimedLease,
     identity: string,
@@ -586,6 +622,7 @@ export class IndexCoordinator {
     this.#checkAbort();
     await this.#renewIfNeeded(lease);
     this.#checkAbort();
+    const titleSnapshot = facts.length > 0 ? await this.#captureTitleSnapshot(lease.sessionId) : undefined;
     await this.#repository.commitBatch({
       lease: { sessionId: lease.sessionId, owner: lease.owner, epoch: lease.epoch },
       now: this.#now(),
@@ -599,6 +636,7 @@ export class IndexCoordinator {
       facts: [...facts],
       open: [...open],
       outcome: { status },
+      ...(titleSnapshot ? { titleSnapshot } : {}),
     });
   }
 
@@ -631,6 +669,7 @@ export class IndexCoordinator {
     this.#checkAbort();
     await this.#renewIfNeeded(lease);
     this.#checkAbort();
+    const titleSnapshot = facts.length > 0 ? await this.#captureTitleSnapshot(lease.sessionId) : undefined;
     await this.#repository.commitBatch({
       lease: { sessionId: lease.sessionId, owner: lease.owner, epoch: lease.epoch },
       now: this.#now(),
@@ -644,6 +683,7 @@ export class IndexCoordinator {
       facts,
       open: [...open],
       outcome: { status: 'ready' },
+      ...(titleSnapshot ? { titleSnapshot } : {}),
     });
     return { status: 'ready' };
   }

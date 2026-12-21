@@ -147,6 +147,8 @@ export async function installStrata(
     && typeof persistence.list === 'function'
     && typeof persistence.stat === 'function'
     && typeof persistence.open === 'function';
+  const indexRepository = storeClient !== undefined ? new IndexRepository(storeClient) : undefined;
+  const resolveLiveIdentity = createSessionIdentityResolver(ctx);
   const offStatsRoutes = await registerStatsRoutes(ctx, {
     reader: new StatsReadService(
       storeClient ?? {
@@ -155,7 +157,14 @@ export async function installStrata(
         })),
       },
       {
-        resolveSessionIdentity: createSessionIdentityResolver(ctx),
+        resolveSessionIdentity: resolveLiveIdentity,
+        // Read-repair: live identity wins; stale or missing snapshots are
+        // written back best-effort so titles survive session-log deletion.
+        ...(indexRepository !== undefined ? {
+          recordTitleSnapshot: async (sessionId: string, identity) => {
+            await indexRepository.recordTitleSnapshot({ sessionId, ...identity });
+          },
+        } : {}),
         ...(hasPersistencePort ? { resolveSummary: createSummaryResolver(persistence!) } : {}),
       },
     ),
@@ -171,9 +180,17 @@ export async function installStrata(
   if (storeClient !== undefined && hasPersistencePort) {
     try {
       indexCoordinator = new IndexCoordinator({
-        repository: new IndexRepository(storeClient),
+        repository: indexRepository!,
         logSource: createSessionLogSource(persistence!),
         onInvalidated: () => { statsEvents.invalidate(); },
+        // Snapshot the display identity into the same transaction as new
+        // facts, so a later session-log deletion cannot blank the title.
+        resolveSessionIdentity: async (sessionId) => {
+          const identity = await resolveLiveIdentity(sessionId);
+          return identity !== null && identity.name !== null
+            ? { sessionKind: identity.sessionKind, name: identity.name, parentSessionId: identity.parentSessionId }
+            : null;
+        },
       });
     } catch (error) {
       warnOnce('index.setup', error);

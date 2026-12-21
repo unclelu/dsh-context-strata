@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS anchor_state (
@@ -133,6 +133,17 @@ AFTER UPDATE ON store_rollup
 BEGIN
   UPDATE store_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'stats_revision';
 END;
+`;
+
+/**
+ * v4: display-name snapshot on each session_stats row (name, kind, parent
+ * reference). Captured at index time so deleting a session log cannot blank
+ * the statistics board titles; display-only, never a source of facts.
+ */
+export const SCHEMA_V4 = `
+ALTER TABLE session_stats ADD COLUMN display_name TEXT;
+ALTER TABLE session_stats ADD COLUMN display_kind TEXT CHECK (display_kind IN ('session', 'subagent'));
+ALTER TABLE session_stats ADD COLUMN display_parent_session_id TEXT;
 `;
 
 export function classifySqliteError(error) {

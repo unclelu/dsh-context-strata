@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { SCHEMA_VERSION, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, classifySqliteError } from './schema.mjs';
+import { SCHEMA_VERSION, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, classifySqliteError } from './schema.mjs';
 import { handleIndexRequest } from './index-transactions.mjs';
 import { handleStatsRequest } from './stats-queries.mjs';
 import { handleAnchorRequest } from './anchor-transactions.mjs';
@@ -80,6 +80,7 @@ try {
         if (current === 0) db.exec(SCHEMA_V1);
         if (current < 2) db.exec(SCHEMA_V2);
         if (current < 3) db.exec(SCHEMA_V3);
+        if (current < 4) db.exec(SCHEMA_V4);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         db.exec('COMMIT');
       } catch (error) {

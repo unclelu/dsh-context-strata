@@ -227,17 +227,46 @@ function sameVersions(a, b) {
   return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-function writeStats(db, sessionId, stats) {
+function validateTitleSnapshot(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object') throw invalid('titleSnapshot must be an object');
+  const { name, sessionKind, parentSessionId } = value;
+  if (typeof name !== 'string' || name.length === 0 || name.length > 2048 || name.includes('\0')) {
+    throw invalid('titleSnapshot.name must be a non-empty string of at most 2048 characters without NUL');
+  }
+  if (sessionKind !== 'session' && sessionKind !== 'subagent') {
+    throw invalid('titleSnapshot.sessionKind must be session or subagent');
+  }
+  if (sessionKind === 'session') {
+    if (parentSessionId !== null && parentSessionId !== undefined) {
+      throw invalid('titleSnapshot.parentSessionId must be null for a session');
+    }
+    return { name, sessionKind, parentSessionId: null };
+  }
+  if (typeof parentSessionId !== 'string' || parentSessionId.length === 0 || parentSessionId.length > 512 || parentSessionId.includes('\0')) {
+    throw invalid('titleSnapshot.parentSessionId must be a non-empty string of at most 512 characters without NUL for a subagent');
+  }
+  return { name, sessionKind, parentSessionId };
+}
+
+function writeStats(db, sessionId, stats, titleSnapshot = null) {
+  // A null snapshot on conflict keeps the stored display columns (COALESCE);
+  // a provided snapshot overwrites them (later write wins).
   db.prepare(`INSERT INTO session_stats
-    (session_id, compress_count, computable_count, incomplete_count, gross_sum, summary_sum, net_sum, last_completed_at, meter_versions)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (session_id, compress_count, computable_count, incomplete_count, gross_sum, summary_sum, net_sum, last_completed_at, meter_versions,
+     display_name, display_kind, display_parent_session_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id) DO UPDATE SET
       compress_count=excluded.compress_count, computable_count=excluded.computable_count,
       incomplete_count=excluded.incomplete_count, gross_sum=excluded.gross_sum,
       summary_sum=excluded.summary_sum, net_sum=excluded.net_sum,
-      last_completed_at=excluded.last_completed_at, meter_versions=excluded.meter_versions`)
+      last_completed_at=excluded.last_completed_at, meter_versions=excluded.meter_versions,
+      display_name=COALESCE(excluded.display_name, session_stats.display_name),
+      display_kind=COALESCE(excluded.display_kind, session_stats.display_kind),
+      display_parent_session_id=COALESCE(excluded.display_parent_session_id, session_stats.display_parent_session_id)`)
     .run(sessionId, stats.compressCount, stats.computableCount, stats.incompleteCount,
-      stats.grossSum, stats.summarySum, stats.netSum, stats.lastCompletedAt, JSON.stringify(stats.meterVersions));
+      stats.grossSum, stats.summarySum, stats.netSum, stats.lastCompletedAt, JSON.stringify(stats.meterVersions),
+      titleSnapshot?.name ?? null, titleSnapshot?.sessionKind ?? null, titleSnapshot?.parentSessionId ?? null);
 }
 
 function deleteStats(db, sessionId) {
@@ -598,6 +627,7 @@ function handleCommit(db, request) {
   if (new Set(open.map((entry) => entry.compactionId)).size !== open.length) throw invalid('a batch cannot contain duplicate open ids');
   if (targetSeq !== null && coveredSeq > targetSeq) throw invalid('coveredSeq cannot exceed targetSeq');
   const outcome = normalizeOutcome(request.outcome, coveredSeq, targetSeq);
+  const titleSnapshot = validateTitleSnapshot(request.titleSnapshot);
   if (mode === 'append') {
     if (logIdentity !== baseline.logIdentity
       || (baseline.indexerVersion !== 0 && indexerVersion !== baseline.indexerVersion)) {
@@ -666,7 +696,7 @@ function handleCommit(db, request) {
         WHERE session_id=?`).run(logIdentity, targetSeq, coveredSeq, readOffset, indexerVersion, now, lease.sessionId);
       const updatedRow = readSource(db, lease.sessionId);
       updateSourceOutcome(db, updatedRow, outcome, lease, now);
-      writeStats(db, lease.sessionId, expectedSession);
+      writeStats(db, lease.sessionId, expectedSession, titleSnapshot);
       const expectedRollup = applyExpectedRollup(db, oldRollup, oldSession, expectedSession, 'indexing', outcome.status, now, lease.sessionId);
       writeRollup(db, expectedRollup, now);
       return {
@@ -721,12 +751,20 @@ function handleRepair(db, request) {
     const sessions = db.prepare(`SELECT session_id FROM source_session
       UNION SELECT DISTINCT session_id FROM compaction_fact
       ORDER BY session_id`).all();
+    // Title snapshots are display-only captured state, not derivable from
+    // facts; carry them across the rebuild so repair never blanks titles.
+    const snapshots = new Map(db.prepare(
+      'SELECT session_id, display_name, display_kind, display_parent_session_id FROM session_stats').all()
+      .filter((row) => row.display_name !== null)
+      .map((row) => [row.session_id, {
+        name: row.display_name, sessionKind: row.display_kind, parentSessionId: row.display_parent_session_id,
+      }]));
     db.prepare('DELETE FROM session_stats').run();
     let facts = 0;
     for (const { session_id: sessionId } of sessions) {
       const rows = readFacts(db, sessionId);
       facts += rows.length;
-      writeStats(db, sessionId, contributionOfFacts(rows));
+      writeStats(db, sessionId, contributionOfFacts(rows), snapshots.get(sessionId) ?? null);
     }
     const old = readRollup(db);
     const counts = statusCounts(db);
@@ -737,10 +775,24 @@ function handleRepair(db, request) {
   });
 }
 
+function handleRecordTitleSnapshot(db, request) {
+  const sessionId = text(request.sessionId, 'sessionId');
+  const snapshot = validateTitleSnapshot({
+    name: request.name, sessionKind: request.sessionKind, parentSessionId: request.parentSessionId,
+  });
+  return transaction(db, () => {
+    requireWritable(db);
+    const result = db.prepare(`UPDATE session_stats
+      SET display_name=?, display_kind=?, display_parent_session_id=? WHERE session_id=?`)
+      .run(snapshot.name, snapshot.sessionKind, snapshot.parentSessionId, sessionId);
+    return { applied: result.changes > 0, sessionId };
+  });
+}
+
 export function handleIndexRequest(db, request, writer) {
   const op = request.op;
   const reads = new Set(['source', 'facts', 'sessionStats', 'rollup']);
-  const writes = new Set(['registerSource', 'requestRecheck', 'claim', 'renewLease', 'commitBatch', 'settleWithoutBatch', 'repairReadModel']);
+  const writes = new Set(['registerSource', 'requestRecheck', 'claim', 'renewLease', 'commitBatch', 'settleWithoutBatch', 'repairReadModel', 'recordTitleSnapshot']);
   if (!reads.has(op) && !writes.has(op)) return { handled: false };
   if (writes.has(op) && !writer) throw failure('readonly', 'index writes require the writer worker');
   try {
@@ -759,6 +811,7 @@ export function handleIndexRequest(db, request, writer) {
       case 'commitBatch': return { handled: true, value: handleCommit(db, request) };
       case 'settleWithoutBatch': return { handled: true, value: handleSettle(db, request) };
       case 'repairReadModel': return { handled: true, value: handleRepair(db, request) };
+      case 'recordTitleSnapshot': return { handled: true, value: handleRecordTitleSnapshot(db, request) };
       default: return { handled: false };
     }
   } catch (error) {

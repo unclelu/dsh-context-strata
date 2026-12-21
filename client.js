@@ -1008,7 +1008,9 @@ window.__ModuleLoader__.load({
     function sessionDisplayName(session) {
       const name = session && typeof session.name === 'string' ? session.name.trim() : '';
       if (name) return name;
-      return isSubagentSession(session) ? '未命名子代理' : '未命名会话';
+      const shortId = shortSessionId(session && session.sessionId);
+      const base = isSubagentSession(session) ? '未命名子代理' : '未命名会话';
+      return shortId ? base + ' · ' + shortId : base;
     }
 
     function sessionIdentityLabel(session) {
@@ -1337,6 +1339,7 @@ window.__ModuleLoader__.load({
               const title = sessionDisplayName(session);
               const identityLabel = sessionIdentityLabel(session);
               const idShort = shortSessionId(session.sessionId);
+              const hasRealName = typeof session.name === 'string' && session.name.trim().length > 0;
               const barWidth = maxAbsNet > 0 && typeof session.netSum === 'number' && Number.isFinite(session.netSum)
                 ? Math.max(4, Math.round(Math.abs(session.netSum) / maxAbsNet * 100)) : 0;
               const row = h('div', {
@@ -1359,7 +1362,7 @@ window.__ModuleLoader__.load({
                 identityLabel
                   ? h('span', { className: 'strata-session-identity' }, identityLabel)
                   : null,
-                h('span', { className: 'strata-session-id' }, '#' + idShort)),
+                hasRealName ? h('span', { className: 'strata-session-id' }, '#' + idShort) : null),
               h('div', { className: 'strata-session-net' },
                 h('span', null, '净节省'),
                 h('strong', { className: isNegative(session.netSum) ? 'is-negative' : undefined }, displayTokens(session.netSum)),

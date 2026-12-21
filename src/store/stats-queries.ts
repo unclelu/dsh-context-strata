@@ -16,6 +16,10 @@ export type StatsSessionRecord = {
   netSum: number | null;
   lastCompletedAt: number | null;
   meterVersions: number[];
+  /** Display snapshot captured at index time; null when never captured. */
+  displayName: string | null;
+  displayKind: 'session' | 'subagent' | null;
+  displayParentSessionId: string | null;
 };
 
 export type StatsFactRecord = {

@@ -47,6 +47,18 @@ export type SourceOutcome = {
   errorCode?: string | null;
   errorText?: string | null;
 };
+/**
+ * Display identity captured into the store at index time. Display-only:
+ * never a source of facts, and a missing snapshot never erases a stored one.
+ */
+export type TitleSnapshot = {
+  name: string;
+  sessionKind: 'session' | 'subagent';
+  parentSessionId: string | null;
+};
+export type RecordTitleSnapshotInput = { sessionId: string } & TitleSnapshot;
+export type RecordTitleSnapshotResult = { applied: boolean; sessionId: string };
+
 export type CommitBatch = {
   lease: IndexLease;
   now: number;
@@ -60,6 +72,7 @@ export type CommitBatch = {
   facts: FactCandidate[];
   open: OpenCompaction[];
   outcome: SourceOutcome;
+  titleSnapshot?: TitleSnapshot | null;
 };
 export type CommitResult = {
   applied: true;
@@ -131,6 +144,11 @@ export class IndexRepository {
 
   repairReadModel(input: { now: number }): Promise<RepairResult> {
     return this.#store.write<RepairResult>({ op: 'repairReadModel', ...input });
+  }
+
+  /** Updates the display snapshot of an existing session row; unknown sessions are ignored. */
+  recordTitleSnapshot(input: RecordTitleSnapshotInput): Promise<RecordTitleSnapshotResult> {
+    return this.#store.write<RecordTitleSnapshotResult>({ op: 'recordTitleSnapshot', ...input });
   }
 
   /** Reads go through a read-only Worker, never through the writer connection. */

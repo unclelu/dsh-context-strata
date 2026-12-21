@@ -580,3 +580,87 @@ describe('on-demand historical summaries', () => {
     await expect(read).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
+
+describe('title snapshot fallback and read-repair', () => {
+  it('serves the stored snapshot when live resolution finds nothing (deleted session)', async () => {
+    const { store, repo } = await fresh();
+    await seed(repo, 'parent-1', [fact('strata:p1', 700, 100, 30, 70, 1, 1)]);
+    await seed(repo, 'child-1', [fact('strata:c1', 600, 100, 30, 70, 1, 3)]);
+    await repo.recordTitleSnapshot({ sessionId: 'parent-1', name: 'Parent title', sessionKind: 'session', parentSessionId: null });
+    await repo.recordTitleSnapshot({ sessionId: 'child-1', name: 'Reviewer', sessionKind: 'subagent', parentSessionId: 'parent-1' });
+
+    const resolvingNothing = new StatsReadService(store, {
+      now: () => 9_000,
+      resolveSessionIdentity: async () => null,
+    });
+    const ready = await resolvingNothing.read(page(10)) as StatsPageResponse;
+    const byId = new Map(ready.sessions.map((session) => [session.sessionId, session]));
+    expect(byId.get('parent-1')).toMatchObject({ name: 'Parent title', sessionKind: 'session', parentSessionId: null });
+    expect(byId.get('child-1')).toMatchObject({
+      name: 'Reviewer', sessionKind: 'subagent', parentSessionId: 'parent-1', parentSessionName: 'Parent title',
+    });
+
+    // Even without any live resolver configured, snapshots still name the rows.
+    const noResolver = new StatsReadService(store, { now: () => 9_000 });
+    const bare = await noResolver.read(page(10)) as StatsPageResponse;
+    expect(bare.sessions.find((session) => session.sessionId === 'child-1'))
+      .toMatchObject({ name: 'Reviewer', sessionKind: 'subagent', parentSessionName: 'Parent title' });
+  });
+
+  it('prefers a fresh live identity over a stale snapshot and records the repair', async () => {
+    const { store, repo } = await fresh();
+    await seed(repo, 's1', [fact('strata:f1', 500, 100, 30, 70, 1, 1)]);
+    await repo.recordTitleSnapshot({ sessionId: 's1', name: 'Old title', sessionKind: 'session', parentSessionId: null });
+
+    const recorder = vi.fn(async (_id: string, _identity: unknown) => undefined);
+    const service = new StatsReadService(store, {
+      now: () => 9_000,
+      resolveSessionIdentity: async () => ({ sessionKind: 'session', name: 'New title', parentSessionId: null }),
+      recordTitleSnapshot: recorder,
+    });
+    const ready = await service.read(page(10)) as StatsPageResponse;
+    expect(ready.sessions[0]).toMatchObject({ name: 'New title' });
+    await expect.poll(() => recorder.mock.calls.length).toBe(1);
+    expect(recorder).toHaveBeenCalledWith('s1', { sessionKind: 'session', name: 'New title', parentSessionId: null });
+  });
+
+  it('backfills a missing snapshot from the live identity, and a failed backfill never fails the read', async () => {
+    const { store, repo } = await fresh();
+    await seed(repo, 's1', [fact('strata:f1', 500, 100, 30, 70, 1, 1)]);
+
+    const recorder = vi.fn(async (_id: string, _identity: unknown) => undefined);
+    const live = new StatsReadService(store, {
+      now: () => 9_000,
+      resolveSessionIdentity: async () => ({ sessionKind: 'session', name: 'Live title', parentSessionId: null }),
+      recordTitleSnapshot: recorder,
+    });
+    const ready = await live.read(page(10)) as StatsPageResponse;
+    expect(ready.sessions[0]).toMatchObject({ name: 'Live title' });
+    await expect.poll(() => recorder.mock.calls.length).toBe(1);
+
+    const failing = new StatsReadService(store, {
+      now: () => 9_000,
+      resolveSessionIdentity: async () => ({ sessionKind: 'session', name: 'Live title', parentSessionId: null }),
+      recordTitleSnapshot: async () => { throw new Error('writer busy'); },
+    });
+    const degraded = await failing.read(page(10)) as StatsPageResponse;
+    expect(degraded.status).toBe('ok');
+    expect(degraded.sessions[0]).toMatchObject({ name: 'Live title' });
+  });
+
+  it('does not record when the live identity already matches the snapshot', async () => {
+    const { store, repo } = await fresh();
+    await seed(repo, 's1', [fact('strata:f1', 500, 100, 30, 70, 1, 1)]);
+    await repo.recordTitleSnapshot({ sessionId: 's1', name: 'Same title', sessionKind: 'session', parentSessionId: null });
+
+    const recorder = vi.fn(async (_id: string, _identity: unknown) => undefined);
+    const service = new StatsReadService(store, {
+      now: () => 9_000,
+      resolveSessionIdentity: async () => ({ sessionKind: 'session', name: 'Same title', parentSessionId: null }),
+      recordTitleSnapshot: recorder,
+    });
+    await service.read(page(10));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(recorder).not.toHaveBeenCalled();
+  });
+});

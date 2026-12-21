@@ -909,8 +909,8 @@ describe('全局统计页签 UI', () => {
     const unnamedChild = rows.find((row) => row.props['aria-label'].includes('会话 child-2'));
     const orphanChild = rows.find((row) => row.props['aria-label'].includes('会话 child-3'));
     expect(childRow.props['aria-label']).toContain('查找标签的子任务，子代理 · 父会话 市场分发排查，会话 child-1');
-    expect(unnamedChild.props['aria-label']).toContain('未命名子代理，子代理 · 父会话 parent-2，会话 child-2');
-    expect(orphanChild.props['aria-label']).toContain('未命名子代理，子代理 · 父会话 未知，会话 child-3');
+    expect(unnamedChild.props['aria-label']).toContain('未命名子代理 · child-2，子代理 · 父会话 parent-2，会话 child-2');
+    expect(orphanChild.props['aria-label']).toContain('未命名子代理 · child-3，子代理 · 父会话 未知，会话 child-3');
     expect(parentRow.props['aria-label']).toContain('市场分发排查，会话 p1');
     expect(parentRow.props['aria-label']).not.toContain('子代理');
     expect(parentRow.props['aria-label']).not.toContain('父会话');

@@ -13,6 +13,7 @@ import type {
   SessionLogSnapshot,
 } from '../../src/host/session-log-source.js';
 import { IndexRepository } from '../../src/store/index-repository.js';
+import { StatsQueryRepository } from '../../src/store/stats-queries.js';
 import { openStore } from '../../src/store/store-client.js';
 
 const dirs: string[] = [];
@@ -563,5 +564,41 @@ describe('IndexCoordinator with real SQLite and real worker boundaries', () => {
     clock.advance(2000);
     await coordinator.runOnce({ discover: true });
     expect(await repo.facts('s1')).toHaveLength(1);
+  });
+
+  it('snapshots the resolved identity into the index commit', async () => {
+    const { store, repo } = await database();
+    const logs = new FakeSessionLogs();
+    logs.add('s1', records('strata:one'));
+    const clock = fakeClock(10_000);
+    const coordinator = makeCoordinator(logs, repo, clock, {
+      resolveSessionIdentity: async () => ({ sessionKind: 'session', name: '快照标题', parentSessionId: null }),
+    });
+    expect(await coordinator.runOnce({ discover: true })).toBe(true);
+    expect(await repo.facts('s1')).toHaveLength(1);
+
+    const queries = new StatsQueryRepository(store);
+    const page = await queries.page(10);
+    expect(page.sessions).toContainEqual(expect.objectContaining({
+      sessionId: 's1', displayName: '快照标题', displayKind: 'session', displayParentSessionId: null,
+    }));
+  });
+
+  it('keeps indexing when identity resolution fails', async () => {
+    const { store, repo } = await database();
+    const logs = new FakeSessionLogs();
+    logs.add('s1', records('strata:one'));
+    const clock = fakeClock(10_000);
+    const coordinator = makeCoordinator(logs, repo, clock, {
+      resolveSessionIdentity: async () => { throw new Error('projection unavailable'); },
+    });
+    expect(await coordinator.runOnce({ discover: true })).toBe(true);
+    expect(await repo.facts('s1')).toHaveLength(1);
+
+    const queries = new StatsQueryRepository(store);
+    const page = await queries.page(10);
+    expect(page.sessions).toContainEqual(expect.objectContaining({
+      sessionId: 's1', displayName: null, displayKind: null,
+    }));
   });
 });

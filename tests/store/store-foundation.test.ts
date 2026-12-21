@@ -34,7 +34,7 @@ describe('SQLite store foundation', () => {
     }>({ op: 'diagnostics' });
 
     expect(readFileSync(dbPath).subarray(0, 16).toString('utf8')).toBe('SQLite format 3\0');
-    expect(info.userVersion).toBe(3);
+    expect(info.userVersion).toBe(4);
     expect(info.journalMode.toLowerCase()).toBe('wal');
     expect(info.foreignKeys).toBe(1);
     expect(info.queryOnly).toBe(1);
@@ -65,7 +65,7 @@ describe('SQLite store foundation', () => {
     const store = await openStore({ dbPath, readWorkers: 1 });
     stores.push(store);
     const info = await store.read<{ userVersion: number; tables: string[] }>({ op: 'diagnostics' });
-    expect(info.userVersion).toBe(3);
+    expect(info.userVersion).toBe(4);
     expect(info.tables).toContain('anchor_import_staging');
     expect(await store.read({ op: 'anchorImportStatus' })).toMatchObject({ state: 'pending', stagedCount: 0 });
     await store.close();
