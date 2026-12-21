@@ -857,6 +857,11 @@ describe('全局统计页签 UI', () => {
     expect(transport.of('facts').at(-1).body.sessionId).toBe('s1');
     expect(text).not.toContain('补齐中');
     expect(text).not.toContain('计量版本：v1');
+    // 默认排序是「最近完成」：排序按钮组里只有它处于选中态。
+    const sortButton = (label: string) => findButtons(rt.tree).find((b: any) => treeText(b) === label);
+    expect(sortButton('最近完成')?.props?.['aria-pressed']).toBe('true');
+    expect(sortButton('净节省')?.props?.['aria-pressed']).toBe('false');
+    expect(sortButton('压缩次数')?.props?.['aria-pressed']).toBe('false');
 
     reply(transport.of('facts').at(-1), factsPayload([
       fact('s1', 'd1', { startSeq: 4, endSeq: 9, grossTokens: null, summaryTokens: 0, netTokens: 0 }),
@@ -1324,7 +1329,7 @@ describe('全局统计页签真实路由与真实 SQLite 流程', () => {
         const current = treeText(rt.tree);
         return current.includes('60tokens') && current.includes('会话一')
           && current.includes('已提交压缩4 次') && current.includes('混合口径，数值不可直接混比')
-          && current.includes('逐笔压缩记录') && current.includes('净节省 tokens70');
+          && current.includes('逐笔压缩记录');
       }, rt);
       text = treeText(rt.tree);
       expect(text).toContain('更新至：2026-12-20 10:00:00 UTC');
@@ -1336,7 +1341,24 @@ describe('全局统计页签真实路由与真实 SQLite 流程', () => {
       expect(text).toContain('净节省60');
       expect(text).toContain('净节省0');
       expect(text).toContain('净节省—');
-      // 默认选中榜首 s1，两笔事实自动读取；净节省为负的一笔如实显示净增比例。
+      // 默认按最近完成排序：最近完成的是 s3（700ms，s1/s2 为 600ms），进入即自动选中 s3 ；
+      // 其事实只有空值，明细如实显示 — 而不是 0 或 s1 的数字。
+      const defaultSelected = findRoleButtons(rt.tree).find((row: any) => String(row.props?.['aria-label'] || '').includes('会话 s3'));
+      expect(defaultSelected?.props?.['aria-pressed']).toBe('true');
+      expect(text).toContain('压缩前 —');
+      expect(text).toContain('净节省 tokens—');
+
+      // 点选 s1：两笔事实自动读取；净节省为负的一笔如实显示净增比例。
+      const s1row = findRoleButtons(rt.tree).filter((row: any) => row.props?.onClick)
+        .find((row: any) => String(row.props?.['aria-label'] || '').includes('会话 s1'));
+      expect(s1row).toBeDefined();
+      s1row.props.onClick();
+      await waitFor(() => {
+        const current = treeText(rt.tree);
+        const selected = findRoleButtons(rt.tree).find((row: any) => String(row.props?.['aria-label'] || '').includes('会话 s1'));
+        return selected?.props?.['aria-pressed'] === 'true' && current.includes('净节省 tokens70');
+      }, rt);
+      text = treeText(rt.tree);
       expect(text).toContain('#1–2');
       expect(text).toContain('#3–4');
       expect(text).toContain('净节省 tokens70');

@@ -133,10 +133,11 @@ describe('statistics read service over real SQLite', () => {
       compressCount: 6, computableCount: 5, incompleteCount: 1,
       grossSum: 190, summarySum: 110, netSum: 80, lastCompletedAt: 600,
     });
-    expect(dataset.sessions.map((row) => row.sessionId)).toEqual(['s1', 's3', 's4', 's2']);
+    // page 内嵌榜单与默认排序一致：按最近完成排（s1=600 在前，其余 400 按 session_id 升序）。
+    expect(dataset.sessions.map((row) => row.sessionId)).toEqual(['s1', 's2', 's3', 's4']);
     expect(dataset.sessions[0]).toMatchObject({ name: 'First session', compressCount: 3, netSum: 60, grossSum: 160, summarySum: 100 });
-    expect(dataset.sessions[1]).toMatchObject({ name: null, netSum: 10 });
-    expect(dataset.sessions[3]).toMatchObject({ name: null, netSum: null, grossSum: null, summarySum: null });
+    expect(dataset.sessions[2]).toMatchObject({ name: null, netSum: 10 });
+    expect(dataset.sessions[1]).toMatchObject({ name: null, netSum: null, grossSum: null, summarySum: null });
   });
 
   it('uses stable keyset pagination for every session order and binds cursors to the committed revision', async () => {
@@ -487,7 +488,7 @@ describe('statistics read service over real SQLite', () => {
       status: 'ok', availability: 'ready', dataVersion: before.dataVersion,
       rollup: before.rollup, progress: before.progress,
     });
-    expect(after.sessions.map((row) => row.sessionId)).toEqual(['s1', 's3']);
+    expect(after.sessions.map((row) => row.sessionId)).toEqual(['s1', 's2']);
   });
 });
 

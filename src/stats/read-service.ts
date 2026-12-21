@@ -242,9 +242,10 @@ export class StatsReadService {
     const last = raw.sessions.at(-1);
     let nextSessionsCursor: string | null = null;
     if (last && raw.sessions.length === limit) {
+      // page 内嵌榜单是默认排序（最近完成）的第一页，页游标必须绑同一排序才能续页。
       const encoded = encodeCursorWithinBudget({
-        v: 1, shape: 'sessions', sort: 'net', dv: dataVersion,
-        value: last.netSum, sessionId: last.sessionId,
+        v: 1, shape: 'sessions', sort: 'recent', dv: dataVersion,
+        value: last.lastCompletedAt, sessionId: last.sessionId,
       });
       if (encoded === undefined) {
         return this.#error('invalid-request', '分页键超出有界游标长度，无法继续翻页');

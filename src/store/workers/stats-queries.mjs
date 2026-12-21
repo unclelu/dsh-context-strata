@@ -220,8 +220,9 @@ function statsPage(db, request) {
     const row = db.prepare('SELECT * FROM store_rollup WHERE id = 1').get();
     const rollup = rollupFromRow(row);
     const version = revisionOf(db);
+    // 与默认排序（最近完成）一致的第一页；ORDER BY 与 stats_recent 索引、sessions 排序口径相同。
     const sessions = db.prepare(
-      'SELECT * FROM session_stats ORDER BY net_sum DESC, session_id ASC LIMIT ?',
+      'SELECT * FROM session_stats ORDER BY last_completed_at DESC, session_id ASC LIMIT ?',
     ).all(limit).map(sessionFromRow);
     return {
       revision: version,

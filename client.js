@@ -250,7 +250,7 @@ window.__ModuleLoader__.load({
         progress: null,
         unavailable: null,
         refreshError: null,
-        sort: 'net',
+        sort: 'recent',
         sessions: [],
         nextSessionsCursor: null,
         sessionsLoading: false,
@@ -357,8 +357,8 @@ window.__ModuleLoader__.load({
           };
           // 同版本的手动刷新只更新概览；已加载的多页会话/游标不能被第一页覆盖。
           if (replaceLists) {
-            if (state.sort === 'net') {
-              // net 排序的第一页已随 page 返回；同时作废在途的旧页，避免跳页拼接。
+            if (state.sort === 'recent') {
+              // 默认（最近完成）排序的第一页已随 page 返回；同时作废在途的旧页，避免跳页拼接。
               listSeq += 1;
               abort(listCtrl);
               listCtrl = null;
@@ -375,7 +375,7 @@ window.__ModuleLoader__.load({
             }
           }
           emit(patch);
-          if (versionChanged || (firstSnapshot && state.sort !== 'net')) loadSessions({ reset: true });
+          if (versionChanged || (firstSnapshot && state.sort !== 'recent')) loadSessions({ reset: true });
           if (!trendInitialized || versionChanged) loadTrend({ reset: true });
           if (state.selectedSessionId && (!factsInitialized || versionChanged)) loadFacts({ reset: true });
         } else if (payload.availability === 'initializing') {
