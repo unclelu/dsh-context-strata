@@ -12,6 +12,13 @@ export interface PluginConfig {
   storePath?: string;
   /** nudge 调度开关（关：停发自动提示，工具手动调用仍可用）。 */
   enabled: boolean;
+  /**
+   * 压缩总开关（运行中经 volatile 实时读取，镜像于 config-schema）：
+   * 关时停提醒并拒绝三写工具（手动 context_compress/retire/rewrite），
+   * 上下文增长改由 DSH 原生压缩兜底；与 `enabled`（仅停提醒）区分。
+   * 本字段在冻结配置里仅为装配初值，运行中真相以装配层读函数为准。
+   */
+  compressionEnabled: boolean;
   /** 两次 nudge 间的增长 token 量（计量口径随下行 `growthMeasurement`）。 */
   growthTokens: number;
   /**
@@ -48,6 +55,7 @@ export interface PluginConfig {
 /** 默认值表，逐项一致。 */
 export const DEFAULT_PLUGIN_CONFIG: Readonly<PluginConfig> = Object.freeze({
   enabled: true,
+  compressionEnabled: true,
   growthTokens: 50000,
   growthMeasurement: 'anchor',
   preserveRecentBlocks: 3,
@@ -93,7 +101,8 @@ export function resolveGrowthMeasurement(config: PluginConfig): 'anchor' | 'heur
  * - 正数键（`growthTokens`/两 token 下限）：有限且 >0，否则回默认；
  * - 计数键（`preserveRecentBlocks`/`nudgeCooldownSteps`/`deferThreshold`/
  *   `maxDeferBackoff`）：有限且 ≥0（0 为合法档位）取整，否则回默认；
- * - `enabled`：仅布尔字面量生效；枚举键仅合法字面量生效；
+ * - `enabled`/`compressionEnabled`：仅布尔字面量生效；
+ *   枚举键仅合法字面量生效；
  * - 非对象输入回全默认值，未知键丢弃。
  */
 export function normalizePluginConfig(raw: unknown): PluginConfig {
@@ -113,6 +122,7 @@ export function normalizePluginConfig(raw: unknown): PluginConfig {
   return {
     ...(typeof src.storePath === 'string' && src.storePath.trim().length > 0 ? { storePath: src.storePath.trim() } : {}),
     enabled: typeof src.enabled === 'boolean' ? src.enabled : d.enabled,
+    compressionEnabled: typeof src.compressionEnabled === 'boolean' ? src.compressionEnabled : d.compressionEnabled,
     growthTokens: positive('growthTokens', d.growthTokens),
     // 与 resolveGrowthMeasurement 同口径：仅字面 'heuristic' 生效，其余回 'anchor'。
     growthMeasurement: src.growthMeasurement === 'heuristic' ? 'heuristic' : 'anchor',

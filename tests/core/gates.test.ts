@@ -63,9 +63,10 @@ const cfg = (patch: Partial<PluginConfig> = {}): PluginConfig => ({
   ...patch,
 });
 
-/** 八键形态等价字面量（照 `src/config.ts` 现行 `DEFAULT_PLUGIN_CONFIG` 结构；本文件本地定义，不借他测件）。 */
+/** 必填键形态等价字面量（照 `src/config.ts` 现行 `DEFAULT_PLUGIN_CONFIG` 结构；本文件本地定义，不借他测件）。 */
 const BASE: PluginConfig = {
   enabled: true,
+  compressionEnabled: true,
   growthTokens: 50000,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,

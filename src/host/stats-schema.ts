@@ -150,6 +150,13 @@ const commonSuccess = {
   dataVersion: nonEmptyText.nullable(),
   observedAt: timestamp,
   unavailable: statsUnavailableSchema.nullable(),
+  // 压缩总开关实时值：可选以兼容旧宿主响应，当前宿主路由注入后以必填版自检。
+  compressionEnabled: z.boolean().optional(),
+};
+
+const commonSuccessRequired = {
+  ...commonSuccess,
+  compressionEnabled: z.boolean(),
 };
 
 function checkAvailability(
@@ -176,15 +183,27 @@ function checkAvailability(
   }
 }
 
-const pageResponseSchema = strictObject({
-  ...commonSuccess,
+const pageExtra = {
   kind: z.literal('page'),
   meterVersions,
   rollup: statsRollupSchema.nullable(),
   progress: statsProgressSchema.nullable(),
   sessions: z.array(statsSessionSchema).readonly(),
   nextSessionsCursor: cursorText.nullable(),
-}).superRefine((value, context) => {
+};
+
+type PageResponseValue = {
+  availability: StatsAvailability;
+  dataVersion: string | null;
+  unavailable: StatsUnavailableWire | null;
+  rollup: StatsRollupWire | null;
+  progress: StatsProgressWire | null;
+  sessions: readonly StatsSessionWire[];
+  nextSessionsCursor: string | null;
+  meterVersions: readonly number[];
+};
+
+function checkPage(value: PageResponseValue, context: z.RefinementCtx): void {
   checkAvailability(value, context);
   if (value.availability === 'ready' && (value.rollup === null || value.progress === null)) {
     context.addIssue({ code: 'custom', message: 'ready page requires rollup and progress' });
@@ -198,31 +217,73 @@ const pageResponseSchema = strictObject({
       context.addIssue({ code: 'custom', message: 'non-ready pages carry no rows or cursor' });
     }
   }
-});
+}
 
-const sessionsResponseSchema = strictObject({
-  ...commonSuccess,
+const pageResponseSchema = strictObject({ ...commonSuccess, ...pageExtra }).superRefine(checkPage);
+
+/** 必填版：当前宿主路由注入 compressionEnabled 后以此自检响应契约。 */
+export const statsPageResponseRequiredSchema = strictObject({
+  ...commonSuccessRequired,
+  ...pageExtra,
+}).superRefine(checkPage);
+
+const sessionsExtra = {
   kind: z.literal('sessions'),
   sessions: z.array(statsSessionSchema).readonly(),
   nextCursor: cursorText.nullable(),
-}).superRefine((value, context) => {
+};
+
+type SessionsResponseValue = {
+  availability: StatsAvailability;
+  dataVersion: string | null;
+  unavailable: StatsUnavailableWire | null;
+  sessions: readonly StatsSessionWire[];
+  nextCursor: string | null;
+};
+
+function checkSessions(value: SessionsResponseValue, context: z.RefinementCtx): void {
   checkAvailability(value, context);
   if (value.availability !== 'ready' && (value.sessions.length > 0 || value.nextCursor !== null)) {
     context.addIssue({ code: 'custom', message: 'non-ready session pages carry no rows or cursor' });
   }
-});
+}
 
-const factsResponseSchema = strictObject({
-  ...commonSuccess,
+const sessionsResponseSchema = strictObject({ ...commonSuccess, ...sessionsExtra }).superRefine(checkSessions);
+
+/** 必填版：当前宿主路由注入 compressionEnabled 后以此自检响应契约。 */
+export const statsSessionsResponseRequiredSchema = strictObject({
+  ...commonSuccessRequired,
+  ...sessionsExtra,
+}).superRefine(checkSessions);
+
+const factsExtra = {
   kind: z.literal('facts'),
   facts: z.array(statsFactSchema).readonly(),
   nextCursor: cursorText.nullable(),
-}).superRefine((value, context) => {
+};
+
+type FactsResponseValue = {
+  availability: StatsAvailability;
+  dataVersion: string | null;
+  unavailable: StatsUnavailableWire | null;
+  facts: readonly StatsFactWire[];
+  nextCursor: string | null;
+};
+
+function checkFacts(value: FactsResponseValue, context: z.RefinementCtx): void {
   checkAvailability(value, context);
   if (value.availability !== 'ready' && (value.facts.length > 0 || value.nextCursor !== null)) {
     context.addIssue({ code: 'custom', message: 'non-ready fact pages carry no rows or cursor' });
   }
-});
+}
+
+const factsResponseSchema = strictObject({ ...commonSuccess, ...factsExtra }).superRefine(checkFacts);
+
+/** 必填版：当前宿主路由注入 compressionEnabled 后以此自检响应契约。 */
+export const statsFactsResponseRequiredSchema = strictObject({
+  ...commonSuccessRequired,
+  ...factsExtra,
+}).superRefine(checkFacts);
 
 /** On-demand checkpoint text; not cached statistics and carries no dataVersion. */
 const summaryBodySchema = strictObject({

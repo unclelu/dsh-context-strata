@@ -21,6 +21,7 @@ import { NudgeLogStore, SessionRuntimeStore } from '../../src/runtime.js';
 
 const BASE: PluginConfig = {
   enabled: true,
+  compressionEnabled: true,
   growthTokens: 100,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,

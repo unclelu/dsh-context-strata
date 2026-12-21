@@ -54,6 +54,7 @@ import type {
   SurfaceBlockId,
 } from '../core/types.js';
 import {
+  COMPRESSION_DISABLED_CODE,
   SELECTOR_PRUNER_PRESENT_CODE,
   SELECTOR_PRUNER_TOOL_NAME,
   isGateFailure,
@@ -92,6 +93,8 @@ export interface ContextRetireDeps {
   config: PluginConfig;
   /** compactionId 工厂（默认绑定 adapter 唯一铸造出口 `mintStrataCompactionId`）。 */
   mintCompactionId?: (kind?: StrataTransactionKind) => string;
+  /** 压缩总开关实时读（装配注入）：缺省不门控；false 时 NO_SESSION 后定序拒绝。 */
+  isCompressionEnabled?: () => boolean;
   /** 仅在本次日志整批写入成功返回后调用的索引提示；不得改变工具回执。 */
   onPersisted?: (sessionId: string) => void;
 }
@@ -255,6 +258,18 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
           detail: 'no session in execution context',
           retryable: false,
           text: `${CONTEXT_RETIRE_TOOL_NAME} unavailable: no session in execution context`,
+        });
+      }
+
+      // 压缩总开关关态拒执行（定序：NO_SESSION 之后、双压检测与取快照之前）：
+      // 关态不产生新检查点，增长由 DSH 原生压缩兜底；码取 adapter 单源常量。
+      if (deps.isCompressionEnabled?.() === false) {
+        return failureValue({
+          code: COMPRESSION_DISABLED_CODE,
+          detail: 'context compression is disabled by the compression master switch: '
+            + 'no new checkpoints will be produced and context growth is handled by DSH native compaction. '
+            + 'Do not retry; re-enable it in the context-strata GUI tab.',
+          retryable: false,
         });
       }
 

@@ -1100,6 +1100,61 @@ describe('status 兜底建基线（结构修复复核）', () => {
     expect(bogus).toBe(missing); // 非法值一律回 relevant，且不报错
   });
 
+  it('status 关态文案：isCompressionEnabled()=false → 停用说明在场且无增长行（双语）', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const mk = (locale: 'en' | 'zh') => createContextStatusTool({
+      adapter: fakeAdapter,
+      store: new SessionRuntimeStore(),
+      config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: locale },
+      isCompressionEnabled: () => false,
+    });
+    const runText = async (tool: ReturnType<typeof mk>, id: string) =>
+      String((await tool.execute({}, { agent: { session: { id } } } as never) as { text: string }).text);
+
+    const en = await runText(mk('en'), 'status-disabled-en');
+    expect(en).toContain('Context compression is disabled');
+    expect(en).not.toContain('growth remaining until next nudge');
+
+    const zh = await runText(mk('zh'), 'status-disabled-zh');
+    expect(zh).toContain('上下文压缩已关闭');
+    expect(zh).not.toContain('距下次提醒还差');
+  });
+
+  it('status 开态文案不变：isCompressionEnabled()=true → 增长行照常在场', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const tool = createContextStatusTool({
+      adapter: fakeAdapter,
+      store: new SessionRuntimeStore(),
+      config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' },
+      isCompressionEnabled: () => true,
+    });
+    const value = await tool.execute({}, { agent: { session: { id: 'status-enabled-en' } } } as never) as { text: string };
+    expect(String(value.text)).toContain('growth remaining until next nudge');
+    expect(String(value.text)).not.toContain('Context compression is disabled');
+  });
+
   it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段', async () => {
     const snapshot: Snapshot = {
       generation: 0,

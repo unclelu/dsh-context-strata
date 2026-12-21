@@ -36,6 +36,8 @@ export interface ContextStatusDeps {
   adapter: HostAdapter;
   store: SessionRuntimeStore;
   config: PluginConfig;
+  /** 压缩总开关实时读（装配注入）：缺省不门控；false 时关态文案（无增长行、无处置建议）。 */
+  isCompressionEnabled?: () => boolean;
 }
 
 export interface ContextStatusValue {
@@ -78,6 +80,9 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
       ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
     const effectiveConfig = runtime.configSnapshot ?? config;
     const locale = resolvePromptLocale(effectiveConfig.promptLocale);
+    // 压缩总开关关态：render 增长行替换为停用说明，且关态不传处置建议
+    // （双保险：render 跳过 + 本处不传，规格口径）。
+    const compressionDisabled = deps.isCompressionEnabled?.() === false;
     // anchor 模式只读现算：以执行时刻新鲜 calibrate 快照的 session
     // 采样一次（工具面单次调用），现算 = 累计 + 同源差分规则。全程不回写
     // runtime（步内调用中心算不落账，下个 pre-step 由 decide 正式消费）；
@@ -115,9 +120,13 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
     return {
       text: renderStatus(snapshot, runtime, effectiveConfig, {
         locale,
+        ...(compressionDisabled ? { compressionDisabled: true } : {}),
         // 检查点处置建议：与规划同一 deriveSuggestions 派生
         // （status 已付一次 measure，百块级 assessSurface 成本可忽略）。
-        lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig),
+        // 关态不传（见上双保险注）。
+        ...(compressionDisabled
+          ? {}
+          : { lifecycleSuggestions: deriveSuggestions(assessSurface(snapshot, effectiveConfig), effectiveConfig) }),
         anchorGrowthOverride,
         blocks: resolveBlockMode(args),
         ...(resolveNudgeLog(args)

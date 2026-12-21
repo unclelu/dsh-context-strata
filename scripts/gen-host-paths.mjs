@@ -8,7 +8,7 @@
  *
  * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
  * dsh-session / dsh-session-projection /
- * dsh-token-meter/estimate / zod 七条；dsh-compaction 由入口层 compress
+ * dsh-token-meter/estimate / zod / schemastery 八条；dsh-compaction 由入口层 compress
  * 转换点用于检查点 source 构造，
  * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
  * dsh-system-prompt、dsh-agent 已删除）。
@@ -36,6 +36,7 @@ const MAPPINGS = [
   ['@deepseek-ai/dsh-session-projection', 'dsh-session-projection/lib/types/index.d.ts'],
   ['@deepseek-ai/dsh-token-meter/estimate', 'dsh-token-meter/lib/types/estimate.d.ts'],
   ['zod', '../zod/index.d.ts'],
+  ['@deepseek-ai/schemastery', 'schemastery/lib/types/index.d.ts'],
 ];
 
 function fail(message) {

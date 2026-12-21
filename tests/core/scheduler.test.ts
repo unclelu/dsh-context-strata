@@ -6,6 +6,7 @@ import {
   createSessionRuntime,
   decide as decideCore,
   effectiveGrowthThreshold,
+  reseedRuntimeForReenable,
   type SessionRuntime,
   type StepIncrements,
 } from '../../src/core/scheduler.js';
@@ -21,6 +22,7 @@ import { SessionRuntimeStore } from '../../src/runtime.js';
 /** Small numbers so the decision table stays readable: growth 100, cooldown 5. */
 const BASE: PluginConfig = {
   enabled: true,
+  compressionEnabled: true,
   growthTokens: 100,
   preserveRecentBlocks: 3,
   nudgeCooldownSteps: 5,
@@ -1037,5 +1039,82 @@ describe('DecideInputs 对象入参等价', () => {
     expect(viaNull.newRuntime.anchorPrevStepTokens).toBe(1200);
     const viaUndefined = decideCore(snap(1200, 100000), anchorRt, ANCHOR, 20, {});
     expect(viaUndefined.newRuntime.anchorPrevStepTokens).toBeUndefined();
+  });
+});
+
+describe('reseedRuntimeForReenable：关→开重锚纯函数', () => {
+  function richRuntime(): SessionRuntime {
+    return {
+      ...runtimeWith({}),
+      lastNudgeStep: 42,
+      defer: { streak: 2, pending: { step: 40, turn: 7 } },
+      incrementsCursor: { modelStepsCompleted: 10, compressCompleted: 1, nativeCompressCompleted: 2 },
+      deferSkipArmed: true,
+      anchorGrowthTokens: 500,
+      anchorPrevStepTokens: mintStepTokens(1500),
+      anchorPrevTotalTokens: mintCalibrateTokens(1600),
+      anchorPrevKind: 'usage',
+      anchorPrevLogRevision: 9,
+      anchorLastRho: 1.25,
+      anchorResyncPending: true,
+      anchorFlipCount: 3,
+      compressionLiveAtLastStep: false,
+    };
+  }
+
+  it('全项转移：基线重置、锚链全清、rho 保留、冷却同式、pending 清、账本原引用', () => {
+    const rt = richRuntime();
+    const out = reseedRuntimeForReenable(rt, mintStepTokens(2000), 50);
+    expect(out.stepBaselineTokens).toBe(2000);
+    expect(out.lastNudgeStep).toBe(50 - BASE.nudgeCooldownSteps);
+    expect(out.defer).toEqual({ streak: 2 });
+    expect('pending' in out.defer).toBe(false);
+    for (const key of [
+      'anchorGrowthTokens',
+      'anchorPrevStepTokens',
+      'anchorPrevTotalTokens',
+      'anchorPrevKind',
+      'anchorPrevLogRevision',
+      'anchorFlipCount',
+      'anchorResyncPending',
+    ] as const) {
+      expect(key in out).toBe(false);
+    }
+    expect(out.anchorLastRho).toBe(1.25);
+    expect(out.incrementsCursor).toBe(rt.incrementsCursor);
+    expect(out.configSnapshot).toBe(rt.configSnapshot);
+    expect(out.deferSkipArmed).toBe(true);
+    expect(out.compressionLiveAtLastStep).toBe(false);
+  });
+
+  it('计量净化：NaN/Infinity/负数一律 NaN 哨兵', () => {
+    const rt = richRuntime();
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+      const out = reseedRuntimeForReenable(rt, mintStepTokens(bad), 50);
+      expect(Number.isFinite(out.stepBaselineTokens)).toBe(false);
+    }
+  });
+
+  it('不改入参：冻结输入不抛错、原对象字段完整、返回新对象', () => {
+    const rt = richRuntime();
+    Object.freeze(rt.defer);
+    Object.freeze(rt);
+    const out = reseedRuntimeForReenable(rt, mintStepTokens(2000), 50);
+    expect(out).not.toBe(rt);
+    expect(out.defer).not.toBe(rt.defer);
+    expect(rt.stepBaselineTokens).toBe(1000);
+    expect(rt.defer.pending).toEqual({ step: 40, turn: 7 });
+    expect(rt.anchorGrowthTokens).toBe(500);
+  });
+
+  it('build 透传：disabled 与常规出口都保留该字段，缺失时不建键', () => {
+    const withField = runtimeWith({ compressionLiveAtLastStep: false });
+    const disabled = decide(snap(1200, 100000), withField, { ...BASE, enabled: false }, 20);
+    expect(disabled.newRuntime.compressionLiveAtLastStep).toBe(false);
+    const regular = decide(snap(1200, 100000), withField, BASE, 20);
+    expect(regular.newRuntime.compressionLiveAtLastStep).toBe(false);
+    const withoutField = runtimeWith({});
+    const plain = decide(snap(1200, 100000), withoutField, BASE, 20);
+    expect('compressionLiveAtLastStep' in plain.newRuntime).toBe(false);
   });
 });

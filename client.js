@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const STATS_ROUTE_PATH = '/api/context-strata/stats';
+    const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
     const CONTRACT_VERSION = 1;
     const PAGE_LIMIT = 50;
 
@@ -234,6 +235,50 @@ window.__ModuleLoader__.load({
           }
           return payload;
         },
+        async writeCompression(enabled, options) {
+          const fetcher = resolveFetch(scope);
+          if (!fetcher) throw statsError('统计读取通道不可用', 'transport-unavailable');
+          let url;
+          try { url = resolveUrl(scope, SETTINGS_ROUTE_PATH); }
+          catch { throw statsError('统计路由地址无法解析', 'bad-url'); }
+          const signal = options && options.signal;
+          let response;
+          try {
+            response = await fetcher(url, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ contractVersion: CONTRACT_VERSION, compressionEnabled: enabled === true }),
+              signal,
+            });
+          } catch (err) {
+            if (isAbort(err)) throw err;
+            throw statsError('设置服务暂时无法连接', 'network', true);
+          }
+          if (!response || typeof response.json !== 'function') {
+            throw statsError('设置响应格式异常', 'bad-response');
+          }
+          let payload;
+          try { payload = await response.json(); }
+          catch {
+            if (!response.ok) throw statsError('设置失败（HTTP ' + response.status + '）', 'http-' + response.status, true);
+            throw statsError('设置响应格式异常', 'bad-response');
+          }
+          if (!response.ok || (payload && payload.status === 'error')) {
+            const detail = payload && payload.error;
+            throw statsError(
+              detail && typeof detail.message === 'string' && detail.message.length > 0
+                ? detail.message
+                : '设置失败（HTTP ' + response.status + '）',
+              detail && detail.code,
+              detail && typeof detail.retryable === 'boolean' ? detail.retryable : true,
+            );
+          }
+          if (!payload || payload.contractVersion !== CONTRACT_VERSION || payload.status !== 'ok'
+            || typeof payload.compressionEnabled !== 'boolean' || typeof payload.changed !== 'boolean') {
+            throw statsError('设置响应格式异常', 'bad-response');
+          }
+          return { compressionEnabled: payload.compressionEnabled, changed: payload.changed };
+        },
       };
     }
 
@@ -259,6 +304,9 @@ window.__ModuleLoader__.load({
         trend: { rows: [], nextCursor: null, loading: false, error: null },
         facts: { rows: [], nextCursor: null, loading: false, error: null },
         summaries: {},
+        compressionEnabled: undefined,
+        compressionPending: false,
+        compressionError: null,
       };
     }
 
@@ -290,6 +338,8 @@ window.__ModuleLoader__.load({
       let trendInitialized = false;
       let factsInitialized = false;
       let summarySeq = 0;
+      let compressionCtrl = null;
+      let compressionSeq = 0;
       const summaryControllers = new Map();
       const summaryTokens = new Map();
 
@@ -316,6 +366,14 @@ window.__ModuleLoader__.load({
         });
       }
 
+      // 开关值由每次 stats 响应落定（page/会话列表/趋势/事实同规）；切换进行中到达的读取丢弃该字段，以切换结果为准。
+      function compressionPatchFrom(payload) {
+        if (state.compressionPending) return {};
+        return payload && typeof payload.compressionEnabled === 'boolean'
+          ? { compressionEnabled: payload.compressionEnabled }
+          : {};
+      }
+
       async function refreshPage() {
         if (!active || pageInflight) return;
         pageInflight = true;
@@ -338,6 +396,7 @@ window.__ModuleLoader__.load({
         if (!active || seq !== pageSeq) return;
         pageCtrl = null;
         pageInflight = false;
+        const compressionPatch = compressionPatchFrom(payload);
 
         if (payload.availability === 'ready') {
           const previousVersion = state.dataVersion;
@@ -354,6 +413,7 @@ window.__ModuleLoader__.load({
             progress: payload.progress || null,
             unavailable: null,
             refreshError: null,
+            ...compressionPatch,
           };
           // 同版本的手动刷新只更新概览；已加载的多页会话/游标不能被第一页覆盖。
           if (replaceLists) {
@@ -388,6 +448,7 @@ window.__ModuleLoader__.load({
             progress: payload.progress || null,
             unavailable: null,
             refreshError: null,
+            ...compressionPatch,
           });
         } else {
           const unavailable = payload.unavailable && typeof payload.unavailable === 'object'
@@ -400,6 +461,7 @@ window.__ModuleLoader__.load({
             observedAt: payload.observedAt || state.observedAt,
             unavailable,
             refreshError: null,
+            ...compressionPatch,
           });
         }
       }
@@ -451,6 +513,7 @@ window.__ModuleLoader__.load({
           nextSessionsCursor: payload.nextCursor || null,
           sessionsLoading: false,
           sessionsError: null,
+          ...compressionPatchFrom(payload),
         });
       }
 
@@ -496,7 +559,7 @@ window.__ModuleLoader__.load({
           const seen = new Set(state.trend.rows.map((row) => row.compactionId));
           nextRows = state.trend.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
         }
-        emit({ trend: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null } });
+        emit({ trend: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, ...compressionPatchFrom(payload) });
       }
 
       async function loadFacts(opts) {
@@ -543,7 +606,7 @@ window.__ModuleLoader__.load({
           const seen = new Set(state.facts.rows.map((row) => row.compactionId));
           nextRows = state.facts.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
         }
-        emit({ facts: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null } });
+        emit({ facts: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, ...compressionPatchFrom(payload) });
       }
 
       function start() {
@@ -562,11 +625,13 @@ window.__ModuleLoader__.load({
         trendSeq += 1;
         factsSeq += 1;
         summarySeq += 1;
+        compressionSeq += 1;
         pageInflight = false;
         abort(pageCtrl); pageCtrl = null;
         abort(listCtrl); listCtrl = null;
         abort(trendCtrl); trendCtrl = null;
         abort(factsCtrl); factsCtrl = null;
+        abort(compressionCtrl); compressionCtrl = null;
         for (const ctrl of summaryControllers.values()) abort(ctrl);
         summaryControllers.clear();
         summaryTokens.clear();
@@ -667,6 +732,45 @@ window.__ModuleLoader__.load({
         loadSummary(sessionId, compactionId);
       }
 
+      async function toggleCompression() {
+        if (!active || state.compressionPending) return;
+        if (typeof state.compressionEnabled !== 'boolean') return;
+        if (!transport || typeof transport.writeCompression !== 'function') return;
+        const desired = !state.compressionEnabled;
+        const seq = ++compressionSeq;
+        const ctrl = new AbortController();
+        compressionCtrl = ctrl;
+        // 不乐观翻转：先进入 pending，结果以服务端实读值为准。
+        emit({ compressionPending: true, compressionError: null });
+        let result;
+        try {
+          result = await transport.writeCompression(desired, { signal: ctrl.signal });
+        } catch (err) {
+          if (isAbort(err)) {
+            // 中止：当前唯一源为 stop()（彼时 seq 已推进、start 时整体复位
+            // 状态，不可见）；seq 仍现行时主动清 pending 防悬挂。
+            if (active && seq === compressionSeq) {
+              compressionCtrl = null;
+              emit({ compressionPending: false });
+            }
+            return;
+          }
+          if (!active || seq !== compressionSeq) return;
+          compressionCtrl = null;
+          emit({ compressionPending: false, compressionError: errorInfo(err) });
+          refreshPage();
+          return;
+        }
+        if (!active || seq !== compressionSeq) return;
+        compressionCtrl = null;
+        if (result && typeof result.compressionEnabled === 'boolean') {
+          emit({ compressionEnabled: result.compressionEnabled, compressionPending: false, compressionError: null });
+        } else {
+          emit({ compressionPending: false, compressionError: errorInfo(new Error('设置响应格式异常')) });
+          refreshPage();
+        }
+      }
+
       function retrySummary(sessionId, compactionId) {
         if (!active || !sessionId || !compactionId) return;
         loadSummary(sessionId, compactionId);
@@ -693,6 +797,7 @@ window.__ModuleLoader__.load({
         retryFacts,
         toggleSummary,
         retrySummary,
+        toggleCompression,
         getState() { return state; },
       };
     }
@@ -798,6 +903,28 @@ window.__ModuleLoader__.load({
 .strata-stage h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .strata-stage p { max-width: 560px; margin: 0; color: var(--s-muted); font-size: 12px; line-height: 1.8; }
 .strata-stage .strata-text-btn { margin-top: 9px; }
+.strata-switch-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; border-radius: 14px; border: 1px solid var(--s-border); background: var(--s-panel); box-shadow: var(--s-shadow); }
+.strata-switch-row:first-child { margin-top: 0; }
+.strata-switch-row:not(:first-child) { margin-top: 14px; }
+.strata-switch-label { font-size: 13px; font-weight: 650; }
+/* 状态字固定宽槽位（最宽「进行中…」4 字）：内容变化不改槽宽，开关零位移 */
+.strata-switch-state { flex-shrink: 0; width: 4em; font-size: 12px; font-weight: 600; color: var(--s-muted); }
+.strata-switch-btn { position: relative; flex: 0 0 auto; width: 46px; height: 26px; padding: 0; border-radius: 999px; border: 1px solid var(--s-border-strong); background: var(--s-soft); cursor: pointer; }
+.strata-switch-btn:hover:not(:disabled) { border-color: var(--s-accent); }
+.strata-switch-btn:disabled { opacity: .55; cursor: default; }
+.strata-switch-btn.is-on { background: var(--s-accent); border-color: var(--s-accent); }
+.strata-switch-btn.is-pending { opacity: .6; }
+.strata-switch-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(16, 24, 20, .35); transition: transform .18s ease; }
+.strata-switch-btn.is-on .strata-switch-knob { transform: translateX(20px); }
+.strata-switch-error { color: var(--s-danger); font-size: 12px; font-weight: 600; }
+/* 开关在统计卡（hero）内时的形态：透明底、白字系，仅靠 hero 子树选择器覆盖 */
+.strata-hero .strata-switch-row { padding: 0; border: 0; background: transparent; box-shadow: none; margin-top: auto; }
+.strata-hero .strata-switch-label { color: #eafff8; }
+.strata-hero .strata-switch-state { color: #eafff8; }
+.strata-hero .strata-switch-btn { border-color: rgba(255, 255, 255, .55); background: rgba(255, 255, 255, .18); }
+.strata-hero .strata-switch-btn:hover:not(:disabled) { border-color: #fff; }
+.strata-hero .strata-switch-btn.is-on { background: #1fbf8f; border-color: #1fbf8f; }
+.strata-hero .strata-switch-error { flex-basis: 100%; margin-top: 4px; color: #ffd9d4; text-align: right; }
 .strata-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: strata-spin .9s linear infinite; }
  .strata-workspace { display: grid; grid-template-columns: minmax(290px, .82fr) minmax(0, 1.25fr); gap: 18px; align-items: stretch; margin-top: 17px; }
  .strata-board, .strata-detail { min-width: 0; position: sticky; top: 0; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; border: 1px solid var(--s-border); border-radius: 18px; background: var(--s-panel); box-shadow: var(--s-shadow); }
@@ -1130,6 +1257,28 @@ window.__ModuleLoader__.load({
           onRetry ? retryButton('重试', onRetry) : null);
       }
 
+      function renderCompressionSwitch(forceDisabled) {
+        const known = typeof state.compressionEnabled === 'boolean';
+        const checked = known ? state.compressionEnabled : false;
+        const pending = !!state.compressionPending;
+        const disabled = !!forceDisabled || !known || pending;
+        const stateText = pending ? '进行中…' : !known ? '未知' : (checked ? '开启' : '关闭');
+        return h('div', { key: 'compression-switch', className: 'strata-switch-row' },
+          h('span', { className: 'strata-switch-label' }, '插件压缩'),
+          h('button', {
+            type: 'button', role: 'switch',
+            'aria-checked': known ? (checked ? 'true' : 'false') : undefined,
+            'aria-label': '插件压缩开关',
+            className: 'strata-switch-btn' + (checked ? ' is-on' : '') + (pending ? ' is-pending' : ''),
+            disabled, onClick: () => controller.toggleCompression(),
+            title: '切换插件压缩总开关（立即对所有会话生效）',
+          }, h('span', { className: 'strata-switch-knob', 'aria-hidden': 'true' }, '')),
+          h('span', { className: 'strata-switch-state' }, stateText),
+          state.compressionError
+            ? h('span', { className: 'strata-switch-error', role: 'alert' }, '切换失败：' + state.compressionError.message)
+            : null);
+      }
+
       function renderSummary(sessionId, fact) {
         const key = sessionId + '\u0000' + fact.compactionId;
         const entry = state.summaries[key];
@@ -1262,6 +1411,7 @@ window.__ModuleLoader__.load({
 
       if (state.availability === 'unavailable' && !page) {
         const info = state.unavailable || state.refreshError || { message: '统计库暂时不可用' };
+        shell.push(renderCompressionSwitch(true));
         shell.push(h('div', { key: 'stage', className: 'strata-stage is-error', role: 'alert' },
           h('div', { className: 'strata-stage-mark' }, icon('pulse', 23)),
           h('h2', null, '统计库暂不可用'),
@@ -1270,6 +1420,7 @@ window.__ModuleLoader__.load({
       } else if (!ready) {
         const unavailable = state.availability === 'unavailable';
         const info = state.refreshError || state.unavailable;
+        shell.push(renderCompressionSwitch(true));
         shell.push(h('div', { key: 'stage', className: 'strata-stage', role: 'status', 'aria-live': 'polite' },
           h('div', { className: 'strata-stage-mark' }, unavailable ? icon('pulse', 23) : h('span', { className: 'strata-spinner', 'aria-hidden': 'true' })),
           h('h2', null, unavailable ? '暂时未能读取统计' : '尚无已统计结果，正在读取会话'),
@@ -1305,7 +1456,7 @@ window.__ModuleLoader__.load({
               }, h('svg', {
                 className: state.checking ? 'spin' : undefined, width: 13, height: 13, viewBox: '0 0 24 24',
                 fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
-              }, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' })), '刷新')))));
+              }, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' })), '刷新')), renderCompressionSwitch(false))));
         shell.push(h('div', { key: 'scope', className: 'strata-scope' },
           h('span', { className: 'strata-scope-dot', 'aria-hidden': 'true' }),
           h('div', { className: 'strata-scope-text' },

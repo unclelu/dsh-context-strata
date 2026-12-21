@@ -82,3 +82,15 @@ describe('normalizePluginConfig 输出形状', () => {
     expect(out.enabled).toBe(true);
   });
 });
+
+describe('normalizePluginConfig compressionEnabled 总开关键', () => {
+  it('缺省 true；布尔字面量原样保留；非布尔回默认 true', () => {
+    expect(DEFAULT_PLUGIN_CONFIG.compressionEnabled).toBe(true);
+    expect(normalizePluginConfig({}).compressionEnabled).toBe(true);
+    expect(normalizePluginConfig({ compressionEnabled: false }).compressionEnabled).toBe(false);
+    expect(normalizePluginConfig({ compressionEnabled: true }).compressionEnabled).toBe(true);
+    for (const bad of ['false', 0, 1, null, undefined]) {
+      expect(normalizePluginConfig({ compressionEnabled: bad as never }).compressionEnabled).toBe(true);
+    }
+  });
+});

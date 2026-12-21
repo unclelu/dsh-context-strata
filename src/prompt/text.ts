@@ -130,6 +130,8 @@ export interface PromptTexts {
   nudge: NudgeTexts;
   status: StatusTexts;
   unknowns: string;
+  /** 压缩总开关关态时 status 的停用说明行（替代增长行整段）。 */
+  compressionDisabled: string;
 }
 
 const ZH_SECTION = [
@@ -187,6 +189,7 @@ const EN_SECTION = [
 const ZH: PromptTexts = {
   section: ZH_SECTION,
   unknowns: UNKNOWN_TEXT,
+  compressionDisabled: '上下文压缩已关闭：不再计算增长与提醒，增长由 DSH 原生压缩兜底（在 GUI 页签重新开启）',
   nudge: {
     regularTitle: '上下文增长提醒：增长约 {growth} tokens，已达到提醒阈值 {threshold}。',
     regularTitlePlain: '上下文增长提醒。',
@@ -263,6 +266,7 @@ const ZH: PromptTexts = {
 const EN: PromptTexts = {
   section: EN_SECTION,
   unknowns: UNKNOWN_TEXT,
+  compressionDisabled: 'Context compression is disabled: growth and reminders are no longer computed; growth is handled by DSH native compaction (re-enable it in the GUI tab).',
   nudge: {
     regularTitle: 'Context growth reminder: growth is about {growth} tokens, reaching the reminder threshold {threshold}.',
     regularTitlePlain: 'Context growth reminder.',

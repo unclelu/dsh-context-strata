@@ -5,6 +5,9 @@
  */
 import {
   STATS_CONTRACT_VERSION,
+  statsFactsResponseRequiredSchema,
+  statsPageResponseRequiredSchema,
+  statsSessionsResponseRequiredSchema,
   type StatsWireResponse,
 } from './stats-schema.js';
 import {
@@ -45,6 +48,12 @@ export interface StatsRouteOptions {
   retryMs?: number;
   /** 关闭时在途统计读的等待上限；超时后仍在等待的读由 Worker 关闭收尾。 */
   drainMs?: number;
+  /**
+   * 压缩总开关实时读；提供时给 page/sessions/facts 成功响应注入
+   * compressionEnabled 并以必填 schema 自检，缺省则响应保持旧形态，
+   * 供精简栈与旧宿主继续装配。
+   */
+  readCompressionEnabled?: () => boolean;
 }
 
 const JSON_HEADERS = {
@@ -77,6 +86,30 @@ function isAbort(error: unknown, signal?: AbortSignal): boolean {
 function statsStatus(response: StatsWireResponse): number {
   if (response.status !== 'error') return 200;
   return response.error.code === 'invalid-request' ? 400 : 409;
+}
+
+/**
+ * 给三类分页成功响应注入压缩总开关实时值并过必填自检；自检失败抛错走
+ * 既有 503 错误路径。summary/error 响应不注入，hook 缺省零注入。
+ */
+function injectCompressionEnabled(
+  response: StatsWireResponse,
+  readCompressionEnabled: (() => boolean) | undefined,
+): StatsWireResponse {
+  if (readCompressionEnabled === undefined || response.status !== 'ok' || response.kind === 'summary') {
+    return response;
+  }
+  const candidate = { ...response, compressionEnabled: readCompressionEnabled() };
+  const schema = response.kind === 'page'
+    ? statsPageResponseRequiredSchema
+    : response.kind === 'sessions'
+      ? statsSessionsResponseRequiredSchema
+      : statsFactsResponseRequiredSchema;
+  const parsed = schema.safeParse(candidate);
+  if (!parsed.success) {
+    throw new Error(`statistics ${response.kind} response failed required contract validation`);
+  }
+  return parsed.data as StatsWireResponse;
 }
 
 /**
@@ -153,7 +186,8 @@ export async function registerStatsRoutes(
       try {
         const response = await awaitAbortable(read, signal);
         if (signal?.aborted) return abortedResponse();
-        return jsonResponse(response, statsStatus(response));
+        const out = injectCompressionEnabled(response, options.readCompressionEnabled);
+        return jsonResponse(out, statsStatus(out));
       } catch (error) {
         if (isAbort(error, signal)) return abortedResponse();
         const message = error instanceof Error && error.message.length > 0

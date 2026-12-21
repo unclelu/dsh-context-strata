@@ -98,7 +98,8 @@ npm 安装的是预构建产物；源码安装已构建 `dist/` 后同样直接�
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `storePath` | string | `$DSH_HOME/state/dsh-context-strata/strata.sqlite3` | 全局统计与锚定数据的 SQLite 库路径；作为唯一显式路径覆盖，需位于本地文件系统 |
-| `enabled` | boolean | `true` | 是否启用自动提醒；关闭后只剩工具手动调用 |
+| `enabled` | boolean | `true` | 是否启用自动提醒；关闭后只停提醒，工具手动调用仍可用（与下一项的分工见下方「GUI 页签的压缩总开关」节） |
+| `compressionEnabled` | boolean | `true` | 压缩总开关：关闭后停提醒并拒绝 `context_compress`／`context_retire`／`context_rewrite` 三个写工具，增长由原生 compaction 兜底；也可通过统计页签的开关拨动（同一状态，会回写配置） |
 | `growthTokens` | number | `50000` | 上下文每增长多少 token 提醒一次模型整理 |
 | `growthMeasurement` | `'anchor' \| 'heuristic'` | `'anchor'` | 增长的计量方式：`'anchor'` 用请求 usage 锚定差分（推荐）；`'heuristic'` 用步进口径估算 |
 | `preserveRecentBlocks` | number | `3` | 尾部最近多少个内容块不参与自动压缩候选 |
@@ -109,6 +110,15 @@ npm 安装的是预构建产物；源码安装已构建 `dist/` 后同样直接�
 | `minNudgeTokens` | number | `2000` | 一次提醒的候选总量低于该值时不发出提醒 |
 
 统计库只支持**同一台机器上的本地磁盘**：多进程协作依赖 SQLite 的 WAL 与本地文件锁，网络文件系统的锁语义不可靠。请勿将 `storePath` 指向 NFS、SMB、Windows UNC 共享或虚拟共享盘；UNC 与设备命名空间路径会被明确拒绝，插件不会退化成只在本进程成功的缓存。库文件损坏时，插件会把原库及其诊断文件保留在同目录，再建立新的统计库。
+
+## GUI 页签的压缩总开关
+
+统计页签顶部有一个「插件压缩」开关，与配置项 `compressionEnabled` 是同一状态：拨动即回写插件配置，重启 DSH 后状态保持。
+
+- **关闭**：插件停止一切自动提醒；`context_compress`、`context_retire`、`context_rewrite` 三个写工具被拒绝（错误码 `COMPRESSION_DISABLED`，不可重试）；`context_status` 改显「上下文压缩已关闭」说明，不再报增长与下次提醒。增长由原生 compaction 兜底接管，长会话不会失控；期间的原生压缩会计入页签的「已落地压缩 · native」计数。
+- **重新开启**：插件以当前上下文为新基线重新计量，不会立即补发提醒；增长再次达到阈值后提醒常态恢复。
+
+两个开关的分工：`enabled=false` 只停自动提醒，手动调用工具仍可用；`compressionEnabled=false`（即页签拨关）在停提醒之外还拒绝写工具，适合想完全切回原生压缩时使用。
 
 ## 与原生 compaction 一起使用
 

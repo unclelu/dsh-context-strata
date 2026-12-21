@@ -370,7 +370,7 @@ describe('统计传输契约', () => {
     expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, kind: 'page', limit: 20 });
     await expect(transport.read({ kind: 'sessions', cursor: 'bad' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'cursor-invalid', retryable: false });
     await expect(transport.read({ kind: 'page' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'bad-response' });
-    expect(Object.keys(transport)).toEqual(['read']);
+    expect(Object.keys(transport)).toEqual(['read', 'writeCompression']);
     expect(getInit).toBeUndefined();
   });
 
@@ -1393,4 +1393,238 @@ describe('全局统计页签真实路由与真实 SQLite 流程', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20000);
+});
+
+// ---------------------------------------------------------------- 压缩总开关
+
+function makeWriteTransport() {
+  const transport: any = makeTransport();
+  transport.writeCalls = [] as any[];
+  transport.writeCompression = (enabled: boolean, opts: any) =>
+    new Promise((resolve, reject) => { transport.writeCalls.push({ enabled, opts, resolve, reject }); });
+  return transport;
+}
+
+function statsErrorLike(code: string, message: string, retryable: boolean) {
+  const err: any = new Error(message);
+  err.name = 'StatsReadError';
+  err.code = code;
+  err.retryable = retryable;
+  return err;
+}
+
+describe('压缩总开关传输', () => {
+  it('POST 设置路由携带契约版本与布尔值；成功回落实读值；错误保留大写 code 与 retryable', async () => {
+    const posts: any[] = [];
+    const replies: any[] = [
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: false, changed: true } },
+      { status: 409, body: { contractVersion: 1, status: 'error', error: { code: 'CONFIG_EDIT_REJECTED', message: '配置写入被拒绝', retryable: false } } },
+    ];
+    const transport = loadPlugin({
+      __DSH_TRANSPORT__: {
+        fetch(url: string, init: any) {
+          posts.push({ url, init });
+          const reply = replies.shift();
+          return Promise.resolve(new Response(JSON.stringify(reply.body), { status: reply.status }));
+        },
+      },
+    }).plugin.__strataTest.createStatsTransport(undefined);
+    await expect(transport.writeCompression(false, {})).resolves.toEqual({ compressionEnabled: false, changed: true });
+    expect(posts[0].url).toBe('http://127.0.0.1:3080/api/context-strata/settings');
+    expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, compressionEnabled: false });
+    await expect(transport.writeCompression(true, {})).rejects.toMatchObject({
+      name: 'StatsReadError', code: 'CONFIG_EDIT_REJECTED', retryable: false,
+    });
+    expect(JSON.parse(posts[1].init.body)).toEqual({ contractVersion: 1, compressionEnabled: true });
+  });
+});
+
+describe('压缩总开关控制器', () => {
+  it('page 读取同步落定开关值；值为未知时切换不发请求', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    expect(latest().compressionEnabled).toBeUndefined();
+    controller.toggleCompression();
+    await flush();
+    expect(transport.writeCalls).toHaveLength(0);
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    expect(latest().compressionEnabled).toBe(true);
+    controller.stop();
+  });
+
+  it('切换进入 pending 且不乐观翻转，重复点击被忽略，成功落实读值并清 pending/error', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    controller.toggleCompression();
+    expect(transport.writeCalls).toHaveLength(1);
+    expect(transport.writeCalls[0].enabled).toBe(false);
+    expect(latest().compressionPending).toBe(true);
+    expect(latest().compressionEnabled).toBe(true);
+    controller.toggleCompression();
+    expect(transport.writeCalls).toHaveLength(1);
+    transport.writeCalls[0].resolve({ compressionEnabled: false, changed: true });
+    await flush();
+    expect(latest().compressionEnabled).toBe(false);
+    expect(latest().compressionPending).toBe(false);
+    expect(latest().compressionError).toBeNull();
+    controller.stop();
+  });
+
+  it('切换失败保持原值、写入 error 并静默重取一次对账', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    controller.toggleCompression();
+    transport.writeCalls[0].reject(statsErrorLike('CONFIG_EDIT_REJECTED', '配置写入被拒绝', false));
+    await flush();
+    expect(latest().compressionEnabled).toBe(true);
+    expect(latest().compressionPending).toBe(false);
+    expect(latest().compressionError).toMatchObject({ code: 'CONFIG_EDIT_REJECTED', message: '配置写入被拒绝' });
+    expect(transport.of('page')).toHaveLength(2);
+    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: false }));
+    await flush();
+    expect(latest().compressionEnabled).toBe(false);
+    controller.stop();
+  });
+
+  it('pending 期间到达的 page 读取丢弃开关更新，随后以切换结果为准', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    controller.toggleCompression();
+    controller.retry();
+    expect(transport.of('page')).toHaveLength(2);
+    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: false }));
+    await flush();
+    expect(latest().compressionEnabled).toBe(true);
+    expect(latest().compressionPending).toBe(true);
+    transport.writeCalls[0].resolve({ compressionEnabled: false, changed: true });
+    await flush();
+    expect(latest().compressionEnabled).toBe(false);
+    expect(latest().compressionPending).toBe(false);
+    controller.stop();
+  });
+
+  it('会话列表响应同样落定开关值（每次 stats 响应刷新）', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    expect(latest().compressionEnabled).toBe(true);
+    controller.retrySessions();
+    transport.of('sessions')[0].resolve(sessionsPayload([], { compressionEnabled: false }));
+    await flush();
+    expect(latest().compressionEnabled).toBe(false);
+    controller.stop();
+  });
+
+  it('切换请求被中止时清 pending、保持原值且不写 error', async () => {
+    const transport = makeWriteTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
+    await flush();
+    controller.toggleCompression();
+    expect(latest().compressionPending).toBe(true);
+    const abortErr: any = new Error('aborted');
+    abortErr.name = 'AbortError';
+    transport.writeCalls[0].reject(abortErr);
+    await flush();
+    expect(latest().compressionPending).toBe(false);
+    expect(latest().compressionEnabled).toBe(true);
+    expect(latest().compressionError).toBeNull();
+    controller.stop();
+  });
+});
+
+describe('压缩总开关页签 UI', () => {
+  function findSwitch(tree: any) {
+    return findButtons(tree).find((button: any) => button.props?.role === 'switch');
+  }
+
+  it('就绪态渲染滑块开关，点击 POST 设置路由并按实读值翻转', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload({ compressionEnabled: true }));
+    await settle(rt);
+    const sw = findSwitch(rt.tree);
+    expect(sw).toBeDefined();
+    expect(sw.props['aria-checked']).toBe('true');
+    expect(sw.props.disabled).toBeFalsy();
+    expect(sw.props.className).toContain('is-on');
+    expect(treeText(rt.tree)).toContain('插件压缩');
+    expect(treeText(rt.tree)).toContain('开启');
+    sw.props.onClick();
+    await settle(rt);
+    const settingsCall = transport.calls.find((call: any) => call.url.endsWith('/api/context-strata/settings'));
+    expect(settingsCall).toBeDefined();
+    expect(settingsCall.body).toEqual({ contractVersion: 1, compressionEnabled: false });
+    reply(settingsCall, { contractVersion: 1, status: 'ok', compressionEnabled: false, changed: true });
+    await settle(rt);
+    const flipped = findSwitch(rt.tree);
+    expect(flipped.props['aria-checked']).toBe('false');
+    expect(flipped.props.className).not.toContain('is-on');
+    expect(treeText(rt.tree)).toContain('关闭');
+    rt.unmount();
+  });
+
+  it('非就绪 stage 渲染禁用开关；值未知时无 aria-checked、状态字显「未知」', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    let sw = findSwitch(rt.tree);
+    expect(sw).toBeDefined();
+    expect(sw.props.disabled).toBe(true);
+    expect(sw.props['aria-checked']).toBeUndefined();
+    expect(treeText(rt.tree)).toContain('未知');
+    reply(transport.of('page')[0], {
+      contractVersion: 1, status: 'ok', kind: 'page', availability: 'unavailable',
+      dataVersion: null, observedAt: '2026-12-17T08:00:01.000Z',
+      unavailable: { code: 'unavailable', message: '统计库暂时不可用', retryable: true },
+      compressionEnabled: true,
+    });
+    await settle(rt);
+    sw = findSwitch(rt.tree);
+    expect(sw).toBeDefined();
+    expect(sw.props.disabled).toBe(true);
+    rt.unmount();
+  });
+
+  it('切换失败展示错误行、保持原值，并静默重取对账', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload({ compressionEnabled: true }));
+    await settle(rt);
+    findSwitch(rt.tree).props.onClick();
+    await settle(rt);
+    const settingsCall = transport.calls.find((call: any) => call.url.endsWith('/api/context-strata/settings'));
+    expect(settingsCall).toBeDefined();
+    reply(settingsCall, {
+      contractVersion: 1, status: 'error',
+      error: { code: 'CONFIG_EDIT_REJECTED', message: '配置写入被拒绝：测试原因', retryable: false },
+    }, 409);
+    await settle(rt);
+    const sw = findSwitch(rt.tree);
+    expect(sw.props['aria-checked']).toBe('true');
+    expect(sw.props.disabled).toBeFalsy();
+    const text = treeText(rt.tree);
+    expect(text).toContain('切换失败');
+    expect(text).toContain('配置写入被拒绝：测试原因');
+    expect(transport.of('page')).toHaveLength(2);
+    reply(transport.of('page')[1], pagePayload({ compressionEnabled: true }));
+    await settle(rt);
+    rt.unmount();
+  });
 });

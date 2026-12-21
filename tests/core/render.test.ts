@@ -1189,3 +1189,68 @@ describe('renderNudgeList 子会话续接行', () => {
     expect(zhAbsent).not.toContain(zhLineStart);
   });
 });
+
+/**
+ * 压缩总开关关态（RenderOptions.compressionDisabled）：增长行整体替换为
+ * 停用说明（双语），增长/阈值/剩余数值行全无；即使调用方传了
+ * lifecycleSuggestions 也整段跳过（与 status 调用方不传成双保险）。
+ */
+describe('renderStatus 压缩关闭态（compressionDisabled）', () => {
+  const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
+
+  function longCpSnapshot(summaryLens: number[]) {
+    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
+    let seq = 1;
+    summaryLens.forEach((len, idx) => {
+      events.push(asEv(makeUser(seq, `u${idx}`)));
+      const userSeq = seq;
+      seq++;
+      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
+      seq++;
+    });
+    events.push(asEv(makeUser(seq, 'tail')));
+    return buildSnapshot(reduceEvents(events), {
+      stepTokens: mintStepTokens(5000),
+      calibrateTokens: mintCalibrateTokens(5000),
+    });
+  }
+
+  it('zh 关态：停用句在场，增长/阈值/剩余三标全无', () => {
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'zh', compressionDisabled: true });
+    expect(text).toContain('上下文压缩已关闭');
+    expect(text).toContain('DSH 原生压缩兜底');
+    expect(text).not.toContain('当前增长');
+    expect(text).not.toContain('下次提醒阈值');
+    expect(text).not.toContain('距下次提醒还差');
+  });
+
+  it('en 关态：停用句在场，三标全无', () => {
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en', compressionDisabled: true });
+    expect(text).toContain('Context compression is disabled');
+    expect(text).not.toContain('growth remaining until next nudge');
+    expect(text).not.toContain('next-nudge threshold');
+  });
+
+  it('关态跳过处置建议段（即使传入 lifecycleSuggestions）', () => {
+    const longSnap = longCpSnapshot([1600, 2400]);
+    const suggestions = deriveSuggestions(assessSurface(longSnap, CONFIG), CONFIG);
+    const enabled = renderStatus(longSnap, runtimeWith({}), CONFIG, {
+      locale: 'zh', lifecycleSuggestions: suggestions,
+    });
+    expect(enabled).toContain('可退休'); // 前提：开态本会渲染建议（上组已锁）
+    const disabled = renderStatus(longSnap, runtimeWith({}), CONFIG, {
+      locale: 'zh', compressionDisabled: true, lifecycleSuggestions: suggestions,
+    });
+    expect(disabled).toContain('上下文压缩已关闭');
+    expect(disabled).not.toContain('可退休');
+    expect(disabled).not.toContain('摘要偏长');
+  });
+
+  it('开态逐字不变：显式 false 与缺省输出完全一致', () => {
+    const plain = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
+    const explicit = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en', compressionDisabled: false });
+    expect(explicit).toBe(plain);
+    expect(plain).toContain('growth remaining until next nudge');
+    expect(plain).not.toContain('Context compression is disabled');
+  });
+});

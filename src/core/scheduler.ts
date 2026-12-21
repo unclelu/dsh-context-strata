@@ -115,6 +115,14 @@ export interface SessionRuntime {
   anchorResyncPending?: boolean;
   /** kind 翻转累计次数（仅样本轮计数）。 */
   anchorFlipCount?: number;
+  /**
+   * 上一轮实时压缩开关值（入口层持有，与 incrementsCursor 同族）：
+   * 入口层每轮把 compressionLive() 写入，关→开翻转变沿时据此触发
+   * reseedRuntimeForReenable；undefined = 无存值（新会话/旧快照），不重锚。
+   * decide 只透传不消费；恒存布尔含 false（见 anchor-store capture 的
+   * 刻意偏离注释），不用 only-true 先例。
+   */
+  compressionLiveAtLastStep?: boolean;
 }
 
 /**
@@ -238,6 +246,41 @@ export function createSessionRuntime(
     defer: { streak: 0 },
     configSnapshot: Object.freeze({ ...config }),
   };
+}
+
+/**
+ * 压缩总开关关→开重锚（纯函数）：关闭期间调度整轮跳过、基线/锚链冻结在
+ * 关闭前口径，重开首轮若沿用旧基线会把关闭期全部增长误判为待提醒。
+ * 转移与新建运行态同源但保留会话账本：
+ * - 步进基线重置为本轮计量（非有限/负数 → NaN 哨兵，decide 首轮只校准）；
+ * - 锚定四 prev + 累计量/翻转计数/重同步挂起全清（键缺失，decide 重新建链），
+ *   anchorLastRho 保留（B 分支回退链在重锚后仍可用）；
+ * - lastNudgeStep 置 step − cooldown（首个冷却窗恰放行，与建链同式）；
+ * - defer.streak 保留、pending 清除（关闭期不存在可续判的待判定提醒）；
+ * - incrementsCursor/configSnapshot/入口账本字段原样引用携带。
+ * 不改入参：展开拷贝后删锚链键、置基线/冷却、清 pending。
+ */
+export function reseedRuntimeForReenable(
+  runtime: SessionRuntime,
+  stepTokens: StepTokens,
+  step: number,
+): SessionRuntime {
+  const out: SessionRuntime = {
+    ...runtime,
+    stepBaselineTokens: Number.isFinite(stepTokens) && stepTokens >= 0
+      ? stepTokens
+      : mintStepTokens(Number.NaN),
+    lastNudgeStep: step - runtime.configSnapshot.nudgeCooldownSteps,
+    defer: { streak: runtime.defer.streak },
+  };
+  delete out.anchorGrowthTokens;
+  delete out.anchorPrevStepTokens;
+  delete out.anchorPrevTotalTokens;
+  delete out.anchorPrevKind;
+  delete out.anchorPrevLogRevision;
+  delete out.anchorFlipCount;
+  delete out.anchorResyncPending;
+  return out;
 }
 
 /** 窗口是否可用：有限且为正（0/负数/NaN 均按缺失处理）。 */
@@ -521,6 +564,9 @@ export function decide(
         : {}),
       ...(runtime.deferSkipArmed !== undefined
         ? { deferSkipArmed: runtime.deferSkipArmed }
+        : {}),
+      ...(runtime.compressionLiveAtLastStep !== undefined
+        ? { compressionLiveAtLastStep: runtime.compressionLiveAtLastStep }
         : {}),
       // 锚定字段透传：轮内变量已含本轮 2.5 推进结果；缺失（undefined）
       // 不建键，保持既有全对象断言形状不变。NaN 哨兵照常建键携带。

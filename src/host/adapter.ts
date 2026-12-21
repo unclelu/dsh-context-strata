@@ -124,6 +124,9 @@ export const SELECTOR_PRUNER_TOOL_NAME = 'context_compression_retrieve';
 /** 同装双压拒执行错误码。 */
 export const SELECTOR_PRUNER_PRESENT_CODE = 'SELECTOR_PRUNER_PRESENT';
 
+/** 压缩总开关关态拒执行错误码（三写工具共用，NO_SESSION 后、取快照前定序拒绝）。 */
+export const COMPRESSION_DISABLED_CODE = 'COMPRESSION_DISABLED';
+
 /**
  * 本插件压缩事务 id 铸造：`strata:` 前缀 + 时间/随机序（origin 判别依据，见 projection.ts 登记）。
  * 带 `kind`（非 compress）时在前缀后插种类段 `strata:<kind>:`，供投影按

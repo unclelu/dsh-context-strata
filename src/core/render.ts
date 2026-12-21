@@ -93,6 +93,11 @@ export interface RenderOptions {
    * renderStatus 在 relevant/all 块表后回显（none 不出）；缺省不出。
    */
   lifecycleSuggestions?: LifecycleSuggestions;
+  /**
+   * 压缩总开关关态（status 工具实时读传入）：增长行整体替换为停用说明
+   * （不出增长/阈值/剩余数值），且处置建议段跳过；缺省/false 逐字不变。
+   */
+  compressionDisabled?: boolean;
 }
 
 function finiteNumber(v: number | undefined): number | undefined {
@@ -368,7 +373,11 @@ export function renderStatus(
   const threshold = effectiveGrowthThreshold(config, snapshot.meter.contextWindow);
   const thresholdText = Number.isFinite(threshold) ? String(Math.round(threshold)) : UNKNOWN_TEXT;
   const anchorGrowth = finiteNumber(opts.anchorGrowthOverride);
-  if (anchorGrowth !== undefined) {
+  if (opts.compressionDisabled === true) {
+    // 关态：不出任何增长数值（基线在关态期不推进，数值无意义且误导），
+    // 整行替换为停用说明；压力/窗口行与块表等事实面照常（只读面不受开关影响）。
+    lines.push(texts.compressionDisabled);
+  } else if (anchorGrowth !== undefined) {
     // anchor 模式只读现算：growth 原值代入（含负值），remaining 公式不变，
     // 行尾携带来源标识；取整纪律与现行步进差行同式。
     const remaining = Math.max(0, threshold - anchorGrowth);
@@ -465,7 +474,10 @@ export function renderStatus(
       }
     }
     // 检查点处置建议回显：紧随块表/折叠行之后；none 模式整段不出（本块内）。
-    lines.push(...suggestionLines(opts.lifecycleSuggestions, texts.nudge, zh));
+    // 关态整段跳过（双保险之二：status 工具关态不传 lifecycleSuggestions）。
+    if (opts.compressionDisabled !== true) {
+      lines.push(...suggestionLines(opts.lifecycleSuggestions, texts.nudge, zh));
+    }
   }
 
   // 工具调用计数：恢复面三件恒在场——`context_retrieve 0`

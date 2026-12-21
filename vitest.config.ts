@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
  * 宿主包不在项目依赖中（harness 以绝对路径动态加载）。
  * src/ 中极少量运行时 bare import（cordis Service 基类、dsh-compaction
  * 检查点 source 构造、dsh-llm createUserMessage、zod 状态 schema、
- * token-meter/estimate、dsh-session eligibility 谓词）在此别名到
+ * schemastery 配置镜像、token-meter/estimate、dsh-session eligibility 谓词）在此别名到
  * 宿主安装位置；类型面由 tsconfig.host.json 的 paths 同口径解析。
  * 0.3.0-rc.1：dsh-session/surface 子路径已移除（谓词改根入口导出），
  * zod 提升至 dsh 包根 node_modules。
@@ -53,6 +53,7 @@ export default defineConfig({
       { find: /^@deepseek-ai\/dsh-session$/, replacement: `${HOST_ROOT}/dsh-session/lib/index.js` },
       { find: /^@deepseek-ai\/dsh-token-meter\/estimate$/, replacement: `${HOST_ROOT}/dsh-token-meter/lib/types/estimate.js` },
       { find: /^zod$/, replacement: `${HOST_ROOT}/../zod/index.js` },
+      { find: /^@deepseek-ai\/schemastery$/, replacement: `${HOST_ROOT}/schemastery/lib/index.mjs` },
     ],
   },
   test: {

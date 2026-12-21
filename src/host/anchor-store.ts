@@ -30,6 +30,11 @@ export interface PersistedAnchorSnapshot {
   deferPending?: { step: number; turn: number | null };
   cursor?: IncrementsCursor;
   deferSkipArmed?: boolean;
+  /**
+   * 上一轮压缩总开关实时值（恒存布尔，含 false）：恢复后关→开翻转判定的
+   * 唯一存值来源；旧快照缺键 → undefined（一次性不重锚偏差，见 Task 5）。
+   */
+  compressionLiveAtLastStep?: boolean;
   /** 锚定累计；null = 计量缺失轮的 NaN 哨兵。 */
   anchorGrowthTokens?: number | null;
   anchorPrevStepTokens?: number;
@@ -68,6 +73,7 @@ const snapshotSchema = z.strictObject({
     })
     .optional(),
   deferSkipArmed: z.boolean().optional(),
+  compressionLiveAtLastStep: z.boolean().optional(),
   anchorGrowthTokens: nullableNumber.optional(),
   anchorPrevStepTokens: z.number().optional(),
   anchorPrevTotalTokens: z.number().optional(),
@@ -135,6 +141,14 @@ export function captureSnapshot(
     ...(runtime.anchorLastRho !== undefined ? { anchorLastRho: runtime.anchorLastRho } : {}),
     ...(runtime.anchorResyncPending === true ? { anchorResyncPending: true } : {}),
     ...(runtime.anchorFlipCount !== undefined ? { anchorFlipCount: runtime.anchorFlipCount } : {}),
+    // 恒存建键（含 false）：false 是须跨进程恢复的事实本身（下一进程首轮据此
+    // 判关→开翻转并重锚），与 deferSkipArmed 的 only-true 先例刻意偏离——
+    // 若随先例省略，关态存值丢失、重启后漏重锚。undefined（无存值，合成
+    // 运行时）不建键，与规格「缺字段=undefined 不重锚」对齐；生产路径每轮
+    // finalRuntime 必写布尔实时值。
+    ...(runtime.compressionLiveAtLastStep !== undefined
+      ? { compressionLiveAtLastStep: runtime.compressionLiveAtLastStep === true }
+      : {}),
   };
 }
 
@@ -187,6 +201,10 @@ export function runtimeFromSnapshot(
     ...(seed.anchorLastRho !== undefined ? { anchorLastRho: seed.anchorLastRho } : {}),
     ...(seed.anchorResyncPending === true ? { anchorResyncPending: true } : {}),
     ...(seed.anchorFlipCount !== undefined ? { anchorFlipCount: seed.anchorFlipCount } : {}),
+    // 存在即还原（含 false）：不用 === true 条件，false 是有效存值。
+    ...(seed.compressionLiveAtLastStep !== undefined
+      ? { compressionLiveAtLastStep: seed.compressionLiveAtLastStep }
+      : {}),
   };
 }
 

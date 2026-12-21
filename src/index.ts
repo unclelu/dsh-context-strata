@@ -21,14 +21,15 @@
  * `installStrata` 为可测装配入口（契约测试直调，不经 Service 生命周期，
  * 规避测试侧 cordis 双实例符号问题）；`ContextStrata` 为真实插件类。
  */
-import { Service, type Context } from '@deepseek-ai/cordis';
+import { Service, type Context, type Volatile } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { normalizePluginConfig, resolveGrowthMeasurement, type PluginConfig } from './config.js';
+import { StrataConfigSchema } from './config-schema.js';
 import { assessSurface } from './core/assessment.js';
 import { planCandidates, type CandidatePlan } from './core/candidates.js';
 import { classifyIntent } from './core/nudge.js';
 import { renderNudgeList } from './core/render.js';
-import { decide, type SessionRuntime } from './core/scheduler.js';
+import { decide, reseedRuntimeForReenable, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
 import {
   acceptSnapshot,
@@ -39,6 +40,7 @@ import { AnchorGateway, type AnchorHandle } from './host/anchor-gateway.js';
 import { importLegacyAnchorsOnce } from './host/legacy-anchor-importer.js';
 import { createSessionLogSource, type SessionLogPersistence } from './host/session-log-source.js';
 import { registerStatsRoutes } from './host/stats-route.js';
+import { registerSettingsRoute } from './host/settings-route.js';
 import { StatsInvalidationHub } from './host/stats-events.js';
 import { AnchorRepository } from './store/anchor-repository.js';
 import { IndexRepository } from './store/index-repository.js';
@@ -66,6 +68,8 @@ export interface StrataInstallation {
   store: SessionRuntimeStore;
   /** Absent only when the SQLite store could not be opened (volatile fallback). */
   anchorStore: AnchorGateway | undefined;
+  /** 压缩总开关实时读函数：volatile 引用直读宿主原地值，其余为装配初值常量。 */
+  compressionLive: () => boolean;
   /** Present for the lifetime of the installation; closed first on dispose. */
   statsEvents: StatsInvalidationHub;
   /** Absent in trimmed test stacks without a session persistence service. */
@@ -77,13 +81,43 @@ export interface StrataInstallation {
   dispose(): Promise<void>;
 }
 
+/** 装配层原始配置：compressionEnabled 可为 volatile 引用（宿主加载器产物），
+ * 其余键与 PluginConfig 同面；解包后一律经 normalizePluginConfig 归一。 */
+export type RawStrataConfig = Omit<Partial<PluginConfig>, 'compressionEnabled'>
+  & { compressionEnabled?: boolean | Volatile<boolean> };
+
+/** volatile 引用双条件探测（cosmokit 同式 + get 函数面）：宿主公开面无导出
+ * isVolatile（Task 0 核定），双条件自检避免误认同形对象。 */
+function isVolatileRef(value: unknown): value is Volatile<boolean> {
+  return typeof value === 'object' && value !== null
+    && typeof (value as { get?: unknown }).get === 'function'
+    && Symbol.for('cosmokit.volatile.write') in value;
+}
+
 /** 装配全部组件并接线（投影 unit 先行注册，其余服务面缺配时跳过）。 */
 export async function installStrata(
   ctx: Context,
-  rawConfig?: Partial<PluginConfig>,
+  rawConfig?: RawStrataConfig,
 ): Promise<StrataInstallation> {
+  // 压缩总开关提取优先解包：volatile 引用必须在归一之前解出当前值（归一
+  // 只认布尔字面量，引用原样传入会被吞成默认 true、开关永远关不掉）；
+  // 直写布尔走常量读函数；双缺省回落归一后的冻结配置。
+  const rawRecord = (rawConfig ?? {}) as unknown as Record<string, unknown>;
+  const rawCompression = rawRecord.compressionEnabled;
+  let liveFromRef: (() => boolean) | undefined;
+  let normalizeInput: Record<string, unknown> = rawRecord;
+  if (isVolatileRef(rawCompression)) {
+    const ref = rawCompression;
+    liveFromRef = (): boolean => {
+      const value = ref.get();
+      return typeof value === 'boolean' ? value : true;
+    };
+    normalizeInput = { ...rawRecord, compressionEnabled: liveFromRef() };
+  }
   // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
-  const config: PluginConfig = Object.freeze(normalizePluginConfig(rawConfig ?? {}));
+  const config: PluginConfig = Object.freeze(normalizePluginConfig(normalizeInput));
+  const compressionLive: () => boolean = liveFromRef
+    ?? (typeof rawCompression === 'boolean' ? () => rawCompression : () => config.compressionEnabled);
   // 失败吞没点告警：调度主体/投递失败同键只报一次，不再静默无痕。
   const warnOnce = createWarnOnce();
   const statsEvents = new StatsInvalidationHub();
@@ -169,6 +203,16 @@ export async function installStrata(
       },
     ),
     hub: statsEvents,
+    readCompressionEnabled: compressionLive,
+  });
+
+  // 压缩总开关写路由：fiber entry 与 configEditor 惰性读取，逐请求判定可用性；
+  // volatile 引用存在时优先直读作现值比对与写后回显（与 compressionLive 同源）。
+  const offSettingsRoute = await registerSettingsRoute(ctx, {
+    getEntry: () => (ctx as any).fiber?.entry,
+    getEditor: () => (ctx as any).get?.('configEditor'),
+    readLive: compressionLive,
+    ...(liveFromRef !== undefined ? { readRefValue: liveFromRef } : {}),
   });
 
   // 读 Worker 的 data_version 提示只标失效，不携带任何事实或 revision。
@@ -247,12 +291,13 @@ export async function installStrata(
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
     const offStatus = toolsService.register(
-      createContextStatusTool({ adapter, store, config }),
+      createContextStatusTool({ adapter, store, config, isCompressionEnabled: compressionLive }),
     );
     if (typeof offStatus === 'function') cleanups.push(offStatus);
     const offCompress = toolsService.register(
       createContextCompressTool({
         adapter, store, config,
+        isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
@@ -263,6 +308,7 @@ export async function installStrata(
     const offRetire = toolsService.register(
       createContextRetireTool({
         adapter, store, config,
+        isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
@@ -272,6 +318,7 @@ export async function installStrata(
     const offRewrite = toolsService.register(
       createContextRewriteTool({
         adapter, store, config,
+        isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
@@ -348,6 +395,10 @@ export async function installStrata(
       runtime = store.getOwned(agent, sessionId);
     }
 
+    // 本轮实时开关值只读一次（规格「每 pre-step 至多读两次，设计为一次」）：
+    // 采样门、翻转判定、effEnabled 合成与 finalRuntime 落账同源复用。
+    const compressionLiveNow = compressionLive();
+
     const snapshotResult = adapter.getSnapshot(session, agent, 'step');
     if (isGateFailure(snapshotResult)) return;
     const snapshot = snapshotResult;
@@ -357,7 +408,7 @@ export async function installStrata(
     // 至多一次 measure，且采样在 decide/校准快照之间保持同步。
     const gatingConfig = runtime?.configSnapshot ?? config;
     const anchorSample =
-      gatingConfig.enabled && resolveGrowthMeasurement(gatingConfig) === 'anchor'
+      gatingConfig.enabled && compressionLiveNow && resolveGrowthMeasurement(gatingConfig) === 'anchor'
         ? adapter.sampleAnchor(session)
         : undefined;
 
@@ -373,6 +424,24 @@ export async function installStrata(
     runtime = owned
       ? store.getOrCreateOwned(agent, sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted, restored)
       : store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted, restored);
+
+    // 压缩总开关关→开重锚：上一轮存值 false、本轮实时 true 且存值存在
+    //（=== false 已排除 undefined：新会话/旧快照零重锚，一次性偏差）→
+    // 以本轮计量重锚整对象回写 store；decide 随后消费新 runtime，
+    // 本轮实时值由 finalRuntime 组装处统一写入（恒 true 本轮起）。
+    if (runtime.compressionLiveAtLastStep === false && compressionLiveNow) {
+      runtime = reseedRuntimeForReenable(
+        runtime,
+        snapshot.meter.stepTokens,
+        snapshot.counts.modelStepsCompleted,
+      );
+      if (owned) store.setOwned(agent, sessionId, runtime);
+      else store.set(sessionId, runtime);
+    }
+
+    // 压缩总开关合成有效使能：会话冻结快照 enabled 与 volatile 实时值取与
+    //（实时读只在此处与采样门合成，不回写快照）；候选规划/planStatus/decide 同源。
+    const effEnabled = runtime.configSnapshot.enabled && compressionLiveNow;
 
     // 累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
     // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
@@ -399,21 +468,24 @@ export async function installStrata(
     // 失败降级 fail-open：plan=undefined、planStatus='failed'，decide 照旧
     // （无候选抑制不生效），渲染走评估失败三源句，绝不阻断模型步。
     let plan: CandidatePlan | undefined;
-    if (runtime.configSnapshot.enabled) {
+    if (effEnabled) {
       try {
         plan = planCandidates(assessSurface(snapshot, runtime.configSnapshot), runtime.configSnapshot);
       } catch {
         plan = undefined;
       }
     }
-    const planStatus: 'ok' | 'empty' | 'failed' | undefined = !runtime.configSnapshot.enabled
+    const planStatus: 'ok' | 'empty' | 'failed' | undefined = !effEnabled
       ? undefined
       : plan === undefined
         ? 'failed'
         : plan.totalCount === 0
           ? 'empty'
           : 'ok';
-    const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, anchorBuilding } = decide(snapshot, runtime, runtime.configSnapshot, snapshot.counts.modelStepsCompleted, {
+    const effConfig = effEnabled === runtime.configSnapshot.enabled
+      ? runtime.configSnapshot
+      : { ...runtime.configSnapshot, enabled: effEnabled };
+    const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, anchorBuilding } = decide(snapshot, runtime, effConfig, snapshot.counts.modelStepsCompleted, {
       increments,
       anchorSample,
       ...(plan !== undefined ? { candidates: { tokens: plan.totalTokens, count: plan.totalCount } } : {}),
@@ -463,6 +535,8 @@ export async function installStrata(
         nativeCompressCompleted: snapshot.counts.nativeCompressCompleted,
       },
       deferSkipArmed: armed,
+      // 本轮实时开关值落账（每轮恒写，含 false）：供下轮翻转判定与恒存捕获。
+      compressionLiveAtLastStep: compressionLiveNow,
     };
     if (owned) store.setOwned(agent, sessionId, finalRuntime);
     else store.set(sessionId, finalRuntime);
@@ -524,6 +598,7 @@ export async function installStrata(
     adapter,
     store,
     anchorStore,
+    compressionLive,
     config,
     statsEvents,
     indexCoordinator,
@@ -536,6 +611,9 @@ export async function installStrata(
       // 然后封存锚定写入许可等其结算，最后有界关库。
       try {
         await offStatsRoutes?.();
+      } catch { /* 路由卸载失败不阻断其余清理 */ }
+      try {
+        await offSettingsRoute?.();
       } catch { /* 路由卸载失败不阻断其余清理 */ }
       statsEvents.close();
       for (const fn of cleanups.splice(0)) {
@@ -570,9 +648,13 @@ export class ContextStrata extends Service {
   // 此门、测不出该问题。
   static inject = ['sessionProjections', 'systemPrompt', 'tools', 'tokenMeter', 'agents', 'sessions', 'sessionPersistence', 'connection'];
 
+  // 宿主配置面镜像：加载器以此解析 profile 配置，compressionEnabled 为
+  // 唯一 volatile 键（原地更新不重启 fiber，装配层解包为实时读函数）。
+  static Config = StrataConfigSchema;
+
   #installation: Promise<StrataInstallation> | undefined;
 
-  constructor(ctx: Context, config?: Partial<PluginConfig>) {
+  constructor(ctx: Context, config?: RawStrataConfig) {
     super(ctx, 'context-strata');
     this.#installation = installStrata(ctx, config);
   }

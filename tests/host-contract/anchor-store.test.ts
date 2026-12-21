@@ -69,6 +69,31 @@ describe('快照纯函数（捕获/还原/守卫）', () => {
     expect(acceptSnapshot(snap, { total: mintCalibrateTokens(1), kind: 'usage', logRevision: 3 }, ZERO_COUNTS)).toBe(false);
     expect(acceptSnapshot(snap, undefined, ZERO_COUNTS)).toBe(true);
   });
-});
 
+  it('compressionLiveAtLastStep：true/false 建键往返，无存值（undefined）不建键', () => {
+    const offSnap = captureSnapshot(runtimeWith({ compressionLiveAtLastStep: false }), 1);
+    expect('compressionLiveAtLastStep' in offSnap).toBe(true);
+    expect(offSnap.compressionLiveAtLastStep).toBe(false);
+    const offRestored = runtimeFromSnapshot(parseSnapshot(offSnap)!, CONFIG, 1000);
+    expect('compressionLiveAtLastStep' in offRestored).toBe(true);
+    expect(offRestored.compressionLiveAtLastStep).toBe(false);
+    const onSnap = captureSnapshot(runtimeWith({ compressionLiveAtLastStep: true }), 1);
+    expect(onSnap.compressionLiveAtLastStep).toBe(true);
+    expect(runtimeFromSnapshot(parseSnapshot(onSnap)!, CONFIG, 1000).compressionLiveAtLastStep).toBe(true);
+    // 合成运行时无该字段（undefined）：不建键，与规格「缺字段=undefined 不重锚」对齐。
+    const unsetSnap = captureSnapshot(runtimeWith(), 1);
+    expect('compressionLiveAtLastStep' in unsetSnap).toBe(false);
+    expect(unsetSnap.compressionLiveAtLastStep).toBeUndefined();
+  });
+
+  it('旧快照缺 compressionLiveAtLastStep：仍可解析，恢复后不建键（不重锚）', () => {
+    const legacy = { ...captureSnapshot(runtimeWith({ compressionLiveAtLastStep: false }), 1) };
+    delete legacy.compressionLiveAtLastStep;
+    const parsed = parseSnapshot(legacy);
+    expect(parsed).toBeDefined();
+    const restored = runtimeFromSnapshot(parsed!, CONFIG, 1000);
+    expect('compressionLiveAtLastStep' in restored).toBe(false);
+    expect(restored.compressionLiveAtLastStep).toBeUndefined();
+  });
+});
 
