@@ -741,6 +741,7 @@ window.__ModuleLoader__.load({
         }
         const facts = state.facts.rows || [];
         const factsSlice = factsPageSlice();
+        const factsTotal = factsOrdinalTotal(hero && hero.compressCount);
         if (state.facts.error) {
           parts.push(alertRow('session-facts-error', '逐笔记录读取失败：' + state.facts.error + (facts.length > 0 ? '。下方保留已加载记录。' : ''), () => controller.retryFacts(), 'is-danger'));
         }
@@ -749,7 +750,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'strata-facts-head' },
               h('strong', null, '逐笔压缩记录'),
               h('span', null, '已加载 ' + facts.length + ' 条')),
-            factsSlice.rows.map((fact, i) => renderFact(viewSessionId, fact, factsSlice.offset + i)),
+            factsSlice.rows.map((fact, i) => renderFact(viewSessionId, fact, factsTotal - 1 - (factsSlice.offset + i))),
             renderFactsPager(factsSlice)));
         } else if (state.facts.loading) {
           parts.push(h('div', { key: 'session-facts-loading', className: 'strata-empty-inline', role: 'status' }, '正在读取本会话的压缩记录…'));
@@ -784,6 +785,13 @@ window.__ModuleLoader__.load({
             entry.retryable
               ? retryButton('重试读取', () => controller.retrySummary(sessionId, fact.compactionId))
               : null));
+      }
+
+      // 明细倒序（最近在最上面）：服务端行序已是新→旧，逐笔编号用会话压缩总数倒数。
+      // 总数缺失或小于已加载条数时按已加载条数兜底（同时发出的两路读取快照可能差一两笔）。
+      function factsOrdinalTotal(count) {
+        const loaded = (state.facts.rows || []).length;
+        return Math.max(Number.isFinite(count) ? count : 0, loaded);
       }
 
       function factsPageSlice() {
@@ -863,6 +871,7 @@ window.__ModuleLoader__.load({
         const identityLabel = sessionIdentityLabel(selectedSession);
         const facts = state.facts.rows || [];
         const factsSlice = factsPageSlice();
+        const factsTotal = factsOrdinalTotal(selectedSession && selectedSession.compressCount);
         const factsError = state.facts.error;
         return h('div', { className: 'strata-detail-body' },
           h('div', { className: 'strata-detail-eyebrow' }, identityLabel ? '选中子代理 · 压缩记录' : '选中会话 · 压缩记录'),
@@ -907,7 +916,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'strata-empty-inline' }, '正在读取会话的压缩记录…'))
               : (!factsError ? h('div', { className: 'strata-empty-inline' }, '该会话暂无已提交的压缩统计记录。') : null))
             : h('div', null,
-              factsSlice.rows.map((fact, i) => renderFact(selectedId, fact, factsSlice.offset + i)),
+              factsSlice.rows.map((fact, i) => renderFact(selectedId, fact, factsTotal - 1 - (factsSlice.offset + i))),
               renderFactsPager(factsSlice)),
           state.facts.nextCursor && factsSlice.page >= factsSlice.totalPages
             ? h('div', { className: 'strata-facts-more' },

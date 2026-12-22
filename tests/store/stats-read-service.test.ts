@@ -252,7 +252,7 @@ describe('statistics read service over real SQLite', () => {
     expect(response.rollup).toMatchObject({ compressCount: 1, netSum: 8 });
   });
 
-  it('pages facts by time and compaction id, filters inclusively by session, and rejects a rebound cursor', async () => {
+  it('pages facts newest-first by time and compaction id, filters inclusively by session, and rejects a rebound cursor', async () => {
     const { store, repo } = await fresh();
     await seedDataset(repo);
     const service = new StatsReadService(store, { resolveSessionName: () => null });
@@ -267,19 +267,19 @@ describe('statistics read service over real SQLite', () => {
       cursor = response.nextCursor;
     }
     expect(all).toEqual([
-      '400:s2:strata:f2', '400:s3:strata:f3', '400:s4:strata:f4',
-      '500:s1:strata:f1a', '600:s1:strata:f1b', '600:s1:strata:f1c',
+      '600:s1:strata:f1c', '600:s1:strata:f1b', '500:s1:strata:f1a',
+      '400:s4:strata:f4', '400:s3:strata:f3', '400:s2:strata:f2',
     ]);
 
     const s1First = await service.read(facts({ from: 500, to: 600, sessionId: 's1', limit: 2 })) as StatsFactsResponse;
-    expect(s1First.facts.map((row) => row.compactionId)).toEqual(['strata:f1a', 'strata:f1b']);
+    expect(s1First.facts.map((row) => row.compactionId)).toEqual(['strata:f1c', 'strata:f1b']);
     expect(s1First.nextCursor).not.toBeNull();
     const s1Second = await service.read(facts({ from: 500, to: 600, sessionId: 's1', limit: 2, cursor: s1First.nextCursor! })) as StatsFactsResponse;
-    expect(s1Second.facts.map((row) => row.compactionId)).toEqual(['strata:f1c']);
+    expect(s1Second.facts.map((row) => row.compactionId)).toEqual(['strata:f1a']);
     expect(s1Second.nextCursor).toBeNull();
 
     const inclusive = await service.read(facts({ from: 600, to: 600, sessionId: 's1' })) as StatsFactsResponse;
-    expect(inclusive.facts.map((row) => row.compactionId)).toEqual(['strata:f1b', 'strata:f1c']);
+    expect(inclusive.facts.map((row) => row.compactionId)).toEqual(['strata:f1c', 'strata:f1b']);
     expect(await service.read(facts({ from: 600, to: 600, sessionId: 's1', cursor: s1First.nextCursor! }))).toMatchObject({
       status: 'error', error: { code: 'cursor-invalid' },
     });

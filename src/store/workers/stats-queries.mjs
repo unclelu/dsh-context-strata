@@ -227,17 +227,19 @@ function factsStatement(db, request) {
     }
     const completedAt = safeInt(after.completedAt, 'after.completedAt');
     if (sessionId !== null) {
-      clauses.push('(completed_at, compaction_id) > (?, ?)');
+      clauses.push('(completed_at, compaction_id) < (?, ?)');
       params.push(completedAt, after.compactionId);
     } else {
-      clauses.push('(completed_at, session_id, compaction_id) > (?, ?, ?)');
+      clauses.push('(completed_at, session_id, compaction_id) < (?, ?, ?)');
       params.push(completedAt, after.sessionId, after.compactionId);
     }
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  // 明细倒序（最近在最上面）：ORDER BY 与 after 谓词同向，下一页取「更早」一行；
+  // 趋势聚合在客户端按日自排序，与该顺序无关。两索引均可反向扫描。
   const order = sessionId !== null
-    ? 'completed_at ASC, compaction_id ASC'
-    : 'completed_at ASC, session_id ASC, compaction_id ASC';
+    ? 'completed_at DESC, compaction_id DESC'
+    : 'completed_at DESC, session_id DESC, compaction_id DESC';
   const sql = `SELECT * FROM compaction_fact ${where} ORDER BY ${order} LIMIT ?`;
   params.push(limit);
   return { sql, params };

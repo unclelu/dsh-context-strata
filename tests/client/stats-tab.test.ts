@@ -2049,24 +2049,30 @@ describe('逐笔记录前端切片分页', () => {
     return detail ? findByClass(detail, 'strata-fact') : [];
   }
 
+  // 明细行序为最近在最上面；逐笔编号即期望的倒序序列本身。
+  function factLabels(nodes: any[]) {
+    return nodes.map((node: any) => {
+      const match = treeText(node).match(/压缩 #(\d+)/);
+      return match ? Number(match[1]) : null;
+    });
+  }
+
   it('全局详情：每页 10 条、全局序号不重置、翻到末页才显加载更多', async () => {
     const { transport, rt, mountGlobal } = setupUi();
     mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({
-      sessions: [session('s1', '会话一'), session('s2', '会话二', { lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
+      sessions: [session('s1', '会话一', { compressCount: 25 }), session('s2', '会话二', { lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
     }));
     await settle(rt);
     for (const call of transport.of('facts')) {
-      reply(call, factsPayload(manyFacts('s1', 25), { nextCursor: 'facts-more' }));
+      reply(call, factsPayload(manyFacts('s1', 25).reverse(), { nextCursor: 'facts-more' }));
     }
     await settle(rt);
     let text = treeText(rt.tree);
     expect(detailFacts(rt)).toHaveLength(10);
     expect(text).toContain('第 1 / 3 页 · 共 25 条');
-    expect(text).toContain('压缩 #1');
-    expect(text).toContain('压缩 #10');
-    expect(text).not.toContain('压缩 #11');
+    expect(factLabels(detailFacts(rt))).toEqual([25, 24, 23, 22, 21, 20, 19, 18, 17, 16]);
     expect(text).not.toContain('加载更多明细');
     expect(pagerButton(rt, '上一页').props.disabled).toBe(true);
     expect(pagerButton(rt, '下一页').props.disabled).toBe(false);
@@ -2076,9 +2082,7 @@ describe('逐笔记录前端切片分页', () => {
     text = treeText(rt.tree);
     expect(detailFacts(rt)).toHaveLength(10);
     expect(text).toContain('第 2 / 3 页 · 共 25 条');
-    expect(text).toContain('压缩 #11');
-    expect(text).toContain('压缩 #20');
-    expect(text).not.toContain('压缩 #21');
+    expect(factLabels(detailFacts(rt))).toEqual([15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
     expect(text).not.toContain('加载更多明细');
 
     pagerButton(rt, '下一页').props.onClick();
@@ -2086,9 +2090,7 @@ describe('逐笔记录前端切片分页', () => {
     text = treeText(rt.tree);
     expect(detailFacts(rt)).toHaveLength(5);
     expect(text).toContain('第 3 / 3 页 · 共 25 条');
-    expect(text).toContain('压缩 #21');
-    expect(text).toContain('压缩 #25');
-    expect(text).not.toContain('压缩 #26');
+    expect(factLabels(detailFacts(rt))).toEqual([5, 4, 3, 2, 1]);
     expect(pagerButton(rt, '下一页').props.disabled).toBe(true);
     expect(text).toContain('加载更多明细');
 
@@ -2103,10 +2105,10 @@ describe('逐笔记录前端切片分页', () => {
     mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({
-      sessions: [session('s1', '会话一'), session('s2', '会话二', { lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
+      sessions: [session('s1', '会话一', { compressCount: 25 }), session('s2', '会话二', { compressCount: 25, lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
     }));
     await settle(rt);
-    for (const call of transport.of('facts')) reply(call, factsPayload(manyFacts('s1', 25)));
+    for (const call of transport.of('facts')) reply(call, factsPayload(manyFacts('s1', 25).reverse()));
     await settle(rt);
     pagerButton(rt, '下一页').props.onClick();
     await settle(rt);
@@ -2120,12 +2122,11 @@ describe('逐笔记录前端切片分页', () => {
     await settle(rt);
     const lastFactsCall = transport.of('facts').at(-1);
     expect(lastFactsCall).toBeDefined();
-    reply(lastFactsCall, factsPayload(manyFacts('s2', 25)));
+    reply(lastFactsCall, factsPayload(manyFacts('s2', 25).reverse()));
     await settle(rt);
     const text = treeText(rt.tree);
     expect(text).toContain('第 1 / 3 页 · 共 25 条');
-    expect(text).toContain('压缩 #1');
-    expect(text).not.toContain('压缩 #21');
+    expect(factLabels(detailFacts(rt))).toEqual([25, 24, 23, 22, 21, 20, 19, 18, 17, 16]);
     rt.unmount();
   });
 
@@ -2133,21 +2134,21 @@ describe('逐笔记录前端切片分页', () => {
     const { transport, rt, mount } = setupUi();
     mount();
     await settle(rt);
-    reply(transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    reply(transport.of('sessions')[0], sessionsPayload([session('s1', '会话一', { compressCount: 15 })]));
     await settle(rt);
-    reply(transport.of('facts')[0], factsPayload(manyFacts('s1', 15)));
+    reply(transport.of('facts')[0], factsPayload(manyFacts('s1', 15).reverse()));
     await settle(rt);
     let text = treeText(rt.tree);
     expect(findByClass(rt.tree, 'strata-fact')).toHaveLength(10);
     expect(text).toContain('第 1 / 2 页 · 共 15 条');
-    expect(text).not.toContain('压缩 #11');
+    expect(factLabels(findByClass(rt.tree, 'strata-fact'))).toEqual([15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
 
     pagerButton(rt, '下一页').props.onClick();
     await settle(rt);
     text = treeText(rt.tree);
     expect(findByClass(rt.tree, 'strata-fact')).toHaveLength(5);
     expect(text).toContain('第 2 / 2 页 · 共 15 条');
-    expect(text).toContain('压缩 #15');
+    expect(factLabels(findByClass(rt.tree, 'strata-fact'))).toEqual([5, 4, 3, 2, 1]);
     rt.unmount();
   });
 
