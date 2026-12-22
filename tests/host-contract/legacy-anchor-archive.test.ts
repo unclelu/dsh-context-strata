@@ -10,11 +10,11 @@ import {
   LegacyAnchorArchiveError,
   readPendingArchive,
   type LegacyArchiveStep,
-} from '../../src/host/anchor-archive.js';
+} from '../../src/host/legacy/anchor-archive.js';
 import {
   inspectLegacyAnchors,
   resolveLegacyAnchorBackupRoot,
-} from '../../src/host/legacy-anchor-source.js';
+} from '../../src/host/legacy/anchor-source.js';
 
 const dirs: string[] = [];
 

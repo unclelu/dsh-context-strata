@@ -6,6 +6,12 @@
  * and seals on scope release: no new saves, no timers, only requests already
  * accepted by this permit may still settle. Worker requests are serialized
  * across permits so an older in-flight value can never overtake a newer one.
+ *
+ * This module stays in host/ on purpose: a permit's lifecycle is bound to the
+ * host-owned agent scope (attached synchronously, sealed on scope release),
+ * so it is a genuine host surface rather than pure codec logic — unlike the
+ * snapshot codec in core/anchor-snapshot.ts and the one-shot legacy migration
+ * files grouped under host/legacy/.
  */
 import type { AnchorPersistence } from '../store/anchor-repository.js';
 import type { SessionRuntime } from '../core/scheduler.js';

@@ -11,8 +11,8 @@ import { parseSnapshot, type PersistedAnchorSnapshot } from '../../src/core/anch
 import {
   importLegacyAnchorsOnce,
   type LegacyAnchorImportResult,
-} from '../../src/host/legacy-anchor-importer.js';
-import { readPendingArchive } from '../../src/host/anchor-archive.js';
+} from '../../src/host/legacy/anchor-importer.js';
+import { readPendingArchive } from '../../src/host/legacy/anchor-archive.js';
 
 const dirs: string[] = [];
 const stores: StoreClient[] = [];

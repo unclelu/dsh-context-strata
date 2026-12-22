@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AnchorGateway } from '../../src/host/anchor-gateway.js';
-import { importLegacyAnchorsOnce } from '../../src/host/legacy-anchor-importer.js';
+import { importLegacyAnchorsOnce } from '../../src/host/legacy/anchor-importer.js';
 import { AnchorRepository } from '../../src/store/anchor-repository.js';
 import { openStore, type StoreClient } from '../../src/store/store-client.js';
 import { StatsReadService } from '../../src/stats/read-service.js';

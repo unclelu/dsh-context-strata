@@ -1,5 +1,5 @@
-import type { StoreClient } from '../store/store-client.js';
-import { AnchorImportRepository } from '../store/anchor-import-repository.js';
+import type { StoreClient } from '../../store/store-client.js';
+import { AnchorImportRepository } from '../../store/anchor-import-repository.js';
 import {
   acknowledgeLegacyArchive,
   archiveLegacyAnchors,
@@ -13,7 +13,7 @@ import {
   resolveLegacyAnchorBackupRoot,
   type LegacyAnchorInspection,
   type LegacyAnchorSourceOptions,
-} from './legacy-anchor-source.js';
+} from './anchor-source.js';
 
 export type LegacyAnchorImportOptions = LegacyAnchorSourceOptions & {
   store: StoreClient;

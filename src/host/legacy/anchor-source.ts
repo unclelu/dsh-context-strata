@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseSnapshot, type PersistedAnchorSnapshot } from '../core/anchor-snapshot.js';
+import { parseSnapshot, type PersistedAnchorSnapshot } from '../../core/anchor-snapshot.js';
 
 /**
  * Isolated read-only adapter for the retired storage-json anchor layout.
