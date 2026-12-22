@@ -1,6 +1,7 @@
 /**
- * 插件装配层：薄入口，只做依赖装配与事件接线，
- * 不含调度判断（判断在 `core/scheduler.decide`，渲染在 `core/render`）。
+ * 插件装配层：薄入口，只做依赖装配、事件接线与 pre-step 的 IO 排序，
+ * 不含调度判断与纯派生（派生在 `core/prestep` 与 `core/scheduler`，
+ * 渲染在 `core/render`）。
  *
  * pre-step 处理器职责（判定点只在 pre-step）：
  * 1. 不按会话类型分流：subagent/fork/普通会话同权调度（结构修复定案）；
@@ -28,6 +29,14 @@ import { StrataConfigSchema } from './config-schema.js';
 import { assessSurface } from './core/assessment.js';
 import { planCandidates, type CandidatePlan } from './core/candidates.js';
 import { classifyIntent } from './core/nudge.js';
+import {
+  buildFinalRuntime,
+  buildNudgeLogEntry,
+  consumeDeferSkipArm,
+  diffIncrements,
+  nextDeferSkipArmed,
+  synthesizeEffConfig,
+} from './core/prestep.js';
 import { renderNudgeList } from './core/render.js';
 import { decide, reseedRuntimeForReenable, type SessionRuntime } from './core/scheduler.js';
 import { HostAdapter, isGateFailure } from './host/adapter.js';
@@ -467,25 +476,11 @@ export async function installStrata(
     //（实时读只在此处与采样门合成，不回写快照）；候选规划/planStatus/decide 同源。
     const effEnabled = runtime.configSnapshot.enabled && compressionLiveNow;
 
-    // 累计计数差分（首次观测采纳当次计数为游标）。游标只吃调度消费的
-    // 三项；工具调用计数（counts.toolCalls）是只读观测面，不入游标也不参与差分。
-    const cursor = runtime.incrementsCursor ?? {
-      modelStepsCompleted: snapshot.counts.modelStepsCompleted,
-      compressCompleted: snapshot.counts.compressCompleted,
-      nativeCompressCompleted: snapshot.counts.nativeCompressCompleted,
-    };
-    const increments = {
-      modelStepsCompleted: Math.max(0, snapshot.counts.modelStepsCompleted - cursor.modelStepsCompleted),
-      compressCompleted: Math.max(0, snapshot.counts.compressCompleted - cursor.compressCompleted),
-      nativeCompressCompleted: Math.max(0, snapshot.counts.nativeCompressCompleted - cursor.nativeCompressCompleted),
-    };
+    // 累计计数差分（纯派生 core/prestep.diffIncrements）
+    const increments = diffIncrements(runtime.incrementsCursor, snapshot.counts);
 
-    // 投递步排除（臂消耗一次性）
-    let armed = runtime.deferSkipArmed === true;
-    if (armed && increments.modelStepsCompleted > 0) {
-      increments.modelStepsCompleted = Math.max(0, increments.modelStepsCompleted - 1);
-      armed = false;
-    }
+    // 投递步排除（臂消耗一次性，纯派生 core/prestep.consumeDeferSkipArm）
+    let armed = consumeDeferSkipArm(runtime.deferSkipArmed, increments);
 
     const hadPendingBefore = runtime.defer.pending !== undefined;
     // 候选规划接线：decide 前同步评估候选（只读快照块表，不触 measure）。
@@ -508,11 +503,7 @@ export async function installStrata(
           : 'ok';
     // 双键每轮现算：总开关与增长阈值同源于 volatile 实时读（保存返回后
     // 下一轮步即新值）；与快照全等时原样传快照，零分配常态不变。
-    const effGrowth = growthLive();
-    const effConfig = effEnabled === runtime.configSnapshot.enabled
-        && effGrowth === runtime.configSnapshot.growthTokens
-      ? runtime.configSnapshot
-      : { ...runtime.configSnapshot, enabled: effEnabled, growthTokens: effGrowth };
+    const effConfig = synthesizeEffConfig(runtime.configSnapshot, effEnabled, growthLive());
     const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, anchorBuilding } = decide(snapshot, runtime, effConfig, snapshot.counts.modelStepsCompleted, {
       increments,
       anchorSample,
@@ -520,7 +511,7 @@ export async function installStrata(
       ...(planStatus !== undefined ? { planStatus } : {}),
       ...(plan?.blocked !== undefined ? { blocked: plan.blocked } : {}),
     });
-    if (decision !== 'none' && !hadPendingBefore) armed = true;
+    armed = nextDeferSkipArmed(armed, decision, hadPendingBefore);
 
     // 分级：intent 只改措辞不改判定。pending 未响应取
     // 入口口径（hadPendingBefore，decide 前捕获）——newRuntime.pending 每轮
@@ -536,36 +527,26 @@ export async function installStrata(
 
     // 判定日志：decide 后合成 entry 落会话侧表（不进 runtime、
     // 不落锚定记录）；lastNudgeStep/baseline 取 newRuntime 供抑制轮对照。
-    store.appendNudgeLog(sessionId, {
+    store.appendNudgeLog(sessionId, buildNudgeLogEntry({
       step: snapshot.counts.modelStepsCompleted,
       turn: snapshot.openTurn,
       decision,
       reason,
-      ...(triggerGrowth !== undefined ? { growth: triggerGrowth } : {}),
-      ...(threshold !== undefined ? { threshold } : {}),
-      ...(intent !== undefined ? { intent } : {}),
-      ...(anchorBuilding === true ? { anchorBuilding: true } : {}),
-      ...(plan !== undefined ? { candidateTokens: plan.totalTokens, candidateCount: plan.totalCount } : {}),
-      ...(planStatus !== undefined ? { planStatus } : {}),
-      streak: newRuntime.defer.streak,
-      pending: newRuntime.defer.pending !== undefined,
-      lastNudgeStep: newRuntime.lastNudgeStep,
-      baseline: Number.isFinite(newRuntime.stepBaselineTokens)
-        ? Number(newRuntime.stepBaselineTokens)
-        : null,
-    });
+      growthTokens: triggerGrowth,
+      threshold,
+      intent,
+      anchorBuilding,
+      plan,
+      planStatus,
+      newRuntime,
+    }));
 
-    const finalRuntime: SessionRuntime = {
-      ...newRuntime,
-      incrementsCursor: {
-        modelStepsCompleted: snapshot.counts.modelStepsCompleted,
-        compressCompleted: snapshot.counts.compressCompleted,
-        nativeCompressCompleted: snapshot.counts.nativeCompressCompleted,
-      },
-      deferSkipArmed: armed,
-      // 本轮实时开关值落账（每轮恒写，含 false）：供下轮翻转判定与恒存捕获。
-      compressionLiveAtLastStep: compressionLiveNow,
-    };
+    const finalRuntime: SessionRuntime = buildFinalRuntime(
+      newRuntime,
+      snapshot.counts,
+      armed,
+      compressionLiveNow,
+    );
     if (owned) store.setOwned(agent, sessionId, finalRuntime);
     else store.set(sessionId, finalRuntime);
 
