@@ -109,6 +109,13 @@ function isVolatileRef<T>(value: unknown): value is Volatile<T> {
     && Symbol.for('cosmokit.volatile.write') in value;
 }
 
+/** raw 为 volatile 引用时产出实时读闭包（读语义差异留调用点），否则 undefined。 */
+function volatileReader<T>(raw: unknown, read: (value: unknown) => T): (() => T) | undefined {
+  if (!isVolatileRef<T>(raw)) return undefined;
+  const ref = raw;
+  return (): T => read(ref.get());
+}
+
 /** 装配全部组件并接线（投影 unit 先行注册，其余服务面缺配时跳过）。 */
 export async function installStrata(
   ctx: Context,
@@ -121,12 +128,9 @@ export async function installStrata(
   const rawCompression = rawRecord.compressionEnabled;
   let liveFromRef: (() => boolean) | undefined;
   let normalizeInput: Record<string, unknown> = rawRecord;
-  if (isVolatileRef(rawCompression)) {
-    const ref = rawCompression;
-    liveFromRef = (): boolean => {
-      const value = ref.get();
-      return typeof value === 'boolean' ? value : true;
-    };
+  // 布尔读：非布尔现值回 true 字面（宿主误配时按压缩总开关默认开）。
+  liveFromRef = volatileReader<boolean>(rawCompression, (value) => (typeof value === 'boolean' ? value : true));
+  if (liveFromRef !== undefined) {
     normalizeInput = { ...rawRecord, compressionEnabled: liveFromRef() };
   }
   // 增长阈值同纪律提取：get() 当前值须先解出再冻结；实时读每次经
@@ -134,9 +138,9 @@ export async function installStrata(
   // 初值同一口径，不另写净化式。
   const rawGrowth = rawRecord.growthTokens;
   let growthLiveFromRef: (() => number) | undefined;
-  if (isVolatileRef<number>(rawGrowth)) {
-    const ref = rawGrowth;
-    growthLiveFromRef = (): number => normalizePluginConfig({ growthTokens: ref.get() }).growthTokens;
+  // 数值读：每读经 normalizePluginConfig 归一域净化，与初值同一口径。
+  growthLiveFromRef = volatileReader<number>(rawGrowth, (value) => normalizePluginConfig({ growthTokens: value }).growthTokens);
+  if (growthLiveFromRef !== undefined) {
     normalizeInput = { ...normalizeInput, growthTokens: growthLiveFromRef() };
   }
   // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
@@ -323,39 +327,40 @@ export async function installStrata(
   // （不声明 isConcurrencySafe），PTC 子调用入口翻译不在本层做
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
-    const offStatus = toolsService.register(
+    // 注册 + off 入清理表收一处（注册顺序与 off 数组语义逐字不变）。
+    const registerTool = (tool: any): void => {
+      const off = toolsService.register(tool);
+      if (typeof off === 'function') cleanups.push(off);
+    };
+    registerTool(
       createContextStatusTool({ adapter, store, config, isCompressionEnabled: compressionLive, readGrowthTokens: growthLive }),
     );
-    if (typeof offStatus === 'function') cleanups.push(offStatus);
-    const offCompress = toolsService.register(
+    registerTool(
       createContextCompressTool({
         adapter, store, config,
         isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
-    if (typeof offCompress === 'function') cleanups.push(offCompress);
     // context_retire 检查点生命周期三动作编排（retire/restore 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（落盘后块表迁移，与 compress 同纪律）。
     // adapter 结构面满足 RetireAdapter（getOriginTexts 前置解析面为既有只读扩面）。
-    const offRetire = toolsService.register(
+    registerTool(
       createContextRetireTool({
         adapter, store, config,
         isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
-    if (typeof offRetire === 'function') cleanups.push(offRetire);
     // context_rewrite 检查点生命周期文本动作编排（rewrite 面）——同无条件
     // 出口注册；exclusive 不声明 isConcurrencySafe（恒先解析后快照 + 落盘后块表迁移）。
-    const offRewrite = toolsService.register(
+    registerTool(
       createContextRewriteTool({
         adapter, store, config,
         isCompressionEnabled: compressionLive,
         onPersisted: (sessionId) => safeNotifyPersisted(sessionId, true),
       }),
     );
-    if (typeof offRewrite === 'function') cleanups.push(offRewrite);
     // retrieve/search parallel-safe 只读——同无条件出口注册，
     // 定义上声明 isConcurrencySafe；与 compress exclusive 刻意不声明成对
     //
@@ -367,7 +372,7 @@ export async function installStrata(
     const resolveWorkspaceCwd = typeof workingDirectory?.get === 'function'
       ? (target: unknown) => workingDirectory.get(target) as string
       : undefined;
-    const offRetrieve = toolsService.register(
+    registerTool(
       createContextRetrieveTool({
         adapter,
         store,
@@ -375,11 +380,9 @@ export async function installStrata(
         ...(resolveWorkspaceCwd !== undefined ? { resolveWorkspaceCwd } : {}),
       }),
     );
-    if (typeof offRetrieve === 'function') cleanups.push(offRetrieve);
-    const offSearch = toolsService.register(
+    registerTool(
       createContextSearchTool({ adapter, store, config }),
     );
-    if (typeof offSearch === 'function') cleanups.push(offSearch);
   }
 
   /**
