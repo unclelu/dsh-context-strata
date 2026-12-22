@@ -3,7 +3,7 @@ import { createSummaryResolver } from '../../src/stats/summary-resolver.js';
 import type {
   SessionLogHandle,
   SessionLogPersistence,
-} from '../../src/host/session-log-source.js';
+} from '../../src/ports/session-log-source.js';
 
 const checkpoint = (compactionId: string, content: unknown) => ({
   type: 'user/message',

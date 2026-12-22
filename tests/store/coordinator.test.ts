@@ -6,12 +6,12 @@ import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session';
 import type { LogRecord } from '../../src/core/compression-log.js';
 import { meterTransaction } from '../../src/core/txbuilder.js';
 import { IndexCoordinator, COMPRESSION_INDEXER_VERSION } from '../../src/indexing/coordinator.js';
-import { sessionLogIdentity } from '../../src/host/session-log-source.js';
+import { sessionLogIdentity } from '../../src/ports/session-log-source.js';
 import type {
   SessionLogHandle,
   SessionLogPersistence,
   SessionLogSnapshot,
-} from '../../src/host/session-log-source.js';
+} from '../../src/ports/session-log-source.js';
 import { IndexRepository } from '../../src/store/index-repository.js';
 import { StatsQueryRepository } from '../../src/store/stats-queries.js';
 import { openStore } from '../../src/store/store-client.js';

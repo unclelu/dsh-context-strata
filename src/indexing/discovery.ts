@@ -2,8 +2,8 @@
  * 名单补查的纯辅助：把宿主快照收敛为来源身份与真实长度提示，并判定可逆的
  * 重新核对原因。本模块不打开日志、不访问数据库，也不把名单缺席当删除。
  */
-import type { SessionLogSnapshot } from '../host/session-log-source.js';
-import { sessionLogIdentity } from '../host/session-log-source.js';
+import type { SessionLogSnapshot } from '../ports/session-log-source.js';
+import { sessionLogIdentity } from '../ports/session-log-source.js';
 import type { SourceRecord } from '../store/index-repository.js';
 import { COMPRESSION_INDEXER_VERSION } from '../core/compression-log.js';
 

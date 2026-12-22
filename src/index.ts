@@ -47,7 +47,7 @@ import {
 } from './core/anchor-snapshot.js';
 import { AnchorGateway, type AnchorHandle } from './host/anchor-gateway.js';
 import { importLegacyAnchorsOnce } from './host/legacy-anchor-importer.js';
-import { createSessionLogSource, type SessionLogPersistence } from './host/session-log-source.js';
+import { createSessionLogSource, type SessionLogPersistence } from './ports/session-log-source.js';
 import { registerStatsRoutes } from './host/stats-route.js';
 import { registerSettingsRoute } from './host/settings-route.js';
 import { StatsInvalidationHub } from './host/stats-events.js';

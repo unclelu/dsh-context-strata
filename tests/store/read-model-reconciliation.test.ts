@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openStore, isStoreFailure } from '../../src/store/store-client.js';
 import { IndexRepository, type CommitBatch, type FactCandidate } from '../../src/store/index-repository.js';
 import { IndexCoordinator } from '../../src/indexing/coordinator.js';
-import type { SessionLogPersistence } from '../../src/host/session-log-source.js';
+import type { SessionLogPersistence } from '../../src/ports/session-log-source.js';
 
 const dirs: string[] = [];
 const stores: Awaited<ReturnType<typeof openStore>>[] = [];

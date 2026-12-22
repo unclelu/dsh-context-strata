@@ -18,7 +18,7 @@ import {
   type SessionLogHandle,
   type SessionLogPersistence,
   type SessionLogSnapshot,
-} from '../../src/host/session-log-source.js';
+} from '../../src/ports/session-log-source.js';
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session';
 import { foldLogPage } from '../../src/indexing/scan.js';
 import { METER_VERSION, meterTransaction } from '../../src/core/txbuilder.js';

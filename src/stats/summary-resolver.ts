@@ -9,7 +9,7 @@ import {
   classifySessionLogError,
   createSessionLogSource,
   type SessionLogPersistence,
-} from '../host/session-log-source.js';
+} from '../ports/session-log-source.js';
 
 export type SummaryReadState = 'available' | 'missing' | 'unavailable';
 

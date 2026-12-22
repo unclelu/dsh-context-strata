@@ -32,7 +32,7 @@ import {
   runtimeFromSnapshot,
   type PersistedAnchorSnapshot,
 } from '../../src/core/anchor-snapshot.js';
-import { createSessionLogSource } from '../../src/host/session-log-source.js';
+import { createSessionLogSource } from '../../src/ports/session-log-source.js';
 import { IndexCoordinator } from '../../src/indexing/coordinator.js';
 import { foldLogPage } from '../../src/indexing/scan.js';
 import { StatsReadService } from '../../src/stats/read-service.js';

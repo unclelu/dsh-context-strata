@@ -6,8 +6,8 @@ import { PermanentLogError, COMPRESSION_INDEXER_VERSION } from '../core/compress
 import type { FactCandidate, OpenCompaction } from '../core/compression-log.js';
 import type { IndexRepository, ClaimedLease, SourceRecord, SourceOutcome, SourceStatus, TitleSnapshot } from '../store/index-repository.js';
 import { isStoreFailure } from '../store/worker-protocol.js';
-import type { SessionLogPersistence, SessionLogHandle, SessionLogSnapshot } from '../host/session-log-source.js';
-import { LogSourceError, classifySessionLogError, sessionLogIdentity } from '../host/session-log-source.js';
+import type { SessionLogPersistence, SessionLogHandle, SessionLogSnapshot } from '../ports/session-log-source.js';
+import { LogSourceError, classifySessionLogError, sessionLogIdentity } from '../ports/session-log-source.js';
 import { describeDiscoveredSession, discoveryRecheckReason } from './discovery.js';
 import { chooseScanMode, foldLogPage, isContiguousPage } from './scan.js';
 

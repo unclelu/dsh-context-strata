@@ -17,7 +17,7 @@ import type {
   SessionLogHandle,
   SessionLogPersistence,
   SessionLogSnapshot,
-} from '../../src/host/session-log-source.js';
+} from '../../src/ports/session-log-source.js';
 import { IndexRepository } from '../../src/store/index-repository.js';
 import { openStore } from '../../src/store/store-client.js';
 
