@@ -1,5 +1,5 @@
 /**
- * 分层 import 图锁定测试（阶段 6a）。
+ * 分层 import 图锁定测试。
  *
  * 规则唯一来源：docs/superpowers/specs/2026-12-22-structure-refactor-design.md
  * 「目标层序与依赖规则」表。扫描 src 下全部 .ts 与 .mjs（含 workers 与
@@ -62,7 +62,7 @@ function clauseIsTypeOnly(clause: string): boolean {
 }
 
 const FROM_RE =
-  /(?:^|\n)[ \t]*(import|export)\s+(type\s+)?([^'";]*?)\s+from\s*['"]([^'"]+)['"]|(?:^|\n)[ \t]*import\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  /(?:^|\n)[ \t]*(import|export)\s+(type\s+)?([^'"`;]*?)\s+from\s*['"`]([^'"`]+)['"`]|(?:^|\n)[ \t]*import\s*['"`]([^'"`]+)['"`]|\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
 
 function collectEdges(): Edge[] {
   const edges: Edge[] = [];
@@ -99,17 +99,23 @@ const EDGES = collectEdges();
 const EXCEPTIONS: ReadonlyArray<{
   readonly fromFile: string;
   readonly specifierPrefix: string;
+  // 例外只豁免声明过的边型：例外 1 是类型边，改成值 import 立即被层序表与环检测抓住；
+  // 例外 2/3 是值边。边型不符的同前缀边不再整条跳过。
+  readonly kind: EdgeKind;
   readonly note: string;
 }> = [
-  { fromFile: 'host/stats-route.ts', specifierPrefix: '../stats/', note: 'host→stats 仅 import type（例外 1）' },
-  { fromFile: 'tools/status.ts', specifierPrefix: '../config.js', note: 'tools/status→config 值边（例外 2）' },
-  { fromFile: 'tools/append-inputs.ts', specifierPrefix: '@deepseek-ai/', note: 'tools/append-inputs→dsh-* 值边（例外 3）' },
+  { fromFile: 'host/stats-route.ts', specifierPrefix: '../stats/', kind: 'type', note: 'host→stats 仅 import type（例外 1）' },
+  { fromFile: 'tools/status.ts', specifierPrefix: '../config.js', kind: 'value', note: 'tools/status→config 值边（例外 2）' },
+  { fromFile: 'tools/append-inputs.ts', specifierPrefix: '@deepseek-ai/', kind: 'value', note: 'tools/append-inputs→dsh-* 值边（例外 3）' },
 ];
 
 function exceptionFor(edge: Edge): boolean {
-  return EXCEPTIONS.some(
-    (e) => e.fromFile === edge.fromFile && edge.specifier.startsWith(e.specifierPrefix),
-  );
+  for (const e of EXCEPTIONS) {
+    if (e.fromFile === edge.fromFile && e.kind === edge.kind && edge.specifier.startsWith(e.specifierPrefix)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // —— 层序表（逐行转录规格）——————————————————————————————————————————
@@ -143,6 +149,11 @@ describe('分层依赖规则（规格层序表锁定）', () => {
   it('扫描面非空（src 全部 ts/mjs 已纳入）', () => {
     expect(listSourceFiles(SRC_ROOT).length).toBeGreaterThan(50);
     expect(EDGES.length).toBeGreaterThan(50);
+  });
+
+  it('config.ts 为叶子（零出边：例外 2 与 core→config 值边的正当性前提；根层其余文件为组合根不设限）', () => {
+    const out = EDGES.filter((e) => e.fromFile === 'config.ts');
+    expect(out).toEqual([]);
   });
 
   it('全部相对 import 符合层序表（type/value 分流）', () => {
@@ -224,7 +235,6 @@ describe('目录级无环（值边；host→stats 类型边不计环）', () => 
       rel.includes('/') ? rel.split('/')[0] : rel.replace(/\.(ts|mjs)$/, '');
     for (const edge of EDGES) {
       if (edge.kind !== 'value' || !edge.specifier.startsWith('.')) continue;
-      if (exceptionFor(edge) && edge.fromLayer === 'host') continue; // 例外 1 为类型边，天然不在值图
       const target = resolveTarget(edge.fromFile, edge.specifier);
       const targetNode = target.includes('/') ? target.split('/')[0] : target;
       add(nodeOfFile(edge.fromFile), targetNode);
@@ -263,7 +273,8 @@ describe('目录级无环（值边；host→stats 类型边不计环）', () => 
   it('例外清单三条均仍有现行边（防僵尸例外：边消失须同删条目）', () => {
     for (const e of EXCEPTIONS) {
       const alive = EDGES.some(
-        (edge) => edge.fromFile === e.fromFile && edge.specifier.startsWith(e.specifierPrefix),
+        (edge) =>
+          e.fromFile === edge.fromFile && edge.specifier.startsWith(e.specifierPrefix) && e.kind === edge.kind,
       );
       expect(alive, `${e.note}：例外已无现行边，应删除`).toBe(true);
     }
