@@ -32,6 +32,9 @@
   "files": [
     "dist",
     "client.js",
+    "client.format.js",
+    "client.controller.js",
+    "client.view.js",
     "cordis.patch.yml",
     "README.md"
   ],

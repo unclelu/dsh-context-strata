@@ -18,9 +18,13 @@ import { registerStatsRoutes } from '../../src/host/stats-route.js';
 import type { StatsFetchRouteLike } from '../../src/host/route-common.js';
 
 const source = readFileSync('client.js', 'utf8');
+const chunkSources: Record<string, string> = {
+  'client.format.js': readFileSync('client.format.js', 'utf8'),
+  'client.controller.js': readFileSync('client.controller.js', 'utf8'),
+  'client.view.js': readFileSync('client.view.js', 'utf8'),
+};
 
 function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>, slotsOpts: any = {}) {
-  let definition: any;
   const rt = makeReactRuntime();
   let component: any;
   const registrations: any[] = [];
@@ -77,15 +81,32 @@ function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>, slotsOpts:
     clearTimeout: timers ? timers.clearTimeout : clearTimeout,
     document: { baseURI: 'http://127.0.0.1:3080/', visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
     ...env,
-    __ModuleLoader__: { load(def: any) { definition = def; } },
+    // 注册表语义（镜像 rc.4 宿主）：load 按 chunk 文件名收集注册（无 chunk 字段为入口），
+    // require 对 './client.<name>.js' 物化对应 chunk factory 单次缓存，对 'react' 返回假 React。
+    __ModuleLoader__: {
+      load(def: any) {
+        const key = def.chunk ?? '';
+        if (registry.has(key)) throw new Error(`duplicate factory registration for "${key || def.id}"`);
+        registry.set(key, def);
+      },
+    },
+  };
+  const registry = new Map<string, any>();
+  const materialized = new Map<string, any>();
+  const requireShim = (name: string) => {
+    if (name === 'react') return rt.React;
+    const chunkName = name.startsWith('./') ? name.slice(2) : name;
+    if (!registry.has(chunkName)) throw new Error(`require of unregistered chunk: ${name}`);
+    if (!materialized.has(chunkName)) materialized.set(chunkName, registry.get(chunkName).factory(requireShim));
+    return materialized.get(chunkName);
   };
   const context = vm.createContext(sandbox);
   context.window = context;
   vm.runInContext(source, context, { filename: 'client.js' });
-  const plugin = definition.factory((name: string) => {
-    if (name === 'react') return rt.React;
-    throw new Error(`unexpected require: ${name}`);
-  });
+  for (const [fileName, chunkSource] of Object.entries(chunkSources)) {
+    vm.runInContext(chunkSource, context, { filename: fileName });
+  }
+  const plugin = registry.get('').factory(requireShim);
   plugin.apply({
     slots: slotsFake,
     effect(fn: () => any) {
@@ -829,7 +850,7 @@ function findInputs(node: any, out: any[] = []): any[] {
 }
 
 describe('统计工作台双栏布局', () => {
-  const css = (source.match(/const STATS_CSS = `([\s\S]*?)`;/) || [])[1] || '';
+  const css = (chunkSources['client.view.js'].match(/const STATS_CSS = `([\s\S]*?)`;/) || [])[1] || '';
   const rule = (selector: string) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = css.match(new RegExp(escaped + '\\s*\\{([^}]*)\\}'));
