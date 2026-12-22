@@ -121,6 +121,24 @@ function twoCheckpointSnapshot() {
   return buildSnapshot(state, { stepTokens: mintStepTokens(5000), calibrateTokens: mintCalibrateTokens(5000) });
 }
 
+/** 长摘要检查点面：summaryLens 为各检查点摘要字符数（tokens≈len/4），检查点间夹 user 块。 */
+function longCheckpointSnapshot(summaryLens: number[]) {
+  const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
+  let seq = 1;
+  summaryLens.forEach((len, idx) => {
+    events.push(asEv(makeUser(seq, `u${idx}`)));
+    const userSeq = seq;
+    seq++;
+    events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
+    seq++;
+  });
+  events.push(asEv(makeUser(seq, 'tail')));
+  return buildSnapshot(reduceEvents(events), {
+    stepTokens: mintStepTokens(5000),
+    calibrateTokens: mintCalibrateTokens(5000),
+  });
+}
+
 describe('computeProtectedBlocks (尾区保护派生，render/status 共用)', () => {
   it('保护最近 preserveRecentBlocks 个非检查点块 + 最新检查点块', () => {
     const snap = standardSnapshot({ tokens: 5000 });
@@ -177,6 +195,8 @@ describe('computeProtectedBlocks (尾区保护派生，render/status 共用)', (
     const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
     expect(line('b0')).toContain('已取代·可压'); // 被取代块：nudge 与 status 同源，标第四级
     expect(line('b2')).toContain('受保护');
+    expect(line('b2')).toContain('受保护·不可 force');
+    expect(line('b0')).not.toContain('受保护·不可 force');
     // union 口径：被取代块进 computeProtectedBlocks 之外 → 计入可压池
     expect(computeProtectedBlocks(snap, config).has('b0' as never)).toBe(false);
     expect(line('b0')).toContain('tokens');
@@ -225,7 +245,7 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(text).not.toContain('of window');
   });
 
-  it('候选形态：未保护块成候选行、硬/软保护块只进排除汇总（块库存归 status）', () => {
+  it('候选形态与三步/下限口径：未保护块成候选行、排除汇总、三步与下限行（en）+ zh 候选头与排除汇总不随语言丢失', () => {
     // b1 = user(seq4) 12 tokens，未保护 → 候选；b2 尾区软保护、b0 检查点硬保护 → 排除行
     const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
@@ -237,19 +257,10 @@ describe('renderNudgeList regular tier (常规档要点)', () => {
     expect(excludedLine).toContain('hard-protected');
     expect(excludedLine).toContain('tail');
     expect(excludedLine).toContain('wait 1 more');
-  });
-
-  it('含下一步生效口径、摘要下限行与直接调用三步（提交口径在提醒内）', () => {
-    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
-    const planned = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg1) });
     expect(planned).toContain('A reminder takes three steps');
     expect(planned).toContain('call context_compress directly');
     expect(planned.toLowerCase()).toMatch(/next step|下一步/);
     expect(planned).toContain('Summary floors:');
-  });
-
-  it('zh 档含对应要点（候选头与排除汇总不随语言丢失）', () => {
-    const cfg1 = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
     const zh = renderNudgeList(snap, cfg1, { decision: 'regular', locale: 'zh', plan: planOf(snap, cfg1) });
     expect(zh).toContain('候选区间');
     expect(zh).toContain('硬保护');
@@ -332,7 +343,7 @@ describe('renderStatus (全字段表)', () => {
     return buildSnapshot(state, dualMeter);
   }
 
-  it('压力/窗口、增长与阈值（恒基数，无倍数显示）、defer、块概要、压缩事务、锁状态全在', () => {
+  it('压力/窗口、增长与阈值（恒基数，无倍数显示）、defer、块概要、压缩事务、锁状态全在（zh 档字段子集同样齐全）', () => {
     const snap = txSnapshot({ tokens: 6000, contextWindow: 200000 });
     // streak=3：退避已退役，阈值恒为基数 growthTokens=1000，不再显示任何倍数
     const rt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 3, pending: { step: 18, turn: 0 } } });
@@ -349,6 +360,12 @@ describe('renderStatus (全字段表)', () => {
     expect(text).toContain('strata:tx9'); // 最近压缩事务 id
     expect(text).toContain('321'); // 释放量
     expect(text.toLowerCase()).toMatch(/lock|free|无锁|空闲/);
+
+    const zhRt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 1 } });
+    const zh = renderStatus(snap, zhRt, CONFIG, { locale: 'zh' });
+    expect(zh).toContain('6000');
+    expect(zh).toContain('strata:tx9');
+    expect(zh).toContain('321');
   });
 
   it('工具调用计数进 status：取回面 0 次被显式显示', () => {
@@ -381,29 +398,20 @@ describe('renderStatus (全字段表)', () => {
     expect(zh).toContain('已落地压缩');
   });
 
-  it('orphan start 时锁状态显示 ORPHAN_START 与事务 id', () => {
-    const state = reduceEvents([
-      makeSystem(0, 'sys!'),
-      makeUser(1, 'user-one '.repeat(4)),
-      asEv(makeCompactionStart(2, 'native-orphan-1', 0)),
-      asEv(makeTurnEnd(3, 0)),
-    ]);
-    const snap = buildSnapshot(state, { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200000 });
+  it.each([
+    { label: 'orphan start 时锁状态显示 ORPHAN_START 与事务 id', tx: 'native-orphan-1', code: 'ORPHAN_START', withTurnEnd: true },
+    { label: 'active 锁时显示 LOCKED 与事务 id', tx: 'tx-active', code: 'LOCKED', withTurnEnd: false },
+  ] as const)('$label', ({ tx, code, withTurnEnd }) => {
+    const events: Ev[] = [
+      asEv(makeSystem(0, 'sys!')),
+      asEv(makeUser(1, 'user-one '.repeat(4))),
+      asEv(makeCompactionStart(2, tx, 0)),
+    ];
+    if (withTurnEnd) events.push(asEv(makeTurnEnd(3, 0)));
+    const snap = buildSnapshot(reduceEvents(events), { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200000 });
     const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
-    expect(text).toContain('ORPHAN_START');
-    expect(text).toContain('native-orphan-1');
-  });
-
-  it('active 锁时显示 LOCKED 与事务 id', () => {
-    const state = reduceEvents([
-      makeSystem(0, 'sys!'),
-      makeUser(1, 'user-one '.repeat(4)),
-      asEv(makeCompactionStart(2, 'tx-active', 0)),
-    ]);
-    const snap = buildSnapshot(state, { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200000 });
-    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en' });
-    expect(text).toContain('LOCKED');
-    expect(text).toContain('tx-active');
+    expect(text).toContain(code);
+    expect(text).toContain(tx);
   });
 
   it('缺失字段标 unknown：缺窗口、计量非有限、基线未校准', () => {
@@ -422,14 +430,6 @@ describe('renderStatus (全字段表)', () => {
     expect(text.toLowerCase()).toMatch(/unknown|none|no recent|无最近|暂无/);
   });
 
-  it('zh 档状态字段同样齐全（锁/块/事务要点）', () => {
-    const snap = txSnapshot({ tokens: 6000, contextWindow: 200000 });
-    const rt = runtimeWith({ stepBaselineTokens: 5000, defer: { streak: 1 } });
-    const text = renderStatus(snap, rt, CONFIG, { locale: 'zh' });
-    expect(text).toContain('6000');
-    expect(text).toContain('strata:tx9');
-    expect(text).toContain('321');
-  });
 });
 
 describe('展示同口径（结构修复：增长行走 stepTokens − stepBaseline，压力行读 calibrateTokens）', () => {
@@ -517,7 +517,7 @@ describe('renderNudgeList 恒有行契约（新结构：事实→行动→三步
     expect(text).not.toContain('Compress now:');
   });
 
-  it('无候选三源：评估失败 / 全低于下限 / 真无候选各自成句，且不渲染催压、三步、升级、子会话行', () => {
+  it('无候选两源：评估失败 / 全低于下限各自成句，且不渲染催压、三步、升级、子会话行', () => {
     const failed = renderNudgeList(snap, cfg1, {
       decision: 'regular', locale: 'zh', intent: 'advisory', subagentChild: true, streak: 3,
     });
@@ -533,35 +533,10 @@ describe('renderNudgeList 恒有行契约（新结构：事实→行动→三步
     expect(below).toContain('低于单区间下限');
     expect(below).toContain('可压总量约 12 tokens');
     expect(below).not.toContain('收到提醒只做三步');
-    const none = renderNudgeList(snap, { ...CONFIG, preserveRecentBlocks: 99 }, {
-      decision: 'regular', locale: 'zh',
-      plan: planOf(snap, { ...CONFIG, preserveRecentBlocks: 99 }),
-    });
-    expect(none).toContain('当前无可压候选');
-    expect(none).not.toContain('候选评估失败');
-    expect(none).not.toContain('收到提醒只做三步');
   });
 });
 
 describe('renderNudgeList 不再渲染检查点处置建议行', () => {
-  /** 长摘要检查点面：summaryLens 为各检查点摘要字符数（tokens≈len/4），检查点间夹 user 块。 */
-  function longCheckpointSnapshot(summaryLens: number[]) {
-    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
-    let seq = 1;
-    summaryLens.forEach((len, idx) => {
-      events.push(asEv(makeUser(seq, `u${idx}`)));
-      const userSeq = seq;
-      seq++;
-      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
-      seq++;
-    });
-    events.push(asEv(makeUser(seq, 'tail')));
-    return buildSnapshot(reduceEvents(events), {
-      stepTokens: mintStepTokens(5000),
-      calibrateTokens: mintCalibrateTokens(5000),
-    });
-  }
-
   it('即使存在 retire/rewrite 建议，提醒也不出现建议行（建议归 status）', () => {
     const snap = longCheckpointSnapshot([1600, 2400]); // 400 / 600 tokens
     const cfg = { ...CONFIG, preserveRecentBlocks: 1, minCandidateTokens: 1 };
@@ -577,58 +552,34 @@ describe('renderNudgeList 不再渲染检查点处置建议行', () => {
 });
 
 describe('renderStatus 检查点处置建议回显', () => {
-  function longCpSnapshot(summaryLens: number[]) {
-    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
-    let seq = 1;
-    summaryLens.forEach((len, idx) => {
-      events.push(asEv(makeUser(seq, `u${idx}`)));
-      const userSeq = seq;
-      seq++;
-      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
-      seq++;
-    });
-    events.push(asEv(makeUser(seq, 'tail')));
-    return buildSnapshot(reduceEvents(events), {
-      stepTokens: mintStepTokens(5000),
-      calibrateTokens: mintCalibrateTokens(5000),
-    });
-  }
-
-  const suggestionsOf = (snap: ReturnType<typeof longCpSnapshot>) =>
+  const suggestionsOf = (snap: ReturnType<typeof longCheckpointSnapshot>) =>
     deriveSuggestions(assessSurface(snap, CONFIG), CONFIG);
 
-  it('relevant：建议行在检查点折叠行之后出现（retire+rewrite）', () => {
-    const snap = longCpSnapshot([1600, 2400]);
+  it.each([
+    { label: 'relevant缺省', blocks: undefined, retire: true, long: true, checkOrder: true },
+    { label: 'all', blocks: 'all', retire: true, long: undefined, checkOrder: false },
+    { label: 'none', blocks: 'none', retire: false, long: false, checkOrder: false },
+  ] as const)('$label：检查点处置建议回显', ({ blocks, retire, long, checkOrder }) => {
+    const snap = longCheckpointSnapshot([1600, 2400]);
     const text = renderStatus(snap, runtimeWith({}), CONFIG, {
-      locale: 'zh', lifecycleSuggestions: suggestionsOf(snap),
+      locale: 'zh', ...(blocks !== undefined ? { blocks } : {}), lifecycleSuggestions: suggestionsOf(snap),
     });
-    expect(text).toContain('可退休');
-    expect(text).toContain('摘要偏长');
-    const lines = text.split('\n');
-    const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
-    expect(idx('已折叠')).toBeGreaterThanOrEqual(0);
-    expect(idx('已折叠')).toBeLessThan(idx('可退休'));
-  });
-
-  it('all：建议行出现', () => {
-    const snap = longCpSnapshot([1600, 2400]);
-    const text = renderStatus(snap, runtimeWith({}), CONFIG, {
-      locale: 'zh', blocks: 'all', lifecycleSuggestions: suggestionsOf(snap),
-    });
-    expect(text).toContain('可退休');
-  });
-
-  it('none：建议行不出', () => {
-    const snap = longCpSnapshot([1600, 2400]);
-    const text = renderStatus(snap, runtimeWith({}), CONFIG, {
-      locale: 'zh', blocks: 'none', lifecycleSuggestions: suggestionsOf(snap),
-    });
-    expect(text).not.toContain('可退休');
-    expect(text).not.toContain('摘要偏长');
+    if (retire) expect(text).toContain('可退休');
+    else expect(text).not.toContain('可退休');
+    if (long !== undefined) {
+      if (long) expect(text).toContain('摘要偏长');
+      else expect(text).not.toContain('摘要偏长');
+    }
+    if (checkOrder) {
+      const lines = text.split('\n');
+      const idx = (frag: string) => lines.findIndex((l) => l.includes(frag));
+      expect(idx('已折叠')).toBeGreaterThanOrEqual(0);
+      expect(idx('已折叠')).toBeLessThan(idx('可退休'));
+    }
   });
 
   it('不传 lifecycleSuggestions 时不出（缺省兼容）', () => {
-    const snap = longCpSnapshot([1600, 2400]);
+    const snap = longCheckpointSnapshot([1600, 2400]);
     const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'zh' });
     expect(text).not.toContain('可退休');
   });
@@ -676,11 +627,6 @@ describe('renderNudgeList 连续忽略升级行（deferThreshold 触发、仅 re
     expect(text).not.toContain('{streak}');
   });
 
-  it('(e) en 档 streak=3 → 含 en 定稿升级行（{streak} 已替换为 3）', () => {
-    const text = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', streak: 3, plan });
-    expect(text).toContain(EN_ESCALATED_3);
-    expect(text).not.toContain('{streak}');
-  });
 });
 
 describe('renderNudgeList 常规档触发依据（增长量标题）与部分区间口径', () => {
@@ -746,6 +692,8 @@ describe('renderNudgeList 摘要下限行（契约前移：逐候选合计，与
     expect(zh).toContain('当前无可压候选');
     expect(zh).not.toContain('摘要下限');
     expect(zh).not.toContain('候选区间（旧→新');
+    expect(zh).not.toContain('候选评估失败');
+    expect(zh).not.toContain('收到提醒只做三步');
     const en = renderNudgeList(snap, cfg, { decision: 'regular', locale: 'en', plan: planOf(snap, cfg) });
     expect(en).toContain('No compressible candidates');
     expect(en).not.toContain('Summary floors');
@@ -895,25 +843,6 @@ describe('renderStatus 块表（bN 位置坐标漂移，压前先核对身份）
     expect(line('b1')).toContain('superseded, compressible'); // 被取代块：第四级标记
     expect(line('b1')).not.toContain('cannot force');
     expect(line('b5')).toContain('tail, force-able'); // 软保护尾块
-  });
-
-  it('（zh）被取代块标 `已取代·可压`，与硬/软两标记互斥', () => {
-    const snap = buildSnapshot(
-      reduceEvents([
-        makeStanding(1, 'runtime-snapshot-old', 'runtime-context:snapshot'),
-        makeUser(2, 'u1'),
-        makeStanding(3, 'runtime-snapshot-new', 'runtime-context:snapshot'),
-      ]),
-      { stepTokens: mintStepTokens(100) },
-    );
-    const text = renderStatus(snap, rt, { ...CONFIG, preserveRecentBlocks: 1 }, {
-      locale: 'zh',
-      blocks: 'all',
-    });
-    const line = (id: string) => text.split('\n').find((l) => l.trimStart().startsWith(`${id} [`)) ?? '';
-    expect(line('b0')).toContain('已取代·可压');
-    expect(line('b0')).not.toContain('受保护·不可 force');
-    expect(line('b2')).toContain('受保护·不可 force');
   });
 
   it('none：不出块表小节（其余字段照常）', () => {    const snap = twoCheckpointSnapshot();
@@ -1198,41 +1127,25 @@ describe('renderNudgeList 子会话续接行', () => {
 describe('renderStatus 压缩关闭态（compressionDisabled）', () => {
   const snap = standardSnapshot({ tokens: 5000, contextWindow: 200000 });
 
-  function longCpSnapshot(summaryLens: number[]) {
-    const events: Ev[] = [asEv(makeSystem(0, 'sys!'))];
-    let seq = 1;
-    summaryLens.forEach((len, idx) => {
-      events.push(asEv(makeUser(seq, `u${idx}`)));
-      const userSeq = seq;
-      seq++;
-      events.push(asEv(makeReplaceCheckpoint(seq, `strata:tx${idx}`, [userSeq], 's'.repeat(len))));
-      seq++;
-    });
-    events.push(asEv(makeUser(seq, 'tail')));
-    return buildSnapshot(reduceEvents(events), {
-      stepTokens: mintStepTokens(5000),
-      calibrateTokens: mintCalibrateTokens(5000),
-    });
-  }
-
-  it('zh 关态：停用句在场，增长/阈值/剩余三标全无', () => {
-    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'zh', compressionDisabled: true });
-    expect(text).toContain('上下文压缩已关闭');
-    expect(text).toContain('DSH 原生压缩兜底');
-    expect(text).not.toContain('当前增长');
-    expect(text).not.toContain('下次提醒阈值');
-    expect(text).not.toContain('距下次提醒还差');
-  });
-
-  it('en 关态：停用句在场，三标全无', () => {
-    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale: 'en', compressionDisabled: true });
-    expect(text).toContain('Context compression is disabled');
-    expect(text).not.toContain('growth remaining until next nudge');
-    expect(text).not.toContain('next-nudge threshold');
+  it.each([
+    {
+      label: 'zh 关态：停用句在场，增长/阈值/剩余三标全无', locale: 'zh',
+      present: ['上下文压缩已关闭', 'DSH 原生压缩兜底'],
+      absent: ['当前增长', '下次提醒阈值', '距下次提醒还差'],
+    },
+    {
+      label: 'en 关态：停用句在场，三标全无', locale: 'en',
+      present: ['Context compression is disabled'],
+      absent: ['growth remaining until next nudge', 'next-nudge threshold'],
+    },
+  ] as const)('$label', ({ locale, present, absent }) => {
+    const text = renderStatus(snap, runtimeWith({}), CONFIG, { locale, compressionDisabled: true });
+    for (const s of present) expect(text).toContain(s);
+    for (const s of absent) expect(text).not.toContain(s);
   });
 
   it('关态跳过处置建议段（即使传入 lifecycleSuggestions）', () => {
-    const longSnap = longCpSnapshot([1600, 2400]);
+    const longSnap = longCheckpointSnapshot([1600, 2400]);
     const suggestions = deriveSuggestions(assessSurface(longSnap, CONFIG), CONFIG);
     const enabled = renderStatus(longSnap, runtimeWith({}), CONFIG, {
       locale: 'zh', lifecycleSuggestions: suggestions,

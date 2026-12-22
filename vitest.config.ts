@@ -34,6 +34,28 @@ function hostRootFromGenerated(): string | undefined {
   return undefined;
 }
 
+// 慢通道名单：真实多进程崩溃边界、真实 SQLite 落盘/轮询等待、FakeLlm 真栈契约。
+// 2026-12-22 按全量 JSON 耗时报告定版（文件累计耗时 ≥ 约 0.5s 的真栈类），新增此类用例时登记到此。
+const SLOW_TESTS = [
+  'tests/store/*.test.ts',
+  'tests/host-contract/retrieval-ergonomics-contract.test.ts',
+  'tests/host-contract/single-store-acceptance.test.ts',
+  'tests/host-contract/ptc-compress.test.ts',
+  'tests/host-contract/lifecycle-contract.test.ts',
+  'tests/host-contract/side-map.test.ts',
+  'tests/host-contract/growth-live.test.ts',
+  'tests/host-contract/transaction-lock.test.ts',
+  'tests/host-contract/projection-replay.test.ts',
+  'tests/host-contract/compress-smoke.test.ts',
+  'tests/host-contract/compression-flip.test.ts',
+  'tests/host-contract/prestep-listeners.test.ts',
+  'tests/host-contract/nudge-injection.test.ts',
+  'tests/host-contract/multi-transaction.test.ts',
+  'tests/host-contract/checkpoint-cross-compaction.test.ts',
+  'tests/host/stats-wiring.test.ts',
+  'tests/host/compression-live.test.ts',
+];
+
 const HOST_ROOT: string =
   hostRootFromGenerated()
   ?? (globalThis as any).process?.env?.DSH_HOST_MODULES
@@ -57,7 +79,25 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['tests/**/*.test.ts'],
     setupFiles: ['tests/setup/dsh-home.ts'],
+    // 分 lane：slow = 真实进程 / 真实 SQLite 存储 / 真实 agent 栈用例（耗时大头），
+    // fast = 内存内单元与假树用例。`pnpm test` 跑 fast（日常），发版前跑 `pnpm test:full`。
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'fast',
+          include: ['tests/**/*.test.ts'],
+          exclude: [...SLOW_TESTS],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'slow',
+          include: SLOW_TESTS,
+        },
+      },
+    ],
   },
 });

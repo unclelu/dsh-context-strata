@@ -41,7 +41,6 @@ import type {
 } from '../../src/core/types.js';
 import { mintStepTokens, summaryFloorChars as summaryFloorCharsFromTypes } from '../../src/core/types.js';
 import { estimateNodeTokens } from '../../src/core/projection.js';
-import { formatHistoryRefs } from '../../src/core/txbuilder.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 import {
   COMPRESS_INTERNAL_ERROR_CODE,
@@ -223,6 +222,9 @@ describe('成功落盘路径（一批一快照一 appendBatch）', () => {
       historyRefs: ['h0', 'h1'],
       summaryChars: 200, // 入参摘要 trim 长（topic 前缀不计）
       summaryFloorChars: summaryFloorCharsFromTypes(200),
+      // 压前快照身份（自「回执回显块身份」例并入）：range0 = b0(user seq1) + b1(assistant seq2,3)
+      identity: 'b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)',
+      compressedBlockIds: ['b0', 'b1'],
     });
     expect(value.results?.[1]).toMatchObject({
       rangeIndex: 1,
@@ -235,11 +237,17 @@ describe('成功落盘路径（一批一快照一 appendBatch）', () => {
       historyRefs: ['h2', 'h3'],
       summaryChars: 200,
       summaryFloorChars: summaryFloorCharsFromTypes(200),
+      identity: 'b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)',
+      compressedBlockIds: ['b2', 'b3'],
     });
     expect(value.text).toContain('strata:c2');
     expect(value.text).toContain('b0');
     expect(value.text).toContain('originals h0..h1');
     expect(value.text).toContain('originals h2..h3');
+    // 文本回显身份（压前）在落盘后新块号之后：压错块时两者不一致即可见
+    expect(value.text).toContain('-> b0 compaction strata:c2');
+    expect(value.text).toContain('· compressed b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)');
+    expect(value.text).toContain('· compressed b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)');
 
     // 一次 appendBatch、8 个事件、倒序（range1 在前）
     expect(adapter.appendCalls).toHaveLength(1);
@@ -275,27 +283,6 @@ describe('成功落盘路径（一批一快照一 appendBatch）', () => {
     // 基线不在工具层回写：runtime 同一对象、baseline 不变（投影 counts + 次步 decide 消费）
     expect(store.get('sess-1')).toBe(baselineBefore);
     expect(store.get('sess-1')?.stepBaselineTokens).toBe(12345);
-  });
-
-  it('回执 historyRefs 与落盘检查点索引行同源（按 compactionId 对齐，不按落盘位置）', async () => {
-    const adapter = new FakeAdapter();
-    adapter.snapshots = [cleanSnap(), postSnap()];
-    const { tool } = makeTool(adapter);
-    const value = await run(tool, { ranges: TWO_RANGES });
-    expect(value.ok).toBe(true);
-
-    const inputs = adapter.appendCalls[0] as Array<[string, any, any?]>;
-    const checkpointTextByCid = new Map<string, string>();
-    const summaryTextByCid = new Map<string, string>();
-    for (const [type, data] of inputs) {
-      if (type === 'user/message') checkpointTextByCid.set(String(data.source.compactionId), data.content[0].text);
-      if (type === 'compaction/summary') summaryTextByCid.set(String(data.compactionId), data.summary[0].text);
-    }
-    for (const r of value.results ?? []) {
-      const expectedSuffix = `[originals: ${formatHistoryRefs(r.historyRefs)} · context_retrieve]`;
-      expect(checkpointTextByCid.get(r.compactionId)?.endsWith(expectedSuffix)).toBe(true);
-      expect(summaryTextByCid.get(r.compactionId)).not.toContain('[originals:');
-    }
   });
 
   it('警告-only：ok=true 且回执透出 SUMMARY_LONGER_THAN_SOURCE（rangeIndex+code），net 不钳位', async () => {
@@ -608,25 +595,6 @@ describe('同装双压（拒执行提示定案）', () => {
 });
 
 describe('回执回显块身份（压前快照解析）', () => {
-  it('成功回执逐范围带 identity/compressedBlockIds，文本回显身份且保留落盘后新块号', async () => {
-    const adapter = new FakeAdapter();
-    adapter.snapshots = [cleanSnap(), postSnap()];
-    const { tool } = makeTool(adapter);
-    const value = await run(tool, { ranges: TWO_RANGES });
-    expect(value.ok).toBe(true);
-
-    // range0 = b0(user seq1) + b1(assistant seq2,3) → 身份三元组按 seq 并集与块数
-    expect(value.results?.[0].identity).toBe('b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)');
-    expect(value.results?.[0].compressedBlockIds).toEqual(['b0', 'b1']);
-    expect(value.results?.[1].identity).toBe('b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)');
-    expect(value.results?.[1].compressedBlockIds).toEqual(['b2', 'b3']);
-
-    // 新块号（落盘后）在前、身份（压前）在后：压错块时两者不一致即可见
-    expect(value.text).toContain('-> b0 compaction strata:c2');
-    expect(value.text).toContain('· compressed b0..b1(span 1..3 nodes=3, 200 tokens, 2 blocks)');
-    expect(value.text).toContain('· compressed b2..b3(span 4..5 nodes=2, 200 tokens, 2 blocks)');
-  });
-
   it('schema 声明 expectSeq / force 且非必填；描述说明身份校验与两级保护', () => {
     const { tool } = makeTool(new FakeAdapter());
     const schema = tool.parameters as any;

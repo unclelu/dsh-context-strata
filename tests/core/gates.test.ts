@@ -149,10 +149,11 @@ describe('GATES registry (注册表驱动)', () => {
 });
 
 describe('边缘平衡', () => {
-  it('完整配对放行：assistant 块含其 tool-result，区间覆盖整块', () => {
+  it('全门干净正控：完整配对放行（assistant 块含其 tool-result，区间覆盖整块），九门无失败且无警告', () => {
     const r = runGates(cleanSnap(), [range('b0', 'b1')], cfg());
     expect(r.ok).toBe(true);
     expect(gateCodes(r, 'edge-pairing')).toEqual([]);
+    expect(r.warnings).toEqual([]);
   });
 
   it('截断配对拒绝：区间起点落在无主 tool-result 代理块（其 call 不在区间内）', () => {
@@ -277,41 +278,34 @@ describe('区间自洽', () => {
 });
 
 describe('事务锁与 orphan', () => {
-  it('无锁放行', () => {
-    expect(runGates(cleanSnap(), [range('b0', 'b1')], cfg()).ok).toBe(true);
-  });
-
-  it('active 在途事务拒：LOCKED 附 compactionId，可重试（与 adapter 锁门口径一致）', () => {
-    const snap = cleanSnap({ active: { compactionId: 'compaction-active', seq: 9 } });
-    const r = runGates(snap, [range('b0', 'b1')], cfg());
-    expect(r.ok).toBe(false);
+  it.each([
+    {
+      label: 'active 在途事务拒：LOCKED 附 compactionId，可重试（与 adapter 锁门口径一致）',
+      lock: { active: { compactionId: 'compaction-active', seq: 9 } },
+      code: 'LOCKED', retryable: true, detailIncludes: ['compaction-active'], checkOk: true,
+    },
+    {
+      label: '仅 orphanStart 拒：ORPHAN_START 码、不可重试（等宿主清理，不自补 end-seed）',
+      lock: { orphanStart: { compactionId: 'compaction-orphan', seq: 7 } },
+      code: 'ORPHAN_START', retryable: false, detailIncludes: ['compaction-orphan'], checkOk: false,
+    },
+    {
+      label: 'active 与 orphan 同存：主码 LOCKED（登记优先级），orphan 信息附在 detail',
+      lock: {
+        active: { compactionId: 'compaction-active', seq: 9 },
+        orphanStart: { compactionId: 'compaction-orphan', seq: 7 },
+      },
+      code: 'LOCKED', retryable: undefined,
+      detailIncludes: ['compaction-active', 'compaction-orphan', '(ORPHAN_START)'], checkOk: false,
+    },
+  ] as const)('$label', ({ lock, code, retryable, detailIncludes, checkOk }) => {
+    const r = runGates(cleanSnap(lock), [range('b0', 'b1')], cfg());
+    if (checkOk) expect(r.ok).toBe(false);
     const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
     expect(f).toHaveLength(1);
-    expect(f[0].result).toMatchObject({ code: 'LOCKED', retryable: true });
-    expect(f[0].result.detail).toContain('compaction-active');
-  });
-
-  it('仅 orphanStart 拒：ORPHAN_START 码、不可重试（等宿主清理，不自补 end-seed）', () => {
-    const snap = cleanSnap({ orphanStart: { compactionId: 'compaction-orphan', seq: 7 } });
-    const r = runGates(snap, [range('b0', 'b1')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
-    expect(f).toHaveLength(1);
-    expect(f[0].result).toMatchObject({ code: 'ORPHAN_START', retryable: false });
-    expect(f[0].result.detail).toContain('compaction-orphan');
-  });
-
-  it('active 与 orphan 同存：主码 LOCKED（登记优先级），orphan 信息附在 detail', () => {
-    const snap = cleanSnap({
-      active: { compactionId: 'compaction-active', seq: 9 },
-      orphanStart: { compactionId: 'compaction-orphan', seq: 7 },
-    });
-    const r = runGates(snap, [range('b0', 'b1')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'transaction-lock');
-    expect(f).toHaveLength(1);
-    expect(f[0].result.code).toBe('LOCKED');
-    expect(f[0].result.detail).toContain('compaction-active');
-    expect(f[0].result.detail).toContain('compaction-orphan');
-    expect(f[0].result.detail).toContain('(ORPHAN_START)');
+    expect(f[0].result.code).toBe(code);
+    if (retryable !== undefined) expect(f[0].result.retryable).toBe(retryable);
+    for (const s of detailIncludes) expect(f[0].result.detail).toContain(s);
   });
 
   it('多区间同锁：事务锁门按区间逐个重复报（同锁多区间各报一次）', () => {
@@ -331,7 +325,7 @@ describe('尾区保护', () => {
     expect(gateCodes(r, 'tail-protection')).toContain('TAIL_PROTECTED');
   });
 
-  it('检查点密集区不误挡：较早的检查点块可压（检查点不计入 K、仅最新检查点受保护）', () => {
+  it('检查点密集区正负对：较早检查点不误挡（不计入 K）、最新检查点仍受保护', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
       { kind: 'checkpoint', seqs: [2], tier: 1 },
@@ -345,19 +339,7 @@ describe('尾区保护', () => {
     const ok = runGates(snap, [range('b1', 'b2', 's'.repeat(100))], c);
     expect(ok.ok).toBe(true);
     expect(gateCodes(ok, 'tail-protection')).toEqual([]);
-  });
-
-  it('最新检查点块仍受保护：含 b3 的区间拒（报 HARD_PROTECTED、不可 force）', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1] },
-      { kind: 'checkpoint', seqs: [2], tier: 1 },
-      { kind: 'checkpoint', seqs: [3], tier: 2 },
-      { kind: 'checkpoint', seqs: [4], tier: 3 },
-      { kind: 'user', seqs: [5] },
-      { kind: 'user', seqs: [6] },
-      { kind: 'user', seqs: [7] },
-    ]);
-    const r = runGates(snap, [range('b2', 'b3', 's'.repeat(100))], cfg({ preserveRecentBlocks: 2 }));
+    const r = runGates(snap, [range('b2', 'b3', 's'.repeat(100))], c);
     expect(gateCodes(r, 'tail-protection')).toContain('HARD_PROTECTED');
     const f = failuresOf(r).find((x) => x.gate === 'tail-protection');
     expect(f?.result.retryable).toBe(false);
@@ -443,12 +425,15 @@ describe('尾区保护', () => {
    * standing 分级后的尾区保护交互：被取代块转可压，
    * 但「跨过某键最新块」仍是整区间拒绝——这条无法通过本设计消除，故单列观察。
    */
+  /** 同键 standing 新旧块面（三例共用）：b0 旧块（被取代）/ b1 user / b2 同键最新块。 */
+  const supersededStandingSnap = makeSnap([
+    { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
+    { kind: 'user', seqs: [2] },
+    { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
+  ]);
+
   it('同区间含某键旧块 + 最新块 → 整区间 HARD_PROTECTED（retryable=false），合法子范围只到旧块', () => {
-    const snap = makeSnap([
-      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
-      { kind: 'user', seqs: [2] },
-      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
-    ]);
+    const snap = supersededStandingSnap;
     const c0 = cfg({ preserveRecentBlocks: 0 });
     const r = runGates(snap, [range('b0', 'b2', 's'.repeat(300))], c0);
     const g5 = failuresOf(r).find((x) => x.gate === 'tail-protection');
@@ -461,11 +446,7 @@ describe('尾区保护', () => {
   });
 
   it('区间只含被取代块 → 通过；force:true 对被取代块无额外影响（它本就无保护）', () => {
-    const snap = makeSnap([
-      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
-      { kind: 'user', seqs: [2] },
-      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
-    ]);
+    const snap = supersededStandingSnap;
     const c0 = cfg({ preserveRecentBlocks: 0 });
     expect(runGates(snap, [range('b0', 'b0', 's'.repeat(100))], c0).ok).toBe(true);
     expect(runGates(snap, [{ ...range('b0', 'b0', 's'.repeat(100)), force: true }], c0).ok).toBe(true);
@@ -475,11 +456,7 @@ describe('尾区保护', () => {
   });
 
   it('身份面：expectSeq 与区间块身份不一致 → 仍是引用新鲜度门 RANGE_IDENTITY_MISMATCH（被取代块与最新块同规则）', () => {
-    const snap = makeSnap([
-      { kind: 'standing', seqs: [1], standingKey: 'runtime-context:snapshot' },
-      { kind: 'user', seqs: [2] },
-      { kind: 'standing', seqs: [3], standingKey: 'runtime-context:snapshot' },
-    ]);
+    const snap = supersededStandingSnap;
     const c0 = cfg({ preserveRecentBlocks: 0 });
     const g8 = (from: string, to: string, expectSeq: number) =>
       gateCodes(runGates(snap, [{ ...range(from, to, 's'.repeat(300)), expectSeq }], c0), 'reference-freshness');
@@ -585,13 +562,8 @@ describe('引用新鲜度门的身份校验（expectSeq 与解析结果对账）
     expect(f?.result.detail).toContain('resolved range b1..b2(span 2..3 nodes=2, 200 tokens, 2 blocks)');
     expect(f?.result.detail).toContain('b1(seq 2, user, 100 tokens)');
     expect(f?.result.detail).toContain('b2(seq 3, user, 100 tokens)');
-  });
-
-  it('断言句只说「不是任一解析块的节点 seq」，不再声称「不在范围内」（跨度含非节点事件）', () => {
-    const detail = failuresOf(runGates(fiveUsers(), [{ ...range('b1', 'b2'), expectSeq: 9 }], c))
-      .find((x) => x.gate === 'reference-freshness')?.result.detail ?? '';
-    expect(detail).toContain('is not a node seq of any resolved block');
-    expect(detail).not.toContain('is not inside');
+    expect(f?.result.detail).toContain('is not a node seq of any resolved block');
+    expect(f?.result.detail).not.toContain('is not inside');
   });
 
   it('块内节点稀疏时回显集合：不接受被跨度圈进来的 90', () => {
@@ -635,69 +607,35 @@ describe('摘要成色', () => {
     expect(SUMMARY_FLOOR_RATE).toBe(SUMMARY_FLOOR_RATE_FROM_TYPES);
   });
 
-  it('达下限放行且无警告', () => {
-    const r = runGates(cleanSnap(), [range('b0', 'b1', 's'.repeat(200))], cfg());
-    expect(r.ok).toBe(true);
-    expect(r.warnings).toEqual([]);
-  });
-
-  it('警告带硬拒下沿（0.65 定格翻面）：源 2500tok 时 floor=100，64 字（0.64<0.65; 旧 60 字同属硬拒区）→ SUMMARY_TOO_SHORT', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 2500 },
-      { kind: 'user', seqs: [2] },
-    ]);
-    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(64))], cfg());
-    expect(r.ok).toBe(false);
-    expect(gateCodes(r, 'summary-quality')).toContain('SUMMARY_TOO_SHORT');
-    expect(r.warnings).toEqual([]);
-  });
-
-  it('警告带放行：源 2500tok 时 floor=100，65 字（恰 0.65）与 99 字 → ok 且恰一条 SUMMARY_NEAR_FLOOR（detail 含摘要长/floor/比值）', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 2500 },
-      { kind: 'user', seqs: [2] },
-    ]);
-    for (const [len, ratio] of [[65, '0.65'], [99, '0.99']] as const) {
-      const r = runGates(snap, [range('b0', 'b0', 's'.repeat(len))], cfg());
-      expect(r.ok).toBe(true);
-      expect(r.warnings).toHaveLength(1);
-      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
-      expect(r.warnings[0].detail).toContain(String(len));
-      expect(r.warnings[0].detail).toContain('100');
-      expect(r.warnings[0].detail).toContain(ratio);
-    }
-  });
-
-  it('恰等于下限放行且无警告', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 2500 },
-      { kind: 'user', seqs: [2] },
-    ]);
-    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], cfg());
-    expect(r.ok).toBe(true);
-    expect(r.warnings).toEqual([]);
-  });
-
-  it('绝对下限警告带（翻面现行「49 拒」）：floor=50 时 33 与 49 字警告放行、50 字干净放行', () => {
-    // cleanSnap b0=100tok → floor=max(50, ceil(100*4*0.01))=50；0.65*50=32.5
-    for (const len of [33, 49]) {
-      const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
-      expect(r.ok).toBe(true);
-      expect(r.warnings).toHaveLength(1);
-      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
-      expect(r.warnings[0].detail).toContain(String(len));
-      expect(r.warnings[0].detail).toContain('50');
-    }
-    const at = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(50))], cfg());
-    expect(at.ok).toBe(true);
-    expect(at.warnings).toEqual([]);
-  });
-
-  it('绝对下限硬拒沿：floor=50 时 32 字（<0.65）与 24 字 → SUMMARY_TOO_SHORT', () => {
-    for (const len of [32, 24]) {
-      const r = runGates(cleanSnap(), [range('b0', 'b0', 's'.repeat(len))], cfg());
+  // 边界大表：源 2500tok 时 floor=100；cleanSnap b0=100tok → floor=max(50, ceil(100*4*0.01))=50，0.65*50=32.5。
+  // 各行 detail 子串按原例携带（2500tok 警告行含比值、绝对下限警告行只含摘要长/floor、拒/干净行原无 detail 断言）。
+  it.each([
+    { tokens: 2500, len: 64, outcome: 'reject', detailIncludes: [], checkWarningsEmpty: true, label: '警告带硬拒下沿（0.65 定格翻面；0.64<0.65，旧 60 字同属硬拒区）' },
+    { tokens: 2500, len: 65, outcome: 'warn', detailIncludes: ['65', '100', '0.65'], checkWarningsEmpty: false, label: '警告带放行（恰 0.65，detail 含摘要长/floor/比值）' },
+    { tokens: 2500, len: 99, outcome: 'warn', detailIncludes: ['99', '100', '0.99'], checkWarningsEmpty: false, label: '警告带放行（detail 含摘要长/floor/比值）' },
+    { tokens: 2500, len: 100, outcome: 'clean', detailIncludes: [], checkWarningsEmpty: false, label: '恰等于下限放行且无警告' },
+    { tokens: 100, len: 33, outcome: 'warn', detailIncludes: ['33', '50'], checkWarningsEmpty: false, label: '绝对下限警告带（翻面现行「49 拒」）' },
+    { tokens: 100, len: 49, outcome: 'warn', detailIncludes: ['49', '50'], checkWarningsEmpty: false, label: '绝对下限警告带（翻面现行「49 拒」）' },
+    { tokens: 100, len: 50, outcome: 'clean', detailIncludes: [], checkWarningsEmpty: false, label: '绝对下限恰下限干净放行' },
+    { tokens: 100, len: 32, outcome: 'reject', detailIncludes: [], checkWarningsEmpty: false, label: '绝对下限硬拒沿（<0.65）' },
+    { tokens: 100, len: 24, outcome: 'reject', detailIncludes: [], checkWarningsEmpty: false, label: '绝对下限硬拒沿' },
+  ] as const)('摘要边界 tokens=$tokens len=$len outcome=$outcome：$label', ({ tokens, len, outcome, detailIncludes, checkWarningsEmpty }) => {
+    const snap = tokens === 2500
+      ? makeSnap([{ kind: 'user', seqs: [1], tokens }, { kind: 'user', seqs: [2] }])
+      : cleanSnap();
+    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(len))], cfg());
+    if (outcome === 'reject') {
       expect(r.ok).toBe(false);
       expect(gateCodes(r, 'summary-quality')).toContain('SUMMARY_TOO_SHORT');
+      if (checkWarningsEmpty) expect(r.warnings).toEqual([]);
+    } else if (outcome === 'warn') {
+      expect(r.ok).toBe(true);
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_NEAR_FLOOR' });
+      for (const s of detailIncludes) expect(r.warnings[0].detail).toContain(s);
+    } else {
+      expect(r.ok).toBe(true);
+      expect(r.warnings).toEqual([]);
     }
   });
 
@@ -708,26 +646,23 @@ describe('摘要成色', () => {
       .toContain('SUMMARY_TOO_SHORT');
   });
 
-  it('高于源文本量只警告不拒：ok=true 且警告在独立 warnings 通道（不混入 failures）', () => {
+  it.each([
+    { label: '高于源文本量只警告不拒：ok=true 且警告在独立 warnings 通道（不混入 failures）', tokens: 10, outcome: 'warn' },
+    { label: '等于源量不警告（“高于”严格大于）', tokens: 25, outcome: 'clean' },
+  ] as const)('$label', ({ tokens, outcome }) => {
     const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 10 }, // 源 ≈40 字符
+      { kind: 'user', seqs: [1], tokens }, // 源 ≈ tokens*4 字符
       { kind: 'user', seqs: [2] },
     ]);
     const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], cfg());
     expect(r.ok).toBe(true);
-    expect('failures' in r).toBe(false);
-    expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_LONGER_THAN_SOURCE' });
-  });
-
-  it('等于源量不警告（“高于”严格大于）', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1], tokens: 25 }, // 源 ≈100 字符
-      { kind: 'user', seqs: [2] },
-    ]);
-    const r = runGates(snap, [range('b0', 'b0', 's'.repeat(100))], cfg());
-    expect(r.ok).toBe(true);
-    expect(r.warnings).toEqual([]);
+    if (outcome === 'warn') {
+      expect('failures' in r).toBe(false);
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatchObject({ rangeIndex: 0, gate: 'summary-quality', code: 'SUMMARY_LONGER_THAN_SOURCE' });
+    } else {
+      expect(r.warnings).toEqual([]);
+    }
   });
 
   it('警告通道与失败通道分离：整批有失败时警告仍只在 warnings、不升级为失败', () => {
@@ -752,11 +687,6 @@ describe('摘要成色', () => {
 });
 
 describe('配对完整', () => {
-  it('配对完整放行（tool-result 已随 assistant 块进入区间）', () => {
-    const r = runGates(cleanSnap(), [range('b0', 'b1')], cfg());
-    expect(gateCodes(r, 'pairing-completeness')).toEqual([]);
-  });
-
   it('无主 tool-result 拒（ORPHAN_TOOL_RESULT）', () => {
     const snap = makeSnap([
       { kind: 'user', seqs: [1] },
@@ -790,6 +720,10 @@ describe('配对完整', () => {
     const r = runGates(snap, [range('b0', 'b3')], cfg());
     expect(gateCodes(r, 'pairing-completeness')).toEqual([]);
     expect(gateCodes(r, 'unknown-block')).toContain('UNKNOWN_BLOCK');
+    const f = failuresOf(r).filter((x) => x.gate === 'unknown-block');
+    expect(f).toHaveLength(1);
+    expect(f[0].result).toMatchObject({ code: 'UNKNOWN_BLOCK', retryable: false });
+    expect(f[0].result.detail).toContain('b2');
   });
 });
 
@@ -840,27 +774,6 @@ describe('引用新鲜度', () => {
     const text = formatFreshBlockTable(cleanSnap());
     expect(text).toContain('b0:user:100');
     expect(text).toContain('b1:assistant:100');
-  });
-});
-
-describe('未知节点 fail-closed', () => {
-  it('无 unknown 块放行', () => {
-    expect(gateCodes(runGates(cleanSnap(), [range('b0', 'b1')], cfg()), 'unknown-block')).toEqual([]);
-  });
-
-  it('区间含 unknown 块拒（UNKNOWN_BLOCK，不可重试）', () => {
-    const snap = makeSnap([
-      { kind: 'user', seqs: [1] },
-      { kind: 'assistant', seqs: [2] },
-      { kind: 'unknown', seqs: [3] },
-      { kind: 'user', seqs: [4] },
-      { kind: 'user', seqs: [5] },
-    ]);
-    const r = runGates(snap, [range('b0', 'b3')], cfg());
-    const f = failuresOf(r).filter((x) => x.gate === 'unknown-block');
-    expect(f).toHaveLength(1);
-    expect(f[0].result).toMatchObject({ code: 'UNKNOWN_BLOCK', retryable: false });
-    expect(f[0].result.detail).toContain('b2');
   });
 });
 

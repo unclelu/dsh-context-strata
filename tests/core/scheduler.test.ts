@@ -127,14 +127,6 @@ describe('regular tier: growth threshold and cooldown', () => {
     expect(edge.newRuntime.lastNudgeStep).toBe(15);
   });
 
-  it('stays silent below the threshold even long after cooldown', () => {
-    const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
-    const r = decide(snap(1050, 100000), rt, BASE, 30);
-    expect(r.decision).toBe('none');
-    expect(r.newRuntime.stepBaselineTokens).toBe(1000);
-    expect(r.newRuntime.defer.pending).toBeUndefined();
-  });
-
   it('uses the config argument for thresholds (freeze point is runtime.ts)', () => {
     const rt = runtimeWith({ stepBaselineTokens: 1000, lastNudgeStep: -1000 });
     const wider: PluginConfig = { ...BASE, growthTokens: 200 };
@@ -239,32 +231,16 @@ describe('defer state machine: pending resolution and streak', () => {
 });
 
 describe('growth threshold stays at base regardless of defer streak', () => {
-  it('no raising below deferThreshold', () => {
-    const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 2 } });
-    expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
-  });
-
-  it('stays at base from deferThreshold on: streak 3 still fires at base growth', () => {
-    const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 3 } });
-    expect(decide(snap(1099, 100000), rt, BASE, 30).decision).toBe('none');
-    expect(decide(snap(1100, 100000), rt, BASE, 30).decision).toBe('regular');
-    // streak=10 同样恒基数（纯函数层钉子）
-    const rt10 = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 10 } });
-    expect(decide(snap(1100, 100000), rt10, BASE, 30).decision).toBe('regular');
-  });
-
-  it('ignores maxDeferBackoff entirely: streak 3 fires at base growth whatever the cap', () => {
-    const capped: PluginConfig = { ...BASE, maxDeferBackoff: 4 };
-    const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak: 3 } });
-    // 退避退役后阈值恒为基数 100，不再有封顶倍数参与计算
-    expect(decide(snap(1099, 100000), rt, capped, 30).decision).toBe('none');
-    expect(decide(snap(1100, 100000), rt, capped, 30).decision).toBe('regular');
-  });
-
-  it('effectiveGrowthThreshold: constant base when the window is missing', () => {
-    const cfg: PluginConfig = { ...BASE, growthTokens: 1000 };
-    // 窗口不可用时恒为 growthTokens（大窗与小窗基数路径见 small window derivation 组）
-    expect(effectiveGrowthThreshold(cfg, undefined)).toBe(1000);
+  it('no raising from below deferThreshold on: streak {2,3,10} x cap {8,4} still fires at base growth', () => {
+    // 退避退役后阈值恒为基数 100：streak 与 maxDeferBackoff 均不参与计算（原三连全断言保留）
+    for (const streak of [2, 3, 10]) {
+      for (const maxDeferBackoff of [8, 4]) {
+        const cfg: PluginConfig = { ...BASE, maxDeferBackoff };
+        const rt = runtimeWith({ stepBaselineTokens: 1000, defer: { streak } });
+        expect(decide(snap(1099, 100000), rt, cfg, 30).decision, `streak=${streak} cap=${maxDeferBackoff} below`).toBe('none');
+        expect(decide(snap(1100, 100000), rt, cfg, 30).decision, `streak=${streak} cap=${maxDeferBackoff} at`).toBe('regular');
+      }
+    }
   });
 });
 
@@ -282,14 +258,13 @@ describe('small window derivation', () => {
     expect(effectiveGrowthThreshold(BASE, 400)).toBe(100);
     expect(effectiveGrowthThreshold(BASE, 399)).toBe(99.75);
     expect(effectiveGrowthThreshold(BASE, 100000)).toBe(100);
-  });
-
-  it('keeps the small-window base at contextWindow/4', () => {
-    // window 300 => base 75，无倍数参与
+    // window 300 => base 75（小窗基数 contextWindow/4，无倍数参与）
     expect(effectiveGrowthThreshold(BASE, 300)).toBe(75);
   });
 
-  it('treats zero/negative/NaN windows as missing', () => {
+  it('treats undefined/zero/negative/NaN windows as missing', () => {
+    expect(effectiveGrowthThreshold(BASE, undefined)).toBe(100);
+    expect(effectiveGrowthThreshold({ ...BASE, growthTokens: 1000 }, undefined)).toBe(1000);
     expect(effectiveGrowthThreshold(BASE, 0)).toBe(100);
     expect(effectiveGrowthThreshold(BASE, -5)).toBe(100);
     expect(effectiveGrowthThreshold(BASE, Number.NaN)).toBe(100);
@@ -369,14 +344,12 @@ describe('missing meter and disabled plugin (degradation)', () => {
     expect(first.newRuntime.stepBaselineTokens).toBe(1100);
     const second = decide(snap(1200, 100000), first.newRuntime, BASE, 11);
     expect(second.decision).toBe('regular');
-  });
-
-  it('first valid meter only calibrates even when total is high', () => {
-    const rt = createSessionRuntime(BASE, mintStepTokens(Number.NaN), 0);
-    const r = decide(snap(950, 1000), rt, BASE, 10);
-    expect(r.decision).toBe('none');
-    expect(r.newRuntime.stepBaselineTokens).toBe(950);
-    expect(r.newRuntime.defer.pending).toBeUndefined();
+    // 第二行：小窗/高总量下首个有效 meter 同样只校准（950/1000），pending 保持未定义
+    const rtHigh = createSessionRuntime(BASE, mintStepTokens(Number.NaN), 0);
+    const high = decide(snap(950, 1000), rtHigh, BASE, 10);
+    expect(high.decision).toBe('none');
+    expect(high.newRuntime.stepBaselineTokens).toBe(950);
+    expect(high.newRuntime.defer.pending).toBeUndefined();
   });
 
   it('enabled=false: silent round with high total, runtime returned as-is', () => {

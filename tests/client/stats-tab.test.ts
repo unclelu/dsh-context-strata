@@ -1487,6 +1487,7 @@ describe('压缩总开关传输', () => {
     const replies: any[] = [
       { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: false, changed: true } },
       { status: 409, body: { contractVersion: 1, status: 'error', error: { code: 'CONFIG_EDIT_REJECTED', message: '配置写入被拒绝', retryable: false } } },
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: true } },
     ];
     const transport = loadPlugin({
       __DSH_TRANSPORT__: {
@@ -1504,6 +1505,7 @@ describe('压缩总开关传输', () => {
       name: 'StatsReadError', code: 'CONFIG_EDIT_REJECTED', retryable: false,
     });
     expect(JSON.parse(posts[1].init.body)).toEqual({ contractVersion: 1, compressionEnabled: true });
+    await expect(transport.writeCompression(false, {})).resolves.toEqual({ compressionEnabled: false, changed: true });
   });
 });
 
@@ -1545,14 +1547,6 @@ describe('提醒阈值设置传输（writeSettings）', () => {
     });
   });
 
-  it('writeCompression 委托后剔除 growthTokens，响应带阈值键不进返回值', async () => {
-    const posts: any[] = [];
-    const transport = transportWithReplies([
-      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: true } },
-    ], posts);
-    await expect(transport.writeCompression(false, {})).resolves.toEqual({ compressionEnabled: false, changed: true });
-    expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, compressionEnabled: false });
-  });
 });
 
 describe('压缩总开关控制器', () => {
@@ -1607,26 +1601,6 @@ describe('压缩总开关控制器', () => {
     transport.of('page')[1].resolve(pagePayload({ compressionEnabled: false }));
     await flush();
     expect(latest().compressionEnabled).toBe(false);
-    controller.stop();
-  });
-
-  it('pending 期间到达的 page 读取丢弃开关更新，随后以切换结果为准', async () => {
-    const transport = makeWriteTransport();
-    const { controller, latest } = startController({ transport });
-    controller.start();
-    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true }));
-    await flush();
-    controller.toggleCompression();
-    controller.retry();
-    expect(transport.of('page')).toHaveLength(2);
-    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: false }));
-    await flush();
-    expect(latest().compressionEnabled).toBe(true);
-    expect(latest().compressionPending).toBe(true);
-    transport.writeCalls[0].resolve({ compressionEnabled: false, changed: true });
-    await flush();
-    expect(latest().compressionEnabled).toBe(false);
-    expect(latest().compressionPending).toBe(false);
     controller.stop();
   });
 
@@ -1701,24 +1675,44 @@ describe('提醒阈值控制器状态', () => {
     controller.stop();
   });
 
-  it('growthPending 期间 page 落定丢弃阈值更新，保存结果为准', async () => {
-    const transport = makeSettingsTransport();
-    const { controller, latest } = startController({ transport });
-    controller.start();
-    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
-    await flush();
-    controller.saveGrowthTokens(100000);
-    expect(latest().growthPending).toBe(true);
-    controller.retry();
-    expect(transport.of('page')).toHaveLength(2);
-    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
-    await flush();
-    expect(latest().growthTokens).toBe(50000);
-    transport.growthCalls[0].resolve({ compressionEnabled: true, growthTokens: 100000, changed: true });
-    await flush();
-    expect(latest().growthTokens).toBe(100000);
-    expect(latest().growthPending).toBe(false);
-    controller.stop();
+  it('pending 期间 page 落定丢弃对应字段更新，随后以保存/切换结果为准（growthTokens/compressionEnabled 参数化）', async () => {
+    for (const row of [
+      {
+        field: 'growthTokens', pendingKey: 'growthPending',
+        initial: { compressionEnabled: true, growthTokens: 50000 },
+        inFlight: { compressionEnabled: true, growthTokens: 70000 },
+        preserved: 50000, expected: 100000,
+        result: { compressionEnabled: true, growthTokens: 100000, changed: true },
+      },
+      {
+        field: 'compressionEnabled', pendingKey: 'compressionPending',
+        initial: { compressionEnabled: true },
+        inFlight: { compressionEnabled: false },
+        preserved: true, expected: false,
+        result: { compressionEnabled: false, changed: true },
+      },
+    ]) {
+      const transport = makeSettingsTransport();
+      const { controller, latest } = startController({ transport });
+      controller.start();
+      transport.of('page')[0].resolve(pagePayload(row.initial));
+      await flush();
+      if (row.field === 'growthTokens') controller.saveGrowthTokens(100000);
+      else controller.toggleCompression();
+      expect(latest()[row.pendingKey]).toBe(true);
+      controller.retry();
+      expect(transport.of('page')).toHaveLength(2);
+      transport.of('page')[1].resolve(pagePayload(row.inFlight));
+      await flush();
+      expect(latest()[row.field]).toBe(row.preserved);
+      expect(latest()[row.pendingKey]).toBe(true);
+      if (row.field === 'growthTokens') transport.growthCalls[0].resolve(row.result);
+      else transport.writeCalls[0].resolve(row.result);
+      await flush();
+      expect(latest()[row.field]).toBe(row.expected);
+      expect(latest()[row.pendingKey]).toBe(false);
+      controller.stop();
+    }
   });
 
   it('在途旧 page 读在保存成功后落地不盖回双键（epoch 整单丢弃）', async () => {
@@ -1802,46 +1796,33 @@ describe('摘要两态缓存', () => {
     };
   }
 
-  it('missing 展开收起再展开不重发请求；retrySummary 强制重拉', async () => {
-    const transport = makeTransport();
-    const { controller, latest } = startController({ transport });
-    controller.start();
-    transport.of('page')[0].resolve(pagePayload());
-    await flush();
-    const key = 's1\u0000c1';
-    controller.toggleSummary('s1', 'c1');
-    expect(transport.of('summary')).toHaveLength(1);
-    transport.of('summary')[0].resolve(summaryPayload({ state: 'missing', text: null, message: '当时摘要未保存', retryable: false }));
-    await flush();
-    expect(latest().summaries[key].open).toBe(true);
-    controller.toggleSummary('s1', 'c1');
-    expect(latest().summaries[key].open).toBe(false);
-    controller.toggleSummary('s1', 'c1');
-    await flush();
-    expect(latest().summaries[key].open).toBe(true);
-    expect(transport.of('summary')).toHaveLength(1);
-    controller.retrySummary('s1', 'c1');
-    expect(transport.of('summary')).toHaveLength(2);
-    controller.stop();
-  });
-
-  it('unavailable 展开收起再展开不重发请求', async () => {
-    const transport = makeTransport();
-    const { controller, latest } = startController({ transport });
-    controller.start();
-    transport.of('page')[0].resolve(pagePayload());
-    await flush();
-    const key = 's1\u0000c1';
-    controller.toggleSummary('s1', 'c1');
-    transport.of('summary')[0].resolve(summaryPayload({ state: 'unavailable', text: null, message: '摘要存储暂时不可用', retryable: true }));
-    await flush();
-    controller.toggleSummary('s1', 'c1');
-    controller.toggleSummary('s1', 'c1');
-    await flush();
-    expect(latest().summaries[key].open).toBe(true);
-    expect(latest().summaries[key].message).toBe('摘要存储暂时不可用');
-    expect(transport.of('summary')).toHaveLength(1);
-    controller.stop();
+  it('missing/unavailable 展开收起再展开不重发请求；retrySummary 强制重拉', async () => {
+    for (const row of [
+      { state: 'missing', message: '当时摘要未保存', retryable: false },
+      { state: 'unavailable', message: '摘要存储暂时不可用', retryable: true },
+    ]) {
+      const transport = makeTransport();
+      const { controller, latest } = startController({ transport });
+      controller.start();
+      transport.of('page')[0].resolve(pagePayload());
+      await flush();
+      const key = 's1\u0000c1';
+      controller.toggleSummary('s1', 'c1');
+      expect(transport.of('summary')).toHaveLength(1);
+      transport.of('summary')[0].resolve(summaryPayload({ state: row.state, text: null, message: row.message, retryable: row.retryable }));
+      await flush();
+      expect(latest().summaries[key].open).toBe(true);
+      expect(latest().summaries[key].message).toBe(row.message);
+      controller.toggleSummary('s1', 'c1');
+      expect(latest().summaries[key].open).toBe(false);
+      controller.toggleSummary('s1', 'c1');
+      await flush();
+      expect(latest().summaries[key].open).toBe(true);
+      expect(transport.of('summary')).toHaveLength(1);
+      controller.retrySummary('s1', 'c1');
+      expect(transport.of('summary')).toHaveLength(2);
+      controller.stop();
+    }
   });
 });
 
@@ -2144,25 +2125,6 @@ describe('逐笔记录前端切片分页', () => {
     rt.unmount();
   });
 
-  it('设置页两卡同处一个双列容器', async () => {
-    const { transport, rt, mountGlobal } = setupUi();
-    mountGlobal();
-    await settle(rt);
-    reply(transport.of('page')[0], pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
-    await settle(rt);
-    for (const call of transport.of('facts')) reply(call, factsPayload([]));
-    await settle(rt);
-    const entry = findButtons(rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
-    expect(entry).toBeDefined();
-    entry.props.onClick();
-    await settle(rt);
-    const wrappers = findByClass(rt.tree, 'strata-settings-cards');
-    expect(wrappers).toHaveLength(1);
-    const wrapText = treeText(wrappers[0]);
-    expect(wrapText).toContain('插件压缩');
-    expect(wrapText).toContain('上下文增长提醒阈值');
-    rt.unmount();
-  });
 });
 
 describe('跳转探针（查看全部统计）', () => {
@@ -2232,19 +2194,13 @@ describe('设置二级视图（全局页）', () => {
     await settle(s.rt);
   }
 
-  it('进入设置：入口带「设置」文字且 hero 上为深底变体', async () => {
+  it('进入设置：返回统计、开关卡、阈值卡三块与卡内脚注三条在位', async () => {
     const s = setupUi();
     await readyGlobal(s);
     const entry = findButtons(s.rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
     expect(entry).toBeDefined();
     expect(treeText(entry)).toContain('设置');
     expect(entry.props.className).toContain('is-on-dark');
-    s.rt.unmount();
-  });
-
-  it('进入设置：返回统计、开关卡、阈值卡三块与卡内脚注三条在位', async () => {
-    const s = setupUi();
-    await readyGlobal(s);
     openSettings(s.rt);
     await settle(s.rt);
     const text = treeText(s.rt.tree);
@@ -2268,6 +2224,11 @@ describe('设置二级视图（全局页）', () => {
     expect(findButtons(s.rt.tree).some((b: any) => treeText(b) === '50k')).toBe(true);
     expect(findButtons(s.rt.tree).some((b: any) => treeText(b) === '100k')).toBe(true);
     expect(findButtons(s.rt.tree).some((b: any) => treeText(b).includes('恢复默认'))).toBe(true);
+    const wrappers = findByClass(s.rt.tree, 'strata-settings-cards');
+    expect(wrappers).toHaveLength(1);
+    const wrapText = treeText(wrappers[0]);
+    expect(wrapText).toContain('插件压缩');
+    expect(wrapText).toContain('上下文增长提醒阈值');
     s.rt.unmount();
   });
 
@@ -2379,23 +2340,17 @@ describe('设置二级视图（全局页）', () => {
 });
 
 describe('双注册门控与注销', () => {
-  it('sidebar.panellist 未声明时双注册不做且不抛错，会话页签照常', () => {
-    const { registrations } = setupUi({ slots: { declared: ['conversation.view'] } });
-    expect(registrations.some((r: any) => r.name === 'main')).toBe(false);
-    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(false);
-    expect(registrations.some((r: any) => r.name === 'conversation.view')).toBe(true);
-  });
-
-  it('仅声明 main 时只注册全局页，侧栏门不连带', () => {
-    const { registrations } = setupUi({ slots: { declared: ['conversation.view', 'main'] } });
-    expect(registrations.some((r: any) => r.name === 'main')).toBe(true);
-    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(false);
-  });
-
-  it('仅声明 sidebar.panellist 时只注册侧栏入口，全局页不连带', () => {
-    const { registrations } = setupUi({ slots: { declared: ['conversation.view', 'sidebar.panellist'] } });
-    expect(registrations.some((r: any) => r.name === 'main')).toBe(false);
-    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(true);
+  it('双注册门控矩阵：declared 集合决定 main/panel 注册，conversation.view 恒注册', () => {
+    for (const row of [
+      { declared: ['conversation.view'], main: false, panel: false },
+      { declared: ['conversation.view', 'main'], main: true, panel: false },
+      { declared: ['conversation.view', 'sidebar.panellist'], main: false, panel: true },
+    ]) {
+      const { registrations } = setupUi({ slots: { declared: row.declared } });
+      expect(registrations.some((r: any) => r.name === 'main')).toBe(row.main);
+      expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(row.panel);
+      expect(registrations.some((r: any) => r.name === 'conversation.view')).toBe(true);
+    }
   });
 
   it('main 注册抛错只停本门，侧栏入口与会话页签照常（宿主失败停用语义）', () => {

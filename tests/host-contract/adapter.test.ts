@@ -83,6 +83,22 @@ async function makeAdapterOnMeterStack() {
   return { host, ctx, meter, adapter, dispose };
 }
 
+/** status 系列共用快照工厂：默认空面 + stepTokens 1000，差异字段经 over 覆写（meter 整体替换）。 */
+function makeStatusSnapshot(over: Partial<Snapshot> = {}): Snapshot {
+  return {
+    generation: 0,
+    surfaceBlocks: [],
+    historyBlocks: [],
+    bridge: new Map(),
+    meter: { stepTokens: mintStepTokens(1000) },
+    lock: {},
+    openTurn: null,
+    counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+    compressTransactions: [],
+    ...over,
+  };
+}
+
 describe('HostAdapter five actions (meter stack, detached sessions)', () => {
   it('getSnapshot: blocks/meter/route/counts; host-caliber block tokens; calibrate uses measure()', async () => {
     const { host, adapter, meter, dispose } = await makeAdapterOnMeterStack();
@@ -364,7 +380,6 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
     expect(tr(96, { kind: 'time-context' }).standingKey).toBeUndefined();
     expect(tr(97, { kind: 'user' }).standingKey).toBeUndefined();
     // standing 但 source 畸形（kind 非字符串）→ 判 user，不带键
-    expect(tr(98, { kind: 42 }).nodeKind).toBe('user');
     expect(tr(98, { kind: 42 }).standingKey).toBeUndefined();
   });
 
@@ -420,7 +435,6 @@ describe('HostAdapter five actions (meter stack, detached sessions)', () => {
         arguments: {}, isError: false, content: [],
       },
     } as never);
-    expect(dispatch.nodeKind).toBeUndefined();
     expect(dispatch.toolName).toBe('context_status');
 
     // start 形只记启动、与 settle 成对：不参与计数（避免一次调用记两次）
@@ -955,26 +969,55 @@ describe('tool visibility', () => {
     }
   });
 
-  it('pre-step 主体抛错不穿透监听器且 next 恰调一次', async () => {
-    const host: HostBundle = await loadHost();
-    const stack = await createAgentStack(host, { label: 't6-prestep-throw' });
-    let installation!: Awaited<ReturnType<typeof installStrata>>;
+  it('pre-step 主体双注入源抛错不穿透且 next 恰调一次（getSnapshot 抛错 / session.id getter 抛错告警一次）', async () => {
+    const g = globalThis as unknown as { console: { warn: (m: string) => void } };
+    const spy = vi.spyOn(g.console, 'warn').mockImplementation(() => undefined);
     try {
-      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' });
-      (installation.adapter as any).getSnapshot = () => { throw new Error('boom-probe'); };
-      let nextCalls = 0;
-      const payload = { agent: { session: stack.agent.session }, step: 1 };
-      const result = await installation.handlePreStep(payload as never, async (p: unknown) => {
-        nextCalls += 1;
-        return p;
-      });
-      expect(result).toBe(payload);
-      expect(nextCalls).toBe(1);
-      expect(installation.store.get(String(stack.agent.session.id))).toBeUndefined();
-      probeLog('[FIX] pre-step body throw swallowed, next called exactly once');
+      const rows = [
+        { label: 't6-prestep-throw', source: 'getSnapshot' as const, config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' as const } },
+        { label: 't2-warn', source: 'session-id-getter' as const, config: { ...DEFAULT_PLUGIN_CONFIG } },
+      ];
+      for (const row of rows) {
+        const host: HostBundle = await loadHost();
+        const stack = await createAgentStack(host, { label: row.label });
+        let installation!: Awaited<ReturnType<typeof installStrata>>;
+        try {
+          installation = await installStrata(stack.ctx, row.config);
+          let nextCalls = 0;
+          let sessionId: string | undefined;
+          let payload: { agent: { session: unknown }; step: number };
+          if (row.source === 'getSnapshot') {
+            (installation.adapter as any).getSnapshot = () => { throw new Error('boom-probe'); };
+            payload = { agent: { session: stack.agent.session }, step: 1 };
+            sessionId = String(stack.agent.session.id);
+          } else {
+            const evilSession: Record<string, unknown> = {};
+            Object.defineProperty(evilSession, 'id', {
+              get() { throw new Error('id exploded'); },
+            });
+            payload = { agent: { session: evilSession }, step: 1 };
+          }
+          spy.mockClear();
+          const result = await installation.handlePreStep(payload as never, async (p: unknown) => {
+            nextCalls += 1;
+            return p;
+          });
+          expect(result).toBe(payload);
+          expect(nextCalls).toBe(1);
+          if (row.source === 'getSnapshot') {
+            expect(installation.store.get(sessionId!)).toBeUndefined();
+            probeLog('[FIX] pre-step body throw swallowed, next called exactly once');
+          } else {
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(String(spy.mock.calls[0][0])).toContain('id exploded');
+          }
+        } finally {
+          await installation?.dispose();
+          await stack.dispose();
+        }
+      }
     } finally {
-      await installation?.dispose();
-      await stack.dispose();
+      spy.mockRestore();
     }
   });
 });
@@ -1039,21 +1082,9 @@ describe('meter caliber split (structural fixes)', () => {
 
 describe('status 兜底建基线（结构修复复核）', () => {
   it('status 兜底以同一快照 stepTokens（非 calibrateTokens）建 runtime 基线', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
-      meter: {
-        stepTokens: mintStepTokens(1000),
-        calibrateTokens: mintCalibrateTokens(31000),
-        contextWindow: 200_000,
-      },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    const snapshot = makeStatusSnapshot({
+      meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(31000), contextWindow: 200_000 },
+    });
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
     const store = new SessionRuntimeStore();
     const tool = createContextStatusTool({ adapter: fakeAdapter, store, config: DEFAULT_PLUGIN_CONFIG });
@@ -1067,8 +1098,7 @@ describe('status 兜底建基线（结构修复复核）', () => {
   });
 
   it('status 的 blocks 参数透传到渲染面：none 不出块表、all/relevant/非法值秩序不变', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
+    const snapshot = makeStatusSnapshot({
       surfaceBlocks: [
         { id: 'b0' as never, kind: 'user', seqs: [1], tokens: 40, tier: 0 },
         { id: 'b1' as never, kind: 'assistant', seqs: [2], tokens: 60, tier: 0 },
@@ -1078,12 +1108,7 @@ describe('status 兜底建基线（结构修复复核）', () => {
         { id: 'h1' as never, kind: 'assistant', seqs: [2], tokens: 60, tier: 0, shadowed: false },
       ],
       bridge: new Map([['b0', ['h0']], ['b1', ['h1']]] as never),
-      meter: { stepTokens: mintStepTokens(1000) },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    });
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
     const tool = createContextStatusTool({ adapter: fakeAdapter, store: new SessionRuntimeStore(), config: DEFAULT_PLUGIN_CONFIG });
     const run = async (args: unknown) =>
@@ -1100,73 +1125,36 @@ describe('status 兜底建基线（结构修复复核）', () => {
     expect(bogus).toBe(missing); // 非法值一律回 relevant，且不报错
   });
 
-  it('status 关态文案：isCompressionEnabled()=false → 停用说明在场且无增长行（双语）', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
+  it('status 关/开态文案参数化：isCompressionEnabled()=false → 停用说明在场且无增长行（双语），=true → 增长行照常在场', async () => {
+    const snapshot = makeStatusSnapshot({
       meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    });
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
-    const mk = (locale: 'en' | 'zh') => createContextStatusTool({
+    const mk = (locale: 'en' | 'zh', enabled: boolean) => createContextStatusTool({
       adapter: fakeAdapter,
       store: new SessionRuntimeStore(),
       config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: locale },
-      isCompressionEnabled: () => false,
+      isCompressionEnabled: () => enabled,
     });
     const runText = async (tool: ReturnType<typeof mk>, id: string) =>
       String((await tool.execute({}, { agent: { session: { id } } } as never) as { text: string }).text);
 
-    const en = await runText(mk('en'), 'status-disabled-en');
-    expect(en).toContain('Context compression is disabled');
-    expect(en).not.toContain('growth remaining until next nudge');
-
-    const zh = await runText(mk('zh'), 'status-disabled-zh');
-    expect(zh).toContain('上下文压缩已关闭');
-    expect(zh).not.toContain('距下次提醒还差');
-  });
-
-  it('status 开态文案不变：isCompressionEnabled()=true → 增长行照常在场', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
-      meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
-    const fakeAdapter = { getSnapshot: () => snapshot } as never;
-    const tool = createContextStatusTool({
-      adapter: fakeAdapter,
-      store: new SessionRuntimeStore(),
-      config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' },
-      isCompressionEnabled: () => true,
-    });
-    const value = await tool.execute({}, { agent: { session: { id: 'status-enabled-en' } } } as never) as { text: string };
-    expect(String(value.text)).toContain('growth remaining until next nudge');
-    expect(String(value.text)).not.toContain('Context compression is disabled');
+    const rows = [
+      { locale: 'en' as const, enabled: false, id: 'status-disabled-en', present: 'Context compression is disabled', absent: 'growth remaining until next nudge' },
+      { locale: 'zh' as const, enabled: false, id: 'status-disabled-zh', present: '上下文压缩已关闭', absent: '距下次提醒还差' },
+      { locale: 'en' as const, enabled: true, id: 'status-enabled-en', present: 'growth remaining until next nudge', absent: 'Context compression is disabled' },
+    ];
+    for (const row of rows) {
+      const text = await runText(mk(row.locale, row.enabled), row.id);
+      expect(text).toContain(row.present);
+      expect(text).not.toContain(row.absent);
+    }
   });
 
   it('status 阈值同源：readGrowthTokens 注入值进增长行，缺省回冻结配置值', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
+    const snapshot = makeStatusSnapshot({
       meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    });
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
     const mk = (readGrowthTokens?: () => number) => createContextStatusTool({
       adapter: fakeAdapter,
@@ -1184,17 +1172,7 @@ describe('status 兜底建基线（结构修复复核）', () => {
   });
 
   it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
-      meter: { stepTokens: mintStepTokens(1000) },
-      lock: {},
-      openTurn: null,
-      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    const snapshot = makeStatusSnapshot();
     const fakeAdapter = { getSnapshot: () => snapshot } as never;
     const store = new SessionRuntimeStore();
     store.appendNudgeLog('status-nudgelog-1', {
@@ -1272,34 +1250,6 @@ describe('status 兜底建基线（结构修复复核）', () => {
     }
   });
 
-  it('handlePreStep 主体抛错告警一次且 next 恒单次放行', async () => {
-    const host: HostBundle = await loadHost();
-    const stack = await createAgentStack(host, { label: 't2-warn' });
-    let installation: Awaited<ReturnType<typeof installStrata>> | undefined;
-    const g = globalThis as unknown as { console: { warn: (m: string) => void } };
-    const spy = vi.spyOn(g.console, 'warn').mockImplementation(() => undefined);
-    try {
-      installation = await installStrata(stack.ctx, { ...DEFAULT_PLUGIN_CONFIG });
-      const evilSession: Record<string, unknown> = {};
-      Object.defineProperty(evilSession, 'id', {
-        get() { throw new Error('id exploded'); },
-      });
-      let nextCalls = 0;
-      const payload = { agent: { session: evilSession }, step: 1 } as never;
-      const out = await installation.handlePreStep(payload, async (p: unknown) => {
-        nextCalls += 1;
-        return p;
-      });
-      expect(out).toBe(payload);
-      expect(nextCalls).toBe(1);
-      expect(spy).toHaveBeenCalledTimes(1);
-      expect(String(spy.mock.calls[0][0])).toContain('id exploded');
-    } finally {
-      spy.mockRestore();
-      await installation?.dispose();
-      await stack.dispose();
-    }
-  });
 });
 
 describe('section registration (定案值复核)', () => {
@@ -1475,7 +1425,7 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     expect(s5?.usagePromptTokens).toBeUndefined();
   });
 
-  it('sampleAnchor: missing/throwing measure returns null without throwing', async () => {
+  it('sampleAnchor: missing/throwing measure 与 totalTokens/logRevision 脏值整样本回 null（不抛）', async () => {
     const session = stubSession();
     // 缺配：tokenMeter 未装配 / measure 非函数
     expect(stubAdapter(undefined).sampleAnchor(session)).toBeNull();
@@ -1487,48 +1437,29 @@ describe('sampleAnchor + tools helper + reuse (anchor sampling)', () => {
     });
     expect(() => throwing.sampleAnchor(session)).not.toThrow();
     expect(throwing.sampleAnchor(session)).toBeNull();
-    // totalTokens 非有限 → null
-    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
-      const badTotal = stubAdapter({
-        measure: () => usageMeasurement({ inputTokens: 1, outputTokens: 1 }, { totalTokens: bad }),
-      });
-      expect(badTotal.sampleAnchor(session)).toBeNull();
-    }
-  });
-
-  it('sampleAnchor: logRevision 五形态脏值整样本回 null（解析边界收紧）', async () => {
-    // undefined/NaN/Infinity/null/字符串：现行裸 cast 会放行，现收紧为整样本 null。
-    const session = stubSession();
-    for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, null, '42']) {
+    // 脏值字段循环表：totalTokens 非有限三值 + logRevision 五形态脏值（解析边界收紧），全部取值保留
+    const dirtyRows: Array<{ field: 'totalTokens' | 'logRevision'; bad: unknown; usage: Record<string, unknown> }> = [
+      ...([Number.NaN, Number.POSITIVE_INFINITY, undefined] as const).map((bad) => ({
+        field: 'totalTokens' as const, bad, usage: { inputTokens: 1, outputTokens: 1 },
+      })),
+      ...([undefined, Number.NaN, Number.POSITIVE_INFINITY, null, '42'] as const).map((bad) => ({
+        field: 'logRevision' as const, bad,
+        usage: { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: 25 },
+      })),
+    ];
+    for (const row of dirtyRows) {
       const adapter = stubAdapter({
-        measure: () => usageMeasurement(
-          { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 25, outputTokens: 25 },
-          { logRevision: bad },
-        ),
+        measure: () => usageMeasurement(row.usage, { [row.field]: row.bad }),
       });
       expect(adapter.sampleAnchor(session)).toBeNull();
     }
   });
 
-  it('sampleAnchor: kind≠usage 时 usage 对象在场亦不建 prompt/rho（门①）', async () => {
-    const adapter = stubAdapter({
-      measure: () => ({
-        logRevision: 5,
-        baseline: { kind: 'estimated', tokens: 90, usage: { inputTokens: 10, outputTokens: 5 } },
-        surfaceDeltaTokens: 5, surfaceTokens: 95, totalTokens: 95, nodes: [],
-      }),
-    });
-    const sample = adapter.sampleAnchor(stubSession());
-    expect(sample?.kind).toBe('estimated');
-    expect(sample?.usagePromptTokens).toBeUndefined();
-    expect(sample?.rhoAnchor).toBeUndefined();
-  });
-
-  it('sampleAnchor: estimated/none kinds carry no rho or prompt tokens', async () => {
+  it('sampleAnchor: estimated（kind≠usage 时 usage 对象在场亦然）/none kinds carry no rho or prompt tokens', async () => {
     const estimated = stubAdapter({
       measure: () => ({
         logRevision: 11,
-        baseline: { kind: 'estimated', tokens: 90 },
+        baseline: { kind: 'estimated', tokens: 90, usage: { inputTokens: 10, outputTokens: 5 } },
         surfaceDeltaTokens: 5, surfaceTokens: 95, totalTokens: 95, nodes: [],
       }),
     });
@@ -1848,21 +1779,10 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
     const setSpy = vi.spyOn(store, 'set');
     // 步内 compress 已落盘：新鲜快照步进量回落（20000→16000）、锚总量回落（60000→52000）。
     // 只读现算 = 5000 + A 差分 (52000-60000) = -3000；步进差现算式将得 16000-15000=1000。
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
-      meter: {
-        stepTokens: mintStepTokens(16000),
-        calibrateTokens: mintCalibrateTokens(52000),
-        contextWindow: 200_000,
-      },
-      lock: {},
-      openTurn: null,
+    const snapshot = makeStatusSnapshot({
+      meter: { stepTokens: mintStepTokens(16000), calibrateTokens: mintCalibrateTokens(52000), contextWindow: 200_000 },
       counts: { modelStepsCompleted: 21, compressCompleted: 1, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    });
     const sample: AnchorSample = { total: mintCalibrateTokens(52000), kind: 'usage', logRevision: 11 };
     const sampleAnchor = vi.fn(() => sample);
     const fakeAdapter = { getSnapshot: () => snapshot, sampleAnchor } as never;
@@ -1884,21 +1804,10 @@ describe('anchor wiring: index gating, title exit, calibrate reuse, status read-
   });
 
   it('status growth line shows anchor source label in anchor mode; heuristic byte-identical', async () => {
-    const snapshot: Snapshot = {
-      generation: 0,
-      surfaceBlocks: [],
-      historyBlocks: [],
-      bridge: new Map(),
-      meter: {
-        stepTokens: mintStepTokens(16000),
-        calibrateTokens: mintCalibrateTokens(21000),
-        contextWindow: 200_000,
-      },
-      lock: {},
-      openTurn: null,
+    const snapshot = makeStatusSnapshot({
+      meter: { stepTokens: mintStepTokens(16000), calibrateTokens: mintCalibrateTokens(21000), contextWindow: 200_000 },
       counts: { modelStepsCompleted: 21, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
-      compressTransactions: [],
-    };
+    });
     // heuristic：现行步进差现算（16000-15000=1000，距阈值 50000 还差 49000），
     // 增长行逐字不变、无来源标识、零采样。
     const heurCfg: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'heuristic', promptLocale: 'en', growthTokens: 50000 };

@@ -283,35 +283,41 @@ describe('context_retrieve 取回', () => {
     expect(value.nextOffset).toBeNull();
     expect(value.offset).toBe(0);
     expect(value.text).toContain('ORIGINAL user alpha needle-123');
+    // 单 ref 兼容镜像（自「单 ref 成功」例并入）：destination/results[0] 镜像顶层、code 未定义
+    expect(value.destination).toBe('context');
+    expect(value.results).toHaveLength(1);
+    expect(value.results[0].content).toBe(value.content);
+    expect(value.results[0].resolvedRef).toBe('h0');
+    expect(value.code).toBeUndefined();
     expect(adapter.appendCalls).toBe(0);
   });
 
-  it('bN 存活且唯一映射时受理并标注实际 hN', async () => {
+  it('bN 存活且唯一映射时受理并标注实际 hN（参数化：普通块 b1 与检查点表面块 b0）', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
     const { tool } = makeRetrieve(adapter);
 
-    const value = await runRetrieve(tool, { ref: 'b1' });
-    expect(value.ok).toBe(true);
-    expect(value.ref).toBe('b1');
-    expect(value.resolvedRef).toBe('h2');
-    expect(value.content).toBe('live user delta needle-123');
-    expect(value.shadowed).toBe(false);
-    expect(value.text).toContain('h2');
-  });
-
-  it('b0（检查点表面块）唯一映射摘要 hN 时受理并标注', async () => {
-    const events = scenarioEvents();
-    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieve(adapter);
-
-    const value = await runRetrieve(tool, { ref: 'b0' });
-    expect(value.ok).toBe(true);
-    expect(value.ref).toBe('b0');
-    expect(value.resolvedRef).toBe('h4');
-    expect(value.kind).toBe('checkpoint');
-    expect(value.content).toBe('SUMMARY with zeta-marker inside');
-    expect(value.text).toContain('b0 resolved to h4');
+    const rows: Array<{
+      ref: string;
+      resolvedRef: string;
+      content: string;
+      shadowed?: boolean;
+      kind?: string;
+      textContain: string;
+    }> = [
+      { ref: 'b1', resolvedRef: 'h2', content: 'live user delta needle-123', shadowed: false, textContain: 'h2' },
+      { ref: 'b0', resolvedRef: 'h4', content: 'SUMMARY with zeta-marker inside', kind: 'checkpoint', textContain: 'b0 resolved to h4' },
+    ];
+    for (const row of rows) {
+      const value = await runRetrieve(tool, { ref: row.ref });
+      expect(value.ok, row.ref).toBe(true);
+      expect(value.ref, row.ref).toBe(row.ref);
+      expect(value.resolvedRef, row.ref).toBe(row.resolvedRef);
+      expect(value.content, row.ref).toBe(row.content);
+      if (row.shadowed !== undefined) expect(value.shadowed, row.ref).toBe(row.shadowed);
+      if (row.kind !== undefined) expect(value.kind, row.ref).toBe(row.kind);
+      expect(value.text, row.ref).toContain(row.textContain);
+    }
   });
 
   it('bN 不存活（压后旧表面块号/越界）→ DUAL_NAMESPACE_REF 结构化拒绝并指引 hN', async () => {
@@ -802,21 +808,6 @@ describe('批量结构层与部分成功', () => {
 });
 
 describe('单 ref 兼容镜像与三码', () => {
-  it('单 ref 成功：顶层旧字段不变 + destination/results 增量', async () => {
-    const events = scenarioEvents();
-    const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));
-    const { tool } = makeRetrieveTool(adapter);
-    const value = await runRetrieve(tool, { ref: 'h0' });
-    expect(value.ok).toBe(true);
-    expect(value.content).toBe('ORIGINAL user alpha needle-123');
-    expect(value.destination).toBe('context');
-    expect(value.results).toHaveLength(1);
-    expect(value.results[0].content).toBe(value.content);
-    expect(value.results[0].resolvedRef).toBe('h0');
-    expect(value.code).toBeUndefined();
-    expect(value.text).toContain('ORIGINAL user alpha needle-123');
-  });
-
   it('单 ref 失败三例：顶层三码镜像 results[0] 且文本为 rejected 单行', async () => {
     const events = scenarioEvents();
     const adapter = new StubAdapter(snapOf(events), seqTextsOf(events));

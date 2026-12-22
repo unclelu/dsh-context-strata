@@ -46,7 +46,9 @@
     }
   },
   "scripts": {
-    "test": "node scripts/gen-host-paths.mjs && vitest run",
+    "test": "node scripts/gen-host-paths.mjs && vitest run --project fast",
+    "test:slow": "node scripts/gen-host-paths.mjs && vitest run --project slow",
+    "test:full": "node scripts/gen-host-paths.mjs && vitest run",
     "typecheck": "node scripts/gen-host-paths.mjs && tsc --noEmit",
     "build": "node scripts/gen-host-paths.mjs && tsc -p tsconfig.build.json && node scripts/copy-store-workers.mjs"
   },

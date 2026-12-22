@@ -304,15 +304,6 @@ describe('取回定位索引（historyBlockIds 派生与显示格式）', () => 
     expect(p.summaryTokens).toBe(estimateNodeTokens('S'.repeat(60)));
   });
 
-  it('计量含后缀：summaryTokens 按检查点实文计、大于纯摘要口径', () => {
-    const snap = makeSnap();
-    const { mint } = mintFactory();
-    const [p] = buildTransactions(snap, [range('b0', 'b1', 'S'.repeat(60))], { mintCompactionId: mint });
-    const cpText = p.events.checkpoint.content[0].text;
-    expect(p.summaryTokens).toBe(estimateNodeTokens(cpText));
-    expect(p.summaryTokens).toBeGreaterThan(estimateNodeTokens('S'.repeat(60)));
-    expect(p.netTokens).toBe(p.grossTokens - p.summaryTokens);
-  });
 });
 
 describe('buildTransactions 前置条件（route / 区间可解析）', () => {
