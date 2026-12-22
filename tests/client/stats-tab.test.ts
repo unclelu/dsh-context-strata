@@ -14,7 +14,8 @@ import { openStore } from '../../src/store/store-client.js';
 import { IndexRepository, type FactCandidate } from '../../src/store/index-repository.js';
 import { StatsReadService } from '../../src/stats/read-service.js';
 import { StatsInvalidationHub } from '../../src/host/stats-events.js';
-import { registerStatsRoutes, type StatsFetchRouteLike } from '../../src/host/stats-route.js';
+import { registerStatsRoutes } from '../../src/host/stats-route.js';
+import type { StatsFetchRouteLike } from '../../src/host/route-common.js';
 
 const source = readFileSync('client.js', 'utf8');
 

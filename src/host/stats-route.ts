@@ -16,26 +16,18 @@ import {
   type StatsInvalidationHub,
 } from './stats-events.js';
 import type { StatsReadOptions } from '../stats/read-service.js';
+import {
+  abortedResponse,
+  drainInFlight,
+  isAbort,
+  jsonResponse,
+  memoizedDisposer,
+  type StatsFetchRouteLike,
+  type StatsRouteContextLike,
+} from './route-common.js';
 
 export const STATS_ROUTE_PATH = '/api/context-strata/stats';
 export { STATS_EVENTS_ROUTE_PATH };
-
-/** rc.4 ConnectionFetchRoute 的结构面（本包不新增 connection 依赖）。 */
-export interface StatsFetchRouteLike {
-  readonly path: string;
-  readonly methods: readonly ('GET' | 'HEAD' | 'POST')[];
-  readonly requestBody: 'buffered' | 'streaming';
-  fetch(request: Request): Promise<Response>;
-}
-
-/** 安装面只需要这个可探测服务面（测试 fake ctx 可缺省）。 */
-export interface StatsRouteContextLike {
-  connection?: {
-    fetch?: {
-      register?: (route: StatsFetchRouteLike) => (() => unknown);
-    };
-  };
-}
 
 export interface StatsReadSource {
   read(input: unknown, options?: StatsReadOptions): Promise<StatsWireResponse>;
@@ -61,31 +53,12 @@ export interface StatsRouteOptions {
   readGrowthTokens?: () => number;
 }
 
-const JSON_HEADERS = {
-  'content-type': 'application/json; charset=utf-8',
-  'cache-control': 'no-store',
-} as const;
-
-function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
-}
-
 function errorResponse(status: number, code: string, message: string, retryable: boolean): Response {
   return jsonResponse({
     contractVersion: STATS_CONTRACT_VERSION,
     status: 'error',
     error: { code, message, retryable },
   }, status);
-}
-
-function abortedResponse(): Response {
-  return new Response(null, { status: 499, headers: { 'cache-control': 'no-store' } });
-}
-
-function isAbort(error: unknown, signal?: AbortSignal): boolean {
-  return signal?.aborted === true
-    || (error instanceof DOMException && error.name === 'AbortError')
-    || (error instanceof Error && error.name === 'AbortError');
 }
 
 function statsStatus(response: StatsWireResponse): number {
@@ -160,7 +133,6 @@ export async function registerStatsRoutes(
   const lifetime = new AbortController();
   const inFlightReads = new Set<Promise<unknown>>();
   let closed = false;
-  let disposing: Promise<void> | undefined;
 
   const requestSignal = (request: Request): AbortSignal => {
     const own = request.signal;
@@ -259,31 +231,15 @@ export async function registerStatsRoutes(
     }
     throw error;
   }
-  return async () => {
-    disposing ??= (async () => {
-      // 先拒新工作（路由卸载后宿主不再投递，closed 防护已取出但尚未读的
-      // 请求），再中止在途读/关闭订阅流，最后等待有界的读结算。
-      closed = true;
-      for (const off of disposers.splice(0).reverse()) {
-        try { await off(); } catch { /* 宿主已卸载时忽略清理错误 */ }
-      }
-      lifetime.abort();
-      hub.close();
-      if (inFlightReads.size === 0) return;
-      const drainMs = Math.max(1, Math.min(options.drainMs ?? 1000, 60_000));
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled([...inFlightReads]),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, drainMs);
-            timer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
-    })();
-    await disposing;
-  };
+  return memoizedDisposer(async () => {
+    // 先拒新工作（路由卸载后宿主不再投递，closed 防护已取出但尚未读的
+    // 请求），再中止在途读/关闭订阅流，最后等待有界的读结算。
+    closed = true;
+    for (const off of disposers.splice(0).reverse()) {
+      try { await off(); } catch { /* 宿主已卸载时忽略清理错误 */ }
+    }
+    lifetime.abort();
+    hub.close();
+    await drainInFlight(inFlightReads, options.drainMs ?? 1000);
+  });
 }

@@ -6,8 +6,16 @@
  * 能力面缺失时不注册，精简栈继续装配其余部分。
  */
 import { z } from 'zod';
+import {
+  abortedResponse,
+  drainInFlight,
+  isAbort,
+  jsonResponse,
+  memoizedDisposer,
+  type StatsFetchRouteLike,
+  type StatsRouteContextLike,
+} from './route-common.js';
 import { STATS_CONTRACT_VERSION } from './stats-schema.js';
-import type { StatsFetchRouteLike, StatsRouteContextLike } from './stats-route.js';
 
 export const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
 
@@ -35,6 +43,11 @@ export interface SettingsRouteDeps {
   readGrowthLive: () => number;
   /** 阈值 volatile 引用直读；提供时优先于 readGrowthLive 作现值比对与写后回显。 */
   readGrowthRefValue?: () => number;
+  /**
+   * 关闭时在途 edit 的等待上限（毫秒）；缺省 1000，归一与 stats 路由
+   * 同口径 clamp [1, 60000]（route-common.drainInFlight 内钳制）。
+   */
+  drainMs?: number;
 }
 
 export const settingsErrorCodeSchema = z.enum([
@@ -78,15 +91,6 @@ const settingsRequestSchema = strictObject({
   }
 });
 
-const JSON_HEADERS = {
-  'content-type': 'application/json; charset=utf-8',
-  'cache-control': 'no-store',
-} as const;
-
-function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
-}
-
 function errorResponse(status: number, code: SettingsErrorCode, message: string, retryable: boolean): Response {
   const payload = {
     contractVersion: STATS_CONTRACT_VERSION,
@@ -111,16 +115,6 @@ function successResponse(payload: unknown): Response {
   return errorResponse(409, 'CONFIG_UNAVAILABLE', '设置响应构造异常', false);
 }
 
-function abortedResponse(): Response {
-  return new Response(null, { status: 499, headers: { 'cache-control': 'no-store' } });
-}
-
-function isAbort(error: unknown, signal?: AbortSignal): boolean {
-  return signal?.aborted === true
-    || (error instanceof DOMException && error.name === 'AbortError')
-    || (error instanceof Error && error.name === 'AbortError');
-}
-
 /**
  * 注册双键设置写路由并返回 disposer；Connection fetch 面缺失时返回
  * undefined，与 stats 路由同规。
@@ -142,7 +136,6 @@ export async function registerSettingsRoute(
   if (typeof register !== 'function') return undefined;
 
   let closed = false;
-  let disposing: Promise<void> | undefined;
   /** 在途 edit 登记：dispose 时有界等待其收敛（与 stats 路由 drain 同形）。 */
   const inFlightEdits = new Set<Promise<void>>();
 
@@ -234,28 +227,13 @@ export async function registerSettingsRoute(
   };
 
   const offRoute = register.call(fetchService, route);
-  return async () => {
-    disposing ??= (async () => {
-      closed = true;
-      if (typeof offRoute === 'function') {
-        try { await offRoute(); } catch { /* 宿主已卸载时忽略清理错误 */ }
-      }
-      // 等在途 edit 收敛后才算卸载完成（有界 1000ms，与 stats 路由 drain
-      // 先例同形）：避免 fiber 退出时写配置悬空。
-      if (inFlightEdits.size === 0) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled([...inFlightEdits]),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 1000);
-            timer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
-    })();
-    await disposing;
-  };
+  return memoizedDisposer(async () => {
+    closed = true;
+    if (typeof offRoute === 'function') {
+      try { await offRoute(); } catch { /* 宿主已卸载时忽略清理错误 */ }
+    }
+    // 等在途 edit 收敛后才算卸载完成（缺省有界 1000ms、可经 drainMs 配置，
+    // 与 stats 路由 drain 同形）：避免 fiber 退出时写配置悬空。
+    await drainInFlight(inFlightEdits, deps.drainMs ?? 1000);
+  });
 }

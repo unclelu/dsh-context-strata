@@ -14,8 +14,8 @@ import {
 import {
   STATS_ROUTE_PATH,
   registerStatsRoutes,
-  type StatsFetchRouteLike,
 } from '../../src/host/stats-route.js';
+import type { StatsFetchRouteLike } from '../../src/host/route-common.js';
 import { StatsInvalidationHub } from '../../src/host/stats-events.js';
 import {
   statsFactsResponseRequiredSchema,
@@ -336,6 +336,32 @@ describe('compression settings route', () => {
     expect(response.status).toBe(200);
     await offPromise;
     expect(disposed).toBe(true);
+  });
+
+  it('drainMs 可配：预算耗尽后 dispose 不再等待在途 edit', async () => {
+    let releaseEdit: () => void = () => {};
+    const editGate = new Promise<void>((resolve) => { releaseEdit = resolve; });
+    let editEntered = false;
+    const editor = {
+      async edit(): Promise<void> {
+        editEntered = true;
+        await editGate;
+      },
+    };
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => true,
+      drainMs: 30,
+    });
+    const fetchPromise = route.fetch(postSettings({ compressionEnabled: false }));
+    for (let i = 0; i < 50 && !editEntered; i += 1) await Promise.resolve();
+    expect(editEntered).toBe(true);
+    const started = Date.now();
+    await off!();
+    expect(Date.now() - started).toBeLessThan(500);
+    releaseEdit();
+    await fetchPromise;
   });
 
   it('maps a missing entry or editor to 409 CONFIG_UNAVAILABLE', async () => {

@@ -12,8 +12,8 @@ import {
 import {
   STATS_ROUTE_PATH,
   registerStatsRoutes,
-  type StatsFetchRouteLike,
 } from '../../src/host/stats-route.js';
+import type { StatsFetchRouteLike } from '../../src/host/route-common.js';
 import type { StatsWireResponse } from '../../src/host/stats-schema.js';
 import { loadHostModule } from '../host-contract/harness.js';
 
