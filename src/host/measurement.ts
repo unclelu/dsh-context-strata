@@ -3,7 +3,7 @@
  * tokenMeter 返回值的唯一收窄点。adapter 四入口（estimateMessage /
  * contextPressure 窗口 / measure 校准 / measure 锚定）
  * 全部经此解析，脏值在入口被归一为 `null` / `undefined`，不再穿透到核心层
- * （scheduler / anchor-store 纯函数保持零改动，样本字段完整性由此边界保证）。
+ * （scheduler / anchor-snapshot 纯函数保持零改动，样本字段完整性由此边界保证）。
  *
  * 口径上逐字对齐此前 adapter 散装校验，仅三处脏值收紧：
  * - `logRevision` 非有限/异型 → 样本作废权移交边界（parsed.logRevision =

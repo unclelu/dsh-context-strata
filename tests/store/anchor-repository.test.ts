@@ -10,9 +10,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { openStore, isStoreFailure, type StoreClient } from '../../src/store/store-client.js';
 import { AnchorRepository } from '../../src/store/anchor-repository.js';
 import { AnchorImportRepository } from '../../src/store/anchor-import-repository.js';
-import { captureSnapshot } from '../../src/host/anchor-store.js';
+import { captureSnapshot } from '../../src/core/anchor-snapshot.js';
 import { DEFAULT_PLUGIN_CONFIG } from '../../src/config.js';
-import { runtimeFromSnapshot } from '../../src/host/anchor-store.js';
+import { runtimeFromSnapshot } from '../../src/core/anchor-snapshot.js';
 
 const dirs: string[] = [];
 const stores: StoreClient[] = [];

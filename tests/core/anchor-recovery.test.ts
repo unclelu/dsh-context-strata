@@ -19,7 +19,7 @@ import {
 import {
   captureSnapshot,
   runtimeFromSnapshot,
-} from '../../src/host/anchor-store.js';
+} from '../../src/core/anchor-snapshot.js';
 
 const CONFIG: PluginConfig = Object.freeze({
   enabled: true,
@@ -190,7 +190,7 @@ describe('压缩在飞', () => {
 
 describe('恢复面拒收数据不污染决策', () => {
   it('冷却条与 cursor 条按恢复当次投影计数判定', async () => {
-    const { acceptSnapshot } = await import('../../src/host/anchor-store.js');
+    const { acceptSnapshot } = await import('../../src/core/anchor-snapshot.js');
     const restored = restore(preRestartRuntime());
     const snap0 = captureSnapshot(restored, Date.now());
     // 持久态 lastNudgeStep=3，当次计数 ≥3 才可推进冷却。

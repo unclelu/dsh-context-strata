@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { AnchorGateway, type AnchorAgentContext } from '../../src/host/anchor-gateway.js';
 import type { AnchorPersistence } from '../../src/store/anchor-repository.js';
-import type { PersistedAnchorSnapshot } from '../../src/host/anchor-store.js';
-import { runtimeFromSnapshot } from '../../src/host/anchor-store.js';
+import type { PersistedAnchorSnapshot } from '../../src/core/anchor-snapshot.js';
+import { runtimeFromSnapshot } from '../../src/core/anchor-snapshot.js';
 import { DEFAULT_PLUGIN_CONFIG } from '../../src/config.js';
 import { SessionRuntimeStore } from '../../src/runtime.js';
 

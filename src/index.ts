@@ -44,7 +44,7 @@ import {
   acceptSnapshot,
   runtimeFromSnapshot,
   type PersistedAnchorSnapshot,
-} from './host/anchor-store.js';
+} from './core/anchor-snapshot.js';
 import { AnchorGateway, type AnchorHandle } from './host/anchor-gateway.js';
 import { importLegacyAnchorsOnce } from './host/legacy-anchor-importer.js';
 import { createSessionLogSource, type SessionLogPersistence } from './host/session-log-source.js';

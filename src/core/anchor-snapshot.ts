@@ -5,14 +5,13 @@
  */
 import { z } from 'zod';
 import type { PluginConfig } from '../config.js';
-import type { IncrementsCursor, SessionRuntime } from '../core/scheduler.js';
+import type { IncrementsCursor, SessionRuntime } from './scheduler.js';
 import {
   mintCalibrateTokens,
   mintStepTokens,
   type AnchorKind,
   type AnchorSample,
-} from '../core/types.js';
-import { createWarnOnce, type WarnOnce } from './warn-once.js';
+} from './types.js';
 
 /** 记录内容版本（记录内 `v` 承载；unit version 保持 1）。 */
 export const ANCHOR_RECORD_VERSION = 1;

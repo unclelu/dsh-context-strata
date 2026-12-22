@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLUGIN_CONFIG, type PluginConfig } from '../../src/config.js';
 import type { SessionRuntime } from '../../src/core/scheduler.js';
 import { mintCalibrateTokens, mintStepTokens } from '../../src/core/types.js';
-import { acceptSnapshot, captureSnapshot, parseSnapshot, runtimeFromSnapshot } from '../../src/host/anchor-store.js';
+import { acceptSnapshot, captureSnapshot, parseSnapshot, runtimeFromSnapshot } from '../../src/core/anchor-snapshot.js';
 const CONFIG: PluginConfig = { ...DEFAULT_PLUGIN_CONFIG, growthMeasurement: 'anchor' };
 function runtimeWith(over: Partial<Omit<SessionRuntime, 'stepBaselineTokens'>> & { stepBaselineTokens?: number } = {}): SessionRuntime {
   const { stepBaselineTokens = 10_000, ...rest } = over;

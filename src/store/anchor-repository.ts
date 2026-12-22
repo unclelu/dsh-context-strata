@@ -1,5 +1,5 @@
-import type { PersistedAnchorSnapshot } from '../host/anchor-store.js';
-import { parseSnapshot } from '../host/anchor-store.js';
+import type { PersistedAnchorSnapshot } from '../core/anchor-snapshot.js';
+import { parseSnapshot } from '../core/anchor-snapshot.js';
 import type { StoreClient } from './store-client.js';
 
 export interface AnchorPersistence {

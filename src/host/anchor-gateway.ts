@@ -9,7 +9,7 @@
  */
 import type { AnchorPersistence } from '../store/anchor-repository.js';
 import type { SessionRuntime } from '../core/scheduler.js';
-import { captureSnapshot, type PersistedAnchorSnapshot } from './anchor-store.js';
+import { captureSnapshot, type PersistedAnchorSnapshot } from '../core/anchor-snapshot.js';
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 export type AnchorAgentContext = {

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { openStore, isStoreFailure, type StoreClient } from '../../src/store/store-client.js';
 import { AnchorRepository } from '../../src/store/anchor-repository.js';
 import { AnchorImportRepository } from '../../src/store/anchor-import-repository.js';
-import { parseSnapshot, type PersistedAnchorSnapshot } from '../../src/host/anchor-store.js';
+import { parseSnapshot, type PersistedAnchorSnapshot } from '../../src/core/anchor-snapshot.js';
 import {
   importLegacyAnchorsOnce,
   type LegacyAnchorImportResult,

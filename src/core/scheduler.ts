@@ -119,7 +119,7 @@ export interface SessionRuntime {
    * 上一轮实时压缩开关值（入口层持有，与 incrementsCursor 同族）：
    * 入口层每轮把 compressionLive() 写入，关→开翻转变沿时据此触发
    * reseedRuntimeForReenable；undefined = 无存值（新会话/旧快照），不重锚。
-   * decide 只透传不消费；恒存布尔含 false（见 anchor-store capture 的
+   * decide 只透传不消费；恒存布尔含 false（见 anchor-snapshot capture 的
    * 刻意偏离注释），不用 only-true 先例。
    */
   compressionLiveAtLastStep?: boolean;
