@@ -57,7 +57,7 @@ import {
   type SnapshotResult,
 } from '../host/adapter.js';
 import type { SessionRuntimeStore } from '../runtime.js';
-import { findNewBlockId, toAppendInputs } from './append-inputs.js';
+import { safeCheckpointBlockId, takePostSnapshot, toAppendInputs } from './append-inputs.js';
 
 export const CONTEXT_COMPRESS_TOOL_NAME = 'context_compress';
 
@@ -379,21 +379,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
 
         // 落盘后重取快照定位新块号：取快照失败/找不到/畸形快照定位抛错都只
         // 降级该区间新块号为 null，不推翻已落盘成功（不穿透到外层入口兜底）
-        let post: Snapshot | undefined;
-        try {
-          const postResult = adapter.getSnapshot(session, exec?.agent, 'step');
-          if (!isGateFailure(postResult)) post = postResult;
-        } catch {
-          post = undefined;
-        }
-        const safeNewBlockId = (checkpointSeq: number | undefined): SurfaceBlockId | null => {
-          if (post === undefined || checkpointSeq === undefined) return null;
-          try {
-            return findNewBlockId(post, checkpointSeq);
-          } catch {
-            return null;
-          }
-        };
+        const post = takePostSnapshot(adapter, session, exec?.agent);
         const results: CompressRangeReceipt[] = payloads
           .map((p, i) => {
             const checkpointSeq = appendResult.seqs[i * 4 + 2];
@@ -405,7 +391,7 @@ export function createContextCompressTool(deps: ContextCompressDeps) {
             return {
               rangeIndex: p.rangeIndex,
               compactionId: p.compactionId,
-              newBlockId: safeNewBlockId(checkpointSeq),
+              newBlockId: safeCheckpointBlockId(post, checkpointSeq),
               grossTokens: p.grossTokens,
               netTokens: p.netTokens,
               summaryTokens: p.summaryTokens,

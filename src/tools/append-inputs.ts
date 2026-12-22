@@ -13,7 +13,7 @@ import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compacti
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { TransactionPayload } from '../core/txbuilder.js';
 import type { Snapshot, SurfaceBlockId } from '../core/types.js';
-import type { AppendInput } from '../host/adapter.js';
+import { isGateFailure, type AppendInput, type SnapshotResult } from '../host/adapter.js';
 
 /** 纯载荷 → 宿主 append 元组序列（每事务四连，落盘序与入参 payloads 同序）。 */
 export function toAppendInputs(payloads: readonly TransactionPayload[]): AppendInput[] {
@@ -47,4 +47,37 @@ export function toAppendInputs(payloads: readonly TransactionPayload[]): AppendI
 export function findNewBlockId(post: Snapshot, checkpointSeq: number): SurfaceBlockId | null {
   const block = post.surfaceBlocks.find((b) => b.seqs.includes(checkpointSeq));
   return block !== undefined ? block.id : null;
+}
+
+/**
+ * 落盘后重取快照：取快照失败（结构化失败回执或抛错）一律降级为 undefined，
+ * 不推翻已落盘成功（不穿透到外层入口兜底）。
+ */
+export function takePostSnapshot(
+  adapter: { getSnapshot(session: any, agent?: any, intent?: 'step' | 'calibrate'): SnapshotResult },
+  session: any,
+  execAgent?: any,
+): Snapshot | undefined {
+  try {
+    const postResult = adapter.getSnapshot(session, execAgent, 'step');
+    if (!isGateFailure(postResult)) return postResult;
+  } catch {
+    /* fall through to undefined */
+  }
+  return undefined;
+}
+
+/**
+ * 检查点 seq → 新块号安全定位：无后快照/无 seq/定位抛错（畸形快照）都降级 null。
+ */
+export function safeCheckpointBlockId(
+  post: Snapshot | undefined,
+  checkpointSeq: number | undefined,
+): SurfaceBlockId | null {
+  if (post === undefined || checkpointSeq === undefined) return null;
+  try {
+    return findNewBlockId(post, checkpointSeq);
+  } catch {
+    return null;
+  }
 }

@@ -64,7 +64,7 @@ import {
   type SnapshotResult,
 } from '../host/adapter.js';
 import type { SessionRuntimeStore } from '../runtime.js';
-import { findNewBlockId, toAppendInputs } from './append-inputs.js';
+import { safeCheckpointBlockId, takePostSnapshot, toAppendInputs } from './append-inputs.js';
 import { resolveOriginTexts } from './origin-texts.js';
 
 export const CONTEXT_RETIRE_TOOL_NAME = 'context_retire';
@@ -380,25 +380,12 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
         // 落盘后重取快照定位新块号：取快照失败/找不到都只降级为 null，
         // 不推翻已落盘成功（不穿透到外层入口兜底）。seqs 下标按 payloads
         // 倒序位置 i*4+2（每事务四连、检查点居第三），回映射入参 itemIndex。
-        let post: Snapshot | undefined;
-        try {
-          const postResult = adapter.getSnapshot(session, exec?.agent, 'step');
-          if (!isGateFailure(postResult)) post = postResult;
-        } catch {
-          post = undefined;
-        }
+        const post = takePostSnapshot(adapter, session, exec?.agent);
         const payloadByItem = new Map(payloads.map((p, i) => [p.rangeIndex, { payload: p, position: i }]));
         const results: LifecycleItemReceipt[] = plan.applied.map((p) => {
           const hit = payloadByItem.get(p.itemIndex)!;
           const checkpointSeq = appendResult.seqs[hit.position * 4 + 2];
-          let newBlockId: SurfaceBlockId | null = null;
-          if (post !== undefined && checkpointSeq !== undefined) {
-            try {
-              newBlockId = findNewBlockId(post, checkpointSeq);
-            } catch {
-              newBlockId = null;
-            }
-          }
+          const newBlockId = safeCheckpointBlockId(post, checkpointSeq);
           return {
             itemIndex: p.itemIndex,
             action: p.action,
