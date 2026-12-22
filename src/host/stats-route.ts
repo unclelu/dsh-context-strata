@@ -9,7 +9,7 @@ import {
   statsPageResponseRequiredSchema,
   statsSessionsResponseRequiredSchema,
   type StatsWireResponse,
-} from './stats-schema.js';
+} from '../contract/stats-schema.js';
 import {
   STATS_EVENTS_ROUTE_PATH,
   createStatsEventStream,

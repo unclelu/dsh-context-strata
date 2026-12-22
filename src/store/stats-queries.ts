@@ -1,5 +1,5 @@
 import type { StoreClient } from './store-client.js';
-import type { StatsSort } from '../host/stats-schema.js';
+import type { StatsSort } from '../contract/stats-schema.js';
 
 /**
  * Typed façade over the read Worker's statistics requests. SQL and snapshot

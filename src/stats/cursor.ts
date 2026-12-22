@@ -1,4 +1,4 @@
-import type { StatsSort } from '../host/stats-schema.js';
+import type { StatsSort } from '../contract/stats-schema.js';
 
 /**
  * Opaque keyset cursors. They carry only positioning keys plus the query

@@ -11,7 +11,7 @@ import type {
   StatsFactsResponse,
   StatsPageResponse,
   StatsSessionsResponse,
-} from '../../src/host/stats-schema.js';
+} from '../../src/contract/stats-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 
 const dirs: string[] = [];

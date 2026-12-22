@@ -22,7 +22,7 @@ import {
   statsPageResponseRequiredSchema,
   statsSessionsResponseRequiredSchema,
   type StatsWireResponse,
-} from '../../src/host/stats-schema.js';
+} from '../../src/contract/stats-schema.js';
 
 function fakeRoutes() {
   const routes = new Map<string, StatsFetchRouteLike>();

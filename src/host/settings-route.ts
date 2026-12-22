@@ -15,7 +15,7 @@ import {
   type StatsFetchRouteLike,
   type StatsRouteContextLike,
 } from './route-common.js';
-import { STATS_CONTRACT_VERSION } from './stats-schema.js';
+import { STATS_CONTRACT_VERSION } from '../contract/stats-schema.js';
 
 export const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
 

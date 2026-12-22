@@ -4,7 +4,7 @@ import {
   statsRequestSchema,
   statsResponseSchema,
   type StatsPageResponse,
-} from '../../src/host/stats-schema.js';
+} from '../../src/contract/stats-schema.js';
 
 const session = {
   sessionId: 's1', name: null, compressCount: 1, computableCount: 0, incompleteCount: 1,

@@ -14,7 +14,7 @@ import {
   registerStatsRoutes,
 } from '../../src/host/stats-route.js';
 import type { StatsFetchRouteLike } from '../../src/host/route-common.js';
-import type { StatsWireResponse } from '../../src/host/stats-schema.js';
+import type { StatsWireResponse } from '../../src/contract/stats-schema.js';
 import { loadHostModule } from '../host-contract/harness.js';
 
 const decoder = new TextDecoder();

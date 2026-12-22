@@ -9,7 +9,7 @@ import {
   type StatsSessionsResponse,
   type StatsSort,
   type StatsWireResponse,
-} from '../host/stats-schema.js';
+} from '../contract/stats-schema.js';
 import {
   StatsQueryRepository,
   type StatsFactRecord,
