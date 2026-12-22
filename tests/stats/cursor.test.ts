@@ -1,8 +1,8 @@
 /**
- * Characterization — stats cursor 接受面矩阵（结构重构阶段 0 锁网）。
+ * Characterization — stats cursor 接受面矩阵（结构重构前的基线锁网）。
  *
- * 在手工 decode（stats/cursor.ts:40-87）上钉住现行接受/拒绝面，后续 zod 化
- * （Task 6b）必须逐格等价，包括易错点：
+ * 在手工 decode（stats/cursor.ts:40-87）上钉住现行接受/拒绝面，改用 zod
+ * 实现后必须逐格等价，包括易错点：
  * - 超安全整数拒（`Number.isSafeInteger`，裸 `z.number().int()` 会放行
  *   JSON 圆整后的 2^53）；
  * - sessions value 允许负安全整数；count 排序 + null value 拒（其余排序允许）；

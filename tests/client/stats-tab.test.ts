@@ -93,10 +93,14 @@ function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>, slotsOpts:
   };
   const registry = new Map<string, any>();
   const materialized = new Map<string, any>();
+  // deps 闭包到达集（镜像宿主 arriveChunks）：入口 deps 递归展开到的 chunk 才算
+  // 已到达；未在 deps 中声明的 chunk 同步 require 必须抛错，与真机一致。
+  const arrived = new Set<string>();
   const requireShim = (name: string) => {
     if (name === 'react') return rt.React;
     const chunkName = name.startsWith('./') ? name.slice(2) : name;
     if (!registry.has(chunkName)) throw new Error(`require of unregistered chunk: ${name}`);
+    if (!arrived.has(chunkName)) throw new Error(`require of chunk not declared in deps closure: ${name}`);
     if (!materialized.has(chunkName)) materialized.set(chunkName, registry.get(chunkName).factory(requireShim));
     return materialized.get(chunkName);
   };
@@ -105,6 +109,20 @@ function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>, slotsOpts:
   vm.runInContext(source, context, { filename: 'client.js' });
   for (const [fileName, chunkSource] of Object.entries(chunkSources)) {
     vm.runInContext(chunkSource, context, { filename: fileName });
+  }
+  // 到达计算：自入口注册 deps 出发递归展开；磁盘上每个 chunk 都必须在闭包内，
+  // 否则即 deps 声明缺失（真机 arriveChunks 不会拉该 chunk，同步 require 抛错）。
+  const depQueue: string[] = [...(registry.get('')?.deps ?? [])];
+  while (depQueue.length > 0) {
+    const rawName = depQueue.pop()!;
+    const chunkName = rawName.startsWith('./') ? rawName.slice(2) : rawName;
+    if (arrived.has(chunkName)) continue;
+    if (!registry.has(chunkName)) throw new Error(`deps chunk not registered: ${chunkName}`);
+    arrived.add(chunkName);
+    depQueue.push(...(registry.get(chunkName).deps ?? []));
+  }
+  for (const chunkName of Object.keys(chunkSources)) {
+    if (!arrived.has(chunkName)) throw new Error(`chunk not declared in deps closure: ${chunkName}`);
   }
   const plugin = registry.get('').factory(requireShim);
   plugin.apply({

@@ -1,5 +1,5 @@
 /**
- * Characterization — 三写工具 `getSnapshot` 调用次数矩阵（结构重构阶段 0 锁网）。
+ * Characterization — 三写工具 `getSnapshot` 调用次数矩阵（结构重构前的基线锁网）。
  *
  * 在未改代码上钉住现行快照计数，后续助手抽取/工厂化（append 后段助手、
  * lifecycle-execute 工厂）必须保持逐格一致：
