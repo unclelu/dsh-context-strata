@@ -92,4 +92,40 @@ describe('压缩总开关关态拒执行', () => {
     const value = await compressTool(() => false).execute(COMPRESS_ARGS, {} as never);
     expect(value.code).toBe('NO_SESSION');
   });
+
+  it('双开关同在：总开关关压过 pruner 在场（compress 回 COMPRESSION_DISABLED）', async () => {
+    const adapter = {
+      getSnapshot: () => { throw new Error('adapter.getSnapshot must not be called'); },
+      appendBatch: () => { throw new Error('adapter.appendBatch must not be called'); },
+      isSelectorPrunerPresent: () => true,
+      getOriginTexts: async () => { throw new Error('adapter.getOriginTexts must not be called'); },
+    };
+    const tool = createContextCompressTool({
+      adapter: adapter as never,
+      store: stubStore,
+      config: DEFAULT_PLUGIN_CONFIG,
+      isCompressionEnabled: () => false,
+    });
+    const value = await tool.execute(COMPRESS_ARGS, execWithSession);
+    expect(value.code).toBe(COMPRESSION_DISABLED_CODE);
+    expect(value.retryable).toBe(false);
+  });
+
+  it('双开关同在：总开关关压过 pruner 在场（retire 回 COMPRESSION_DISABLED）', async () => {
+    const adapter = {
+      getSnapshot: () => { throw new Error('adapter.getSnapshot must not be called'); },
+      appendBatch: () => { throw new Error('adapter.appendBatch must not be called'); },
+      isSelectorPrunerPresent: () => true,
+      getOriginTexts: async () => { throw new Error('adapter.getOriginTexts must not be called'); },
+    };
+    const tool = createContextRetireTool({
+      adapter: adapter as never,
+      store: stubStore,
+      config: DEFAULT_PLUGIN_CONFIG,
+      isCompressionEnabled: () => false,
+    });
+    const value = await tool.execute(RETIRE_ARGS, execWithSession);
+    expect(value.code).toBe(COMPRESSION_DISABLED_CODE);
+    expect(value.retryable).toBe(false);
+  });
 });
