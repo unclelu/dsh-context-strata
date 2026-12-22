@@ -1,7 +1,7 @@
 /**
  * 宿主适配层：唯一解释宿主契约的层，
  * 除本文件与入口层（index.ts 的 createUserMessage/Service 基类、
- * tools/compress.ts 的检查点消息组装）外，任何 src 文件不得 import
+ * tools/append-inputs.ts 的检查点消息组装）外，任何 src 文件不得 import
  * `dsh-*`（测试除外）。核心层只见译文类型。入口层组装检查点的依据是
  * 入口层转换点单源定案（UserMessage 由入口层在调用点构造、宿主类型只许出现于
  * 入口/适配边界）；本层五动作不变，落盘只经 `appendBatch`。
@@ -817,7 +817,6 @@ export class HostAdapter {
    * → false negative（双压风险残存，靠 unhide 场景自然显形）；(3) global 补检
    * 可能在 agent-restricted 场景偏严（工具全局注册但当前 agent 不可见时误判
    * 在场）——偏严方向与「防叠加伤害」目标一致，取舍登记报告；
-   * 在场）——偏严方向与「防叠加伤害」目标一致；
    * (4) PTC 根下 getAll 只含 `run_code` 入口，程序内绑定不可见 → false negative
    * （0.3.0-rc.1 无列举 PTC 绑定的公开面，接受残存风险）。
    */

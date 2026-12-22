@@ -8,9 +8,9 @@
  *
  * 只生成 src/ 实际引用的映射（grep 复核：cordis / dsh-compaction / dsh-llm /
  * dsh-session / dsh-session-projection /
- * dsh-token-meter/estimate / zod / schemastery 八条；dsh-compaction 由入口层 compress
+ * dsh-token-meter/estimate / zod / schemastery 八条；dsh-compaction 由工具层 append-inputs
  * 转换点用于检查点 source 构造，
- * 见 src/tools/compress.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
+ * 见 src/tools/append-inputs.ts 文件头；前瞻性的 dsh-token-meter 主入口、dsh-tools、
  * dsh-system-prompt、dsh-agent 已删除）。
  * 0.3.0-rc.1 起 `@deepseek-ai/dsh-session/surface` 子路径入口已移除，
  * `isSurfaceEligibleType` 改由 `@deepseek-ai/dsh-session` 根入口导出；

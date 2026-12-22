@@ -943,7 +943,6 @@ export function createContextSearchTool(deps: ContextSearchDeps) {
                 surfaceRef: { oneOf: [{ type: 'string' }, { type: 'null' }] },
                 shadowed: { type: 'boolean' },
                 kind: { type: 'string' },
-                shadowed2: { type: 'boolean' },
                 snippet: { type: 'string' },
                 occurrences: { type: 'number' },
               },
