@@ -56,7 +56,6 @@ import type {
 import {
   COMPRESSION_DISABLED_CODE,
   SELECTOR_PRUNER_PRESENT_CODE,
-  SELECTOR_PRUNER_TOOL_NAME,
   isGateFailure,
   mintStrataCompactionId,
   type AppendInput,
@@ -66,6 +65,12 @@ import {
 import type { SessionRuntimeStore } from '../runtime.js';
 import { safeCheckpointBlockId, takePostSnapshot, toAppendInputs } from './append-inputs.js';
 import { resolveOriginTexts } from './origin-texts.js';
+import {
+  COMPRESSION_DISABLED_DETAIL,
+  isCompressionSwitchOff,
+  resolveWriteSession,
+  selectorPrunerFailureDetail,
+} from './write-guards.js';
 
 export const CONTEXT_RETIRE_TOOL_NAME = 'context_retire';
 
@@ -251,24 +256,25 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
       ],
     },
     async execute(args: unknown, exec: any): Promise<ContextRetireValue> {
-      const session = (exec?.agent?.session ?? exec?.session) as any;
-      if (session === undefined || session === null) {
+      // 写前守卫定序（write-guards 单源）：NO_SESSION → COMPRESSION_DISABLED
+      // → SELECTOR_PRUNER（下方 try 内）→ 取快照
+      const resolvedSession = resolveWriteSession(exec, CONTEXT_RETIRE_TOOL_NAME);
+      if (!resolvedSession.ok) {
         return failureValue({
-          code: 'NO_SESSION',
-          detail: 'no session in execution context',
-          retryable: false,
-          text: `${CONTEXT_RETIRE_TOOL_NAME} unavailable: no session in execution context`,
+          code: resolvedSession.code,
+          detail: resolvedSession.detail,
+          retryable: resolvedSession.retryable,
+          text: resolvedSession.text,
         });
       }
+      const session = resolvedSession.session;
 
       // 压缩总开关关态拒执行（定序：NO_SESSION 之后、双压检测与取快照之前）：
       // 关态不产生新检查点，增长由 DSH 原生压缩兜底；码取 adapter 单源常量。
-      if (deps.isCompressionEnabled?.() === false) {
+      if (isCompressionSwitchOff(deps.isCompressionEnabled)) {
         return failureValue({
           code: COMPRESSION_DISABLED_CODE,
-          detail: 'context compression is disabled by the compression master switch: '
-            + 'no new checkpoints will be produced and context growth is handled by DSH native compaction. '
-            + 'Do not retry; re-enable it in the context-strata GUI tab.',
+          detail: COMPRESSION_DISABLED_DETAIL,
           retryable: false,
         });
       }
@@ -277,12 +283,9 @@ export function createContextRetireTool(deps: ContextRetireDeps) {
       try {
         // 同装双压拒执行（与 compress 同口径）：选择器 pruner 在场时落盘前、取快照前拒执行。
         if (adapter.isSelectorPrunerPresent(session)) {
-          const detail = `selector pruner tool '${SELECTOR_PRUNER_TOOL_NAME}' (dsh-context-compression-improved) is installed; `
-            + 'co-installing it with context_retire would double-manage checkpoint summaries and harm quality. '
-            + 'Uninstall the improved plugin to use context_retire.';
           return failureValue({
             code: SELECTOR_PRUNER_PRESENT_CODE,
-            detail,
+            detail: selectorPrunerFailureDetail(CONTEXT_RETIRE_TOOL_NAME, 'lifecycle'),
             retryable: false,
           });
         }
