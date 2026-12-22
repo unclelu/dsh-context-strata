@@ -57,7 +57,7 @@
     "test:slow": "node scripts/gen-host-paths.mjs && vitest run --project slow",
     "test:full": "node scripts/gen-host-paths.mjs && vitest run",
     "typecheck": "node scripts/gen-host-paths.mjs && tsc --noEmit",
-    "build": "node scripts/gen-host-paths.mjs && tsc -p tsconfig.build.json && node scripts/copy-store-workers.mjs"
+    "build": "node scripts/gen-host-paths.mjs && node scripts/clean-dist.mjs && tsc -p tsconfig.build.json && node scripts/copy-store-workers.mjs"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.1",
