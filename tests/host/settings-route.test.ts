@@ -8,6 +8,7 @@ import {
   SETTINGS_ROUTE_PATH,
   registerSettingsRoute,
   settingsErrorResponseSchema,
+  settingsSuccessResponseSchema,
   type SettingsRouteDeps,
 } from '../../src/host/settings-route.js';
 import {
@@ -52,7 +53,7 @@ function fakeEditor(apply: (next: Record<string, unknown>) => void) {
       entry: unknown,
       change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
     ): Promise<void> {
-      const current: Record<string, unknown> = { theme: 'dark', compressionEnabled: true };
+      const current: Record<string, unknown> = { theme: 'dark', compressionEnabled: true, growthTokens: 50000 };
       const next = change(current, {});
       calls.push({ entry, current, next });
       apply(next);
@@ -61,9 +62,10 @@ function fakeEditor(apply: (next: Record<string, unknown>) => void) {
   return { calls, editor };
 }
 
-async function setup(deps: SettingsRouteDeps) {
+async function setup(deps: Omit<SettingsRouteDeps, 'readGrowthLive'> & { readGrowthLive?: () => number }) {
   const { ctx, routes } = fakeRoutes();
-  const off = await registerSettingsRoute(ctx, deps);
+  const full: SettingsRouteDeps = { readGrowthLive: () => 50000, ...deps };
+  const off = await registerSettingsRoute(ctx, full);
   return { routes, off, route: routes.get(SETTINGS_ROUTE_PATH)! };
 }
 
@@ -83,7 +85,7 @@ describe('compression settings route', () => {
     expect(routes.size).toBe(0);
     expect(calls).toHaveLength(0);
     expect(await registerSettingsRoute({}, {
-      getEntry: () => entry, getEditor: () => editor, readLive: () => true,
+      getEntry: () => entry, getEditor: () => editor, readLive: () => true, readGrowthLive: () => 50000,
     })).toBeUndefined();
   });
 
@@ -97,7 +99,7 @@ describe('compression settings route', () => {
     const response = await route.fetch(postSettings({ contractVersion: 1, compressionEnabled: true }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      contractVersion: 1, status: 'ok', compressionEnabled: true, changed: false,
+      contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 50000, changed: false,
     });
     expect(calls).toHaveLength(0);
     await off!();
@@ -111,7 +113,7 @@ describe('compression settings route', () => {
     const off2 = await noEditor.route.fetch(postSettings({ compressionEnabled: false }));
     expect(off2.status).toBe(200);
     expect(await off2.json()).toEqual({
-      contractVersion: 1, status: 'ok', compressionEnabled: false, changed: false,
+      contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: false,
     });
     await noEditor.off!();
   });
@@ -129,12 +131,12 @@ describe('compression settings route', () => {
     const response = await route.fetch(postSettings({ contractVersion: 1, compressionEnabled: false }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      contractVersion: 1, status: 'ok', compressionEnabled: false, changed: true,
+      contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: true,
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.entry).toBe(entry);
     // change 必须保留既有键，只覆写目标键。
-    expect(calls[0]!.next).toEqual({ theme: 'dark', compressionEnabled: false });
+    expect(calls[0]!.next).toEqual({ theme: 'dark', compressionEnabled: false, growthTokens: 50000 });
     await off!();
   });
 
@@ -150,7 +152,7 @@ describe('compression settings route', () => {
     const response = await route.fetch(postSettings({ compressionEnabled: false }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      contractVersion: 1, status: 'ok', compressionEnabled: true, changed: false,
+      contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 50000, changed: false,
     });
     refValue = false;
     await off!();
@@ -166,9 +168,120 @@ describe('compression settings route', () => {
     const response = await route.fetch(postSettings({ contractVersion: 1, compressionEnabled: false }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      contractVersion: 1, status: 'ok', compressionEnabled: false, changed: true,
+      contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: true,
     });
     expect(calls).toHaveLength(1);
+    await off!();
+  });
+
+  it('双键 patch：只给 growthTokens 时只写该键，响应双键回显', async () => {
+    let refGrowth = 50000;
+    const { calls, editor } = fakeEditor((next) => { refGrowth = next.growthTokens as number; });
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => true,
+      readRefValue: () => true,
+      readGrowthLive: () => refGrowth,
+      readGrowthRefValue: () => refGrowth,
+    });
+    const response = await route.fetch(postSettings({ growthTokens: 80000 }));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toEqual({
+      contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 80000, changed: true,
+    });
+    expect(settingsSuccessResponseSchema.parse(body)).toEqual(body);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.next).toEqual({ theme: 'dark', compressionEnabled: true, growthTokens: 80000 });
+    await off!();
+  });
+
+  it('双键 patch：两键同给时一次 edit 合并写入两键', async () => {
+    let refEnabled = true;
+    let refGrowth = 50000;
+    const { calls, editor } = fakeEditor((next) => {
+      refEnabled = next.compressionEnabled === true;
+      refGrowth = next.growthTokens as number;
+    });
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => refEnabled,
+      readRefValue: () => refEnabled,
+      readGrowthLive: () => refGrowth,
+      readGrowthRefValue: () => refGrowth,
+    });
+    const response = await route.fetch(postSettings({ compressionEnabled: false, growthTokens: 120000 }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 120000, changed: true,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.next).toEqual({ theme: 'dark', compressionEnabled: false, growthTokens: 120000 });
+    await off!();
+  });
+
+  it('双键 patch：两键皆与现值相同则幂等不写', async () => {
+    const { calls, editor } = fakeEditor(() => { throw new Error('edit must not run'); });
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => true,
+      readGrowthLive: () => 50000,
+    });
+    const response = await route.fetch(postSettings({ compressionEnabled: true, growthTokens: 50000 }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 50000, changed: false,
+    });
+    expect(calls).toHaveLength(0);
+    await off!();
+  });
+
+  it('双键 patch：growthTokens 越界/非整数/非数一律 400 且不写', async () => {
+    const { calls, editor } = fakeEditor(() => { throw new Error('edit must not run'); });
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => true,
+      readGrowthLive: () => 50000,
+    });
+    for (const bad of [4999, 1000001, 50000.5, -5, 0]) {
+      const response = await route.fetch(postSettings({ growthTokens: bad }));
+      expect(response.status, `growthTokens=${bad}`).toBe(400);
+      const body = await response.json();
+      expect(body).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+      expect((body as { error: { message: string } }).error.message).toContain('5k–1000k');
+    }
+    for (const bad of ['50000', null, true]) {
+      const response = await route.fetch(postSettings({ growthTokens: bad }));
+      expect(response.status, `growthTokens=${String(bad)}`).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+    }
+    expect(calls).toHaveLength(0);
+    await off!();
+  });
+
+  it('双键 patch：常量回退只给 growthTokens 时回显目标值且 changed=true', async () => {
+    const { calls, editor } = fakeEditor(() => { /* 无实读源 */ });
+    const { route, off } = await setup({
+      getEntry: () => ({ id: 'strata' }),
+      getEditor: () => editor,
+      readLive: () => true,
+      readGrowthLive: () => 50000,
+    });
+    const response = await route.fetch(postSettings({ growthTokens: 80000 }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 80000, changed: true,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.next).toEqual({ theme: 'dark', compressionEnabled: true, growthTokens: 80000 });
+    // 成功 schema 双键必填：缺 growthTokens 的旧形态被拒绝。
+    expect(settingsSuccessResponseSchema.safeParse({
+      contractVersion: 1, status: 'ok', compressionEnabled: true, changed: true,
+    }).success).toBe(false);
     await off!();
   });
 
@@ -336,44 +449,74 @@ describe('stats compressionEnabled injection', () => {
   async function setupStats(
     reply: StatsWireResponse,
     readCompressionEnabled?: () => boolean,
+    readGrowthTokens?: () => number,
   ) {
     const { ctx, routes } = fakeRoutes();
     const off = await registerStatsRoutes(ctx, {
       hub: new StatsInvalidationHub(),
       reader: { async read() { return reply; } },
       ...(readCompressionEnabled !== undefined ? { readCompressionEnabled } : {}),
+      ...(readGrowthTokens !== undefined ? { readGrowthTokens } : {}),
     });
     return { off, route: routes.get(STATS_ROUTE_PATH)! };
   }
 
-  it('injects the live switch into page/sessions/facts successes and keeps summary/error untouched', async () => {
+  it('injects both live settings into page/sessions/facts successes and keeps summary/error untouched', async () => {
     for (const [reply, schema] of [
       [page, statsPageResponseRequiredSchema],
       [sessions, statsSessionsResponseRequiredSchema],
       [facts, statsFactsResponseRequiredSchema],
     ] as const) {
-      const { route, off } = await setupStats(reply, () => false);
+      const { route, off } = await setupStats(reply, () => false, () => 50000);
       const response = await route.fetch(postStats());
       expect(response.status).toBe(200);
       const body = await response.json();
-      expect(body).toMatchObject({ compressionEnabled: false });
+      expect(body).toMatchObject({ compressionEnabled: false, growthTokens: 50000 });
       expect(schema.parse(body)).toEqual(body);
       await off!();
     }
     for (const reply of [summary, failure]) {
-      const { route, off } = await setupStats(reply, () => false);
+      const { route, off } = await setupStats(reply, () => false, () => 50000);
       const response = await route.fetch(postStats());
       const body = await response.json();
       expect(body).not.toHaveProperty('compressionEnabled');
+      expect(body).not.toHaveProperty('growthTokens');
       await off!();
     }
+  });
+
+  it('injects neither key when only one live reader is wired, keeping the 200 lean shape', async () => {
+    for (const setup of [
+      () => setupStats(page, () => true),
+      () => setupStats(page, undefined, () => 50000),
+    ]) {
+      const { route, off } = await setup();
+      const response = await route.fetch(postStats());
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).not.toHaveProperty('compressionEnabled');
+      expect(body).not.toHaveProperty('growthTokens');
+      await off!();
+    }
+  });
+
+  it('fails through the existing 503 path when the growth reader leaves the finite-positive domain', async () => {
+    const { route, off } = await setupStats(page, () => true, () => -1);
+    const response = await route.fetch(postStats());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      contractVersion: 1, status: 'error', error: { code: 'unavailable', retryable: true },
+    });
+    await off!();
   });
 
   it('omits the field entirely when no live reader is wired, preserving the lean-stack shape', async () => {
     const { route, off } = await setupStats(page);
     const response = await route.fetch(postStats());
     expect(response.status).toBe(200);
-    expect(await response.json()).not.toHaveProperty('compressionEnabled');
+    const body = await response.json();
+    expect(body).not.toHaveProperty('compressionEnabled');
+    expect(body).not.toHaveProperty('growthTokens');
     await off!();
   });
 
@@ -383,7 +526,7 @@ describe('stats compressionEnabled injection', () => {
       dataVersion: null, observedAt: 1, meterVersions: [], rollup: null,
       progress: null, sessions: [], nextSessionsCursor: null, unavailable: null,
     } as unknown as StatsWireResponse;
-    const { route, off } = await setupStats(malformed, () => true);
+    const { route, off } = await setupStats(malformed, () => true, () => 50000);
     const response = await route.fetch(postStats());
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({
@@ -392,10 +535,18 @@ describe('stats compressionEnabled injection', () => {
     await off!();
   });
 
-  it('required schemas demand the boolean while the optional wire schema accepts both shapes', () => {
+  it('required schemas demand both live keys while the optional wire schema accepts both shapes', () => {
     expect(statsPageResponseRequiredSchema.safeParse(page).success).toBe(false);
-    expect(statsPageResponseRequiredSchema.safeParse({ ...page, compressionEnabled: true }).success).toBe(true);
-    expect(statsSessionsResponseRequiredSchema.safeParse({ ...sessions, compressionEnabled: false }).success).toBe(true);
-    expect(statsFactsResponseRequiredSchema.safeParse({ ...facts, compressionEnabled: true }).success).toBe(true);
+    expect(statsPageResponseRequiredSchema.safeParse({ ...page, compressionEnabled: true }).success).toBe(false);
+    expect(statsPageResponseRequiredSchema.safeParse({ ...page, growthTokens: 50000 }).success).toBe(false);
+    expect(statsPageResponseRequiredSchema.safeParse({
+      ...page, compressionEnabled: true, growthTokens: 50000,
+    }).success).toBe(true);
+    expect(statsSessionsResponseRequiredSchema.safeParse({
+      ...sessions, compressionEnabled: false, growthTokens: 50000,
+    }).success).toBe(true);
+    expect(statsFactsResponseRequiredSchema.safeParse({
+      ...facts, compressionEnabled: true, growthTokens: 50000,
+    }).success).toBe(true);
   });
 });

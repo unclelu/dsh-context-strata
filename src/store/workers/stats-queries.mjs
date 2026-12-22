@@ -145,11 +145,31 @@ function sessionsStatements(db, request) {
   const column = SORT_COLUMNS[sort];
   const limit = limitOf(request.limit);
   const order = `${column} DESC, session_id ASC`;
+  // 单行面（同 factsStatement 的 sessionId 清理式）：有值则每条语句前置主键等值，
+  // 参数前置 sessionId，主键面 O(1) 命中一行。
+  const sessionId = request.sessionId === undefined || request.sessionId === null
+    ? null
+    : request.sessionId;
+  if (sessionId !== null
+    && (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.includes('\0'))) {
+    throw invalid('sessionId must be a non-empty string or null');
+  }
+  const withId = (statement) => sessionId === null
+    ? statement
+    : {
+        ...statement,
+        sql: statement.sql.includes(' WHERE ')
+          ? statement.sql
+              .replace(' WHERE ', ' WHERE session_id = ? AND (')
+              .replace(' ORDER BY ', ') ORDER BY ')
+          : statement.sql.replace(' ORDER BY ', ' WHERE session_id = ? ORDER BY '),
+        params: [sessionId, ...statement.params],
+      };
   const select = (where) => ({
     sql: `SELECT * FROM session_stats ${where ? `WHERE ${where}` : ''} ORDER BY ${order} LIMIT ?`,
   });
   if (request.after === undefined || request.after === null) {
-    return [{ ...select(''), params: [limit] }];
+    return [withId({ ...select(''), params: [limit] })];
   }
   const after = request.after;
   if (!after || typeof after !== 'object' || typeof after.sessionId !== 'string' || after.sessionId.length === 0) {
@@ -159,7 +179,7 @@ function sessionsStatements(db, request) {
     ? safeInt(after.value, 'after.value')
     : safeInt(after.value, 'after.value', { allowNull: true, min: Number.MIN_SAFE_INTEGER });
   if (value === null) {
-    return [{ ...select(`${column} IS NULL AND session_id > ?`), params: [after.sessionId, limit] }];
+    return [withId({ ...select(`${column} IS NULL AND session_id > ?`), params: [after.sessionId, limit] })];
   }
   // Equal sort values form one ascending-id block between the strictly
   // smaller values and (for nullable columns) the NULL tail. Querying each
@@ -171,7 +191,7 @@ function sessionsStatements(db, request) {
   if (sort !== 'count') {
     statements.push({ ...select(`${column} IS NULL`), params: [limit] });
   }
-  return statements;
+  return statements.map(withId);
 }
 
 function factsStatement(db, request) {
@@ -292,6 +312,7 @@ export function statsQueryPlan(db) {
   const factsBySessionNext = factsStatement(db, {
     sessionId: 's1', limit: 2, after: { completedAt: 500, sessionId: 's1', compactionId: 'strata:f1a' },
   });
+  const sessionsById = statements(sessionsStatements(db, { sort: 'net', limit: 1, sessionId: 's1' }));
   return {
     rollup: plan('SELECT * FROM store_rollup WHERE id = 1'),
     revision: plan("SELECT value FROM store_meta WHERE key = 'stats_revision'"),
@@ -302,6 +323,7 @@ export function statsQueryPlan(db) {
     countNext,
     recent: sessions('recent'),
     recentNext,
+    sessionsById,
     facts: plan(facts.sql, facts.params),
     factsNext: plan(factsNext.sql, factsNext.params),
     factsBySession: plan(factsBySession.sql, factsBySession.params),

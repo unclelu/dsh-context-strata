@@ -1155,6 +1155,34 @@ describe('status 兜底建基线（结构修复复核）', () => {
     expect(String(value.text)).not.toContain('Context compression is disabled');
   });
 
+  it('status 阈值同源：readGrowthTokens 注入值进增长行，缺省回冻结配置值', async () => {
+    const snapshot: Snapshot = {
+      generation: 0,
+      surfaceBlocks: [],
+      historyBlocks: [],
+      bridge: new Map(),
+      meter: { stepTokens: mintStepTokens(1000), calibrateTokens: mintCalibrateTokens(1000), contextWindow: 200_000 },
+      lock: {},
+      openTurn: null,
+      counts: { modelStepsCompleted: 0, compressCompleted: 0, nativeCompressCompleted: 0, toolCalls: {} },
+      compressTransactions: [],
+    };
+    const fakeAdapter = { getSnapshot: () => snapshot } as never;
+    const mk = (readGrowthTokens?: () => number) => createContextStatusTool({
+      adapter: fakeAdapter,
+      store: new SessionRuntimeStore(),
+      config: { ...DEFAULT_PLUGIN_CONFIG, promptLocale: 'en' },
+      ...(readGrowthTokens !== undefined ? { readGrowthTokens } : {}),
+    });
+    const runText = async (tool: ReturnType<typeof mk>, id: string) =>
+      String((await tool.execute({}, { agent: { session: { id } } } as never) as { text: string }).text);
+
+    // 注入实时值 12345：增长行阈值随之（窗口 200000 ≥ 4×12345 不触发小窗派生）
+    expect(await runText(mk(() => 12345), 'status-growth-live')).toContain('next-nudge threshold: 12345');
+    // 缺省：回冻结配置默认 50000
+    expect(await runText(mk(), 'status-growth-default')).toContain('next-nudge threshold: 50000');
+  });
+
   it('status 的 nudgeLog 参数：true 渲染最近判定日志，缺省/假值不出该段', async () => {
     const snapshot: Snapshot = {
       generation: 0,

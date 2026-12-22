@@ -49,11 +49,16 @@ export interface StatsRouteOptions {
   /** 关闭时在途统计读的等待上限；超时后仍在等待的读由 Worker 关闭收尾。 */
   drainMs?: number;
   /**
-   * 压缩总开关实时读；提供时给 page/sessions/facts 成功响应注入
-   * compressionEnabled 并以必填 schema 自检，缺省则响应保持旧形态，
-   * 供精简栈与旧宿主继续装配。
+   * 压缩总开关实时读。与 readGrowthTokens 同进退：两 reader 皆在才给
+   * page/sessions/facts 成功响应双注入 live 键并以双必填 schema 自检；
+   * 任一缺省双双零注入、响应保持旧可选形态，供精简栈与旧宿主继续装配。
    */
   readCompressionEnabled?: () => boolean;
+  /**
+   * 提醒阈值实时读（归一域有限正数）。同进退不变量见 readCompressionEnabled：
+   * 只配其一绝不单注入，误读组合由门控根除。
+   */
+  readGrowthTokens?: () => number;
 }
 
 const JSON_HEADERS = {
@@ -89,17 +94,24 @@ function statsStatus(response: StatsWireResponse): number {
 }
 
 /**
- * 给三类分页成功响应注入压缩总开关实时值并过必填自检；自检失败抛错走
- * 既有 503 错误路径。summary/error 响应不注入，hook 缺省零注入。
+ * 给三类分页成功响应双注入 live 设置（总开关 + 阈值）并过必填自检；
+ * 自检失败抛错走既有 503 错误路径。summary/error 响应不注入；任一
+ * reader 缺省双双零注入（同进退），避免单键配双必填版的误读组合。
  */
-function injectCompressionEnabled(
+function injectLiveSettings(
   response: StatsWireResponse,
   readCompressionEnabled: (() => boolean) | undefined,
+  readGrowthTokens: (() => number) | undefined,
 ): StatsWireResponse {
-  if (readCompressionEnabled === undefined || response.status !== 'ok' || response.kind === 'summary') {
+  if (readCompressionEnabled === undefined || readGrowthTokens === undefined
+    || response.status !== 'ok' || response.kind === 'summary') {
     return response;
   }
-  const candidate = { ...response, compressionEnabled: readCompressionEnabled() };
+  const candidate = {
+    ...response,
+    compressionEnabled: readCompressionEnabled(),
+    growthTokens: readGrowthTokens(),
+  };
   const schema = response.kind === 'page'
     ? statsPageResponseRequiredSchema
     : response.kind === 'sessions'
@@ -186,7 +198,9 @@ export async function registerStatsRoutes(
       try {
         const response = await awaitAbortable(read, signal);
         if (signal?.aborted) return abortedResponse();
-        const out = injectCompressionEnabled(response, options.readCompressionEnabled);
+        const out = injectLiveSettings(
+          response, options.readCompressionEnabled, options.readGrowthTokens,
+        );
         return jsonResponse(out, statsStatus(out));
       } catch (error) {
         if (isAbort(error, signal)) return abortedResponse();

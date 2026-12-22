@@ -18,11 +18,54 @@ import { registerStatsRoutes, type StatsFetchRouteLike } from '../../src/host/st
 
 const source = readFileSync('client.js', 'utf8');
 
-function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>) {
+function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>, slotsOpts: any = {}) {
   let definition: any;
   const rt = makeReactRuntime();
   let component: any;
   const registrations: any[] = [];
+  // 声明驱动 fake slots：默认声明 conversation.view、main 与 sidebar.panellist（双门可过）；
+  // 用例可传 declared 精确控制（缺省即全声明）。
+  const declared = new Set<string>(slotsOpts.declared ?? ['conversation.view', 'main', 'sidebar.panellist']);
+  const orderLog: string[] = slotsOpts.log ?? [];
+  const subscriptions: { name: string; fn: () => void }[] = [];
+  const cleanups: (() => void)[] = [];
+  const mainEntries: any[] = slotsOpts.mainEntries ?? [];
+  const fakeLayout: any = {
+    panelInfo: { getSnapshot: () => ({ activePanelId: slotsOpts.layout?.activePanelId ?? null }) },
+    selectPanel(panelId: string | null) {
+      orderLog.push('selectPanel:' + String(panelId));
+      if (slotsOpts.layout?.throws) throw new Error('layout.selectPanel: main panel is not registered');
+    },
+  };
+  const slotsFake: any = {
+    inject(name: string, callback: () => any) {
+      if (!declared.has(name)) return () => {};
+      // 镜像 rc.4 宿主 registry 语义：inject 回调抛错即该门永久停用、不冒泡污染宿主事务。
+      let dispose: any;
+      try { dispose = callback(); } catch { return () => {}; }
+      return () => {
+        orderLog.push('gate-dispose:' + name);
+        if (typeof dispose === 'function') dispose();
+      };
+    },
+    register(options: any, target: any) {
+      if (slotsOpts.failRegister === options.name) throw new Error('register failed: ' + options.name);
+      const registration: any = { ...options, target, disposed: false };
+      registrations.push(registration);
+      if (options.name === 'conversation.view') component = target;
+      return () => { registration.disposed = true; };
+    },
+    spec(name: string) { return declared.has(name) ? { kind: 'list', scope: 'root' } : undefined; },
+    entries(name: string) { return name === 'main' ? mainEntries : []; },
+    subscribe(name: string, fn: () => void) {
+      const sub = { name, fn };
+      subscriptions.push(sub);
+      return () => {
+        const index = subscriptions.indexOf(sub);
+        if (index >= 0) subscriptions.splice(index, 1);
+      };
+    },
+  };
   const sandbox: any = {
     console,
     URL,
@@ -43,17 +86,23 @@ function loadPlugin(env: any, timers?: ReturnType<typeof makeTimers>) {
     throw new Error(`unexpected require: ${name}`);
   });
   plugin.apply({
-    slots: {
-      inject(_name: string, callback: () => void) { callback(); },
-      register(options: any, target: any) {
-        const registration: any = { ...options, target, disposed: false };
-        registrations.push(registration);
-        if (options.name === 'conversation.view') component = target;
-        return () => { registration.disposed = true; };
-      },
+    slots: slotsFake,
+    effect(fn: () => any) {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+      return typeof cleanup === 'function' ? cleanup : () => {};
+    },
+    inject(deps: string[], callback: (child: any) => void) {
+      if (slotsOpts.layout !== 'off' && deps.includes('layout')) {
+        callback({ layout: fakeLayout, slots: slotsFake });
+      }
+      return () => {};
     },
   });
-  return { plugin, rt, component, registrations, sandbox };
+  return {
+    plugin, rt, component, registrations, sandbox, slotsFake, cleanups, fakeLayout, orderLog,
+    notifySlots(name: string) { for (const sub of [...subscriptions]) if (sub.name === name) sub.fn(); },
+  };
 }
 
 function makeTimers() {
@@ -370,7 +419,7 @@ describe('统计传输契约', () => {
     expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, kind: 'page', limit: 20 });
     await expect(transport.read({ kind: 'sessions', cursor: 'bad' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'cursor-invalid', retryable: false });
     await expect(transport.read({ kind: 'page' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'bad-response' });
-    expect(Object.keys(transport)).toEqual(['read', 'writeCompression']);
+    expect(Object.keys(transport)).toEqual(['read', 'writeSettings', 'writeCompression']);
     expect(getInit).toBeUndefined();
   });
 
@@ -747,17 +796,35 @@ function reply(call: any, payload: any, status = 200) {
   call.resolve(new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } }));
 }
 
-function setupUi() {
+function setupUi(opts: any = {}) {
   const transport = makeUiTransport();
-  const { rt, component, registrations, plugin } = loadPlugin({ __DSH_TRANSPORT__: transport });
+  const timers = opts.timers as ReturnType<typeof makeTimers> | undefined;
+  const loaded = loadPlugin({ __DSH_TRANSPORT__: transport }, timers, opts.slots ?? {});
+  const { rt, component, registrations, plugin } = loaded;
   return {
+    ...loaded,
     transport, rt, component, registrations, plugin,
+    timers,
     mount(extraProps: any = {}) {
       const registration = registrations.find((entry) => entry.name === 'conversation.view');
       const injected = registration && typeof registration.inject === 'function' ? registration.inject() : {};
       rt.mount(component, { sessionId: 's1', ...injected, ...extraProps });
     },
+    mountGlobal(extraProps: any = {}) {
+      const registration = registrations.find((entry) => entry.name === 'main');
+      if (!registration) throw new Error('main 槽未注册（gate 未过或实现缺失）');
+      const injected = typeof registration.inject === 'function' ? registration.inject() : {};
+      rt.mount(registration.target, { ...injected, ...extraProps });
+    },
   };
+}
+
+function findInputs(node: any, out: any[] = []): any[] {
+  if (node === null || node === undefined || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const child of node) findInputs(child, out); return out; }
+  if (node.type === 'input') out.push(node);
+  findInputs(node.props?.children, out);
+  return out;
 }
 
 describe('统计工作台双栏布局', () => {
@@ -789,10 +856,10 @@ describe('统计工作台双栏布局', () => {
 
 describe('全局统计页签 UI', () => {
   it('首屏默认文字是读取中而非「补齐中」；只 POST 统计路由，不调用旧 /view', async () => {
-    const { transport, rt, mount, registrations } = setupUi();
+    const { transport, rt, mountGlobal, registrations } = setupUi();
     expect(registrations[0]).toMatchObject({ id: 'strata-compression', order: 25 });
     expect(registrations[0].label()).toBe('压缩统计');
-    mount();
+    mountGlobal();
     await settle(rt);
     expect(treeText(rt.tree)).toContain('尚无已统计结果，正在读取会话');
     expect(treeText(rt.tree)).not.toContain('补齐中');
@@ -813,8 +880,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('ready 渲染概览、NULL/零、覆盖口径、混合计量旁注、会话榜、趋势与选中明细', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({
       meterVersions: [1, 2],
@@ -879,8 +946,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('子代理在榜和详情使用创建标签并标明父会话；普通会话不显示父级，身份缺失仍保留统计数字', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     const parentId = 'parent-2-abcdefghijklmnop';
     reply(transport.of('page')[0], pagePayload({
@@ -938,8 +1005,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('已有结果手动刷新失败时旧数字原样保留，只加错误提示、不闪回加载态', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({ rollup: rollup({ netSum: 4321 }) }));
     await settle(rt);
@@ -983,8 +1050,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('库不可用显示原因与重试；点击重试重新 POST 并恢复结果', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], {
       contractVersion: 1, status: 'error', error: { code: 'unavailable', message: '统计数据库暂时无法打开', retryable: true },
@@ -1007,8 +1074,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('按需展开当时摘要、收起后迟到的结果不弹出、再次展开使用缓存', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload());
     await settle(rt);
@@ -1064,8 +1131,8 @@ describe('全局统计页签 UI', () => {
   });
 
   it('摘要不可读时保留统计数字并说明原因；仅可重试失败提供重试', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload());
     await settle(rt);
@@ -1290,7 +1357,8 @@ describe('全局统计页签真实路由与真实 SQLite 流程', () => {
       };
       const loaded = loadPlugin({ __DSH_TRANSPORT__: { fetch: routeFetch } });
       rt = loaded.rt;
-      rt.mount(loaded.component, {});
+      const mainRegistration = loaded.registrations.find((entry: any) => entry.name === 'main');
+      rt.mount(mainRegistration.target, {});
 
       await waitFor(() => {
         const text = treeText(rt.tree);
@@ -1439,6 +1507,54 @@ describe('压缩总开关传输', () => {
   });
 });
 
+describe('提醒阈值设置传输（writeSettings）', () => {
+  function transportWithReplies(replies: any[], posts: any[]) {
+    return loadPlugin({
+      __DSH_TRANSPORT__: {
+        fetch(url: string, init: any) {
+          posts.push({ url, init });
+          const reply = replies.shift();
+          return Promise.resolve(new Response(JSON.stringify(reply.body), { status: reply.status }));
+        },
+      },
+    }).plugin.__strataTest.createStatsTransport(undefined);
+  }
+
+  it('只给 growthTokens 时请求体只带该键，响应双键被收下', async () => {
+    const posts: any[] = [];
+    const transport = transportWithReplies([
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 100000, changed: true } },
+    ], posts);
+    await expect(transport.writeSettings({ growthTokens: 100000 }, {})).resolves.toEqual({
+      compressionEnabled: true, growthTokens: 100000, changed: true,
+    });
+    expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, growthTokens: 100000 });
+  });
+
+  it('阈值路径响应缺 growthTokens 或值域非法 → bad-response', async () => {
+    const posts: any[] = [];
+    const transport = transportWithReplies([
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: true, changed: true } },
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: -5, changed: true } },
+    ], posts);
+    await expect(transport.writeSettings({ growthTokens: 100000 }, {})).rejects.toMatchObject({
+      name: 'StatsReadError', code: 'bad-response',
+    });
+    await expect(transport.writeSettings({ growthTokens: 100000 }, {})).rejects.toMatchObject({
+      name: 'StatsReadError', code: 'bad-response',
+    });
+  });
+
+  it('writeCompression 委托后剔除 growthTokens，响应带阈值键不进返回值', async () => {
+    const posts: any[] = [];
+    const transport = transportWithReplies([
+      { status: 200, body: { contractVersion: 1, status: 'ok', compressionEnabled: false, growthTokens: 50000, changed: true } },
+    ], posts);
+    await expect(transport.writeCompression(false, {})).resolves.toEqual({ compressionEnabled: false, changed: true });
+    expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, compressionEnabled: false });
+  });
+});
+
 describe('压缩总开关控制器', () => {
   it('page 读取同步落定开关值；值为未知时切换不发请求', async () => {
     const transport = makeWriteTransport();
@@ -1547,14 +1663,196 @@ describe('压缩总开关控制器', () => {
   });
 });
 
+describe('提醒阈值控制器状态', () => {
+  function makeSettingsTransport() {
+    const transport: any = makeTransport();
+    transport.writeCalls = [] as any[];
+    transport.growthCalls = [] as any[];
+    transport.writeCompression = (enabled: boolean, opts: any) =>
+      new Promise((resolve, reject) => { transport.writeCalls.push({ enabled, opts, resolve, reject }); });
+    transport.writeSettings = (patch: any, opts: any) =>
+      new Promise((resolve, reject) => { transport.growthCalls.push({ patch, opts, resolve, reject }); });
+    return transport;
+  }
+
+  it('page 落定同步阈值；saveGrowthTokens 成功取回显、失败记 growthError 并恢复可编辑', async () => {
+    const transport = makeSettingsTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await flush();
+    expect(latest().growthTokens).toBe(50000);
+    controller.saveGrowthTokens(100000);
+    expect(transport.growthCalls).toHaveLength(1);
+    expect(transport.growthCalls[0].patch).toEqual({ growthTokens: 100000 });
+    expect(latest().growthPending).toBe(true);
+    expect(latest().growthError).toBeNull();
+    transport.growthCalls[0].resolve({ compressionEnabled: true, growthTokens: 100000, changed: true });
+    await flush();
+    expect(latest().growthTokens).toBe(100000);
+    expect(latest().growthPending).toBe(false);
+    expect(latest().growthError).toBeNull();
+    controller.saveGrowthTokens(60000);
+    transport.growthCalls[1].reject(statsErrorLike('INVALID_REQUEST', '提醒阈值需在 5k–1000k 之间', false));
+    await flush();
+    expect(latest().growthPending).toBe(false);
+    expect(latest().growthError).toMatchObject({ code: 'INVALID_REQUEST', message: '提醒阈值需在 5k–1000k 之间' });
+    expect(latest().growthTokens).toBe(100000);
+    controller.stop();
+  });
+
+  it('growthPending 期间 page 落定丢弃阈值更新，保存结果为准', async () => {
+    const transport = makeSettingsTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await flush();
+    controller.saveGrowthTokens(100000);
+    expect(latest().growthPending).toBe(true);
+    controller.retry();
+    expect(transport.of('page')).toHaveLength(2);
+    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await flush();
+    expect(latest().growthTokens).toBe(50000);
+    transport.growthCalls[0].resolve({ compressionEnabled: true, growthTokens: 100000, changed: true });
+    await flush();
+    expect(latest().growthTokens).toBe(100000);
+    expect(latest().growthPending).toBe(false);
+    controller.stop();
+  });
+
+  it('在途旧 page 读在保存成功后落地不盖回双键（epoch 整单丢弃）', async () => {
+    const transport = makeSettingsTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await flush();
+    controller.retry();
+    expect(transport.of('page')).toHaveLength(2);
+    controller.saveGrowthTokens(100000);
+    transport.growthCalls[0].resolve({ compressionEnabled: true, growthTokens: 100000, changed: true });
+    await flush();
+    expect(latest().growthTokens).toBe(100000);
+    transport.of('page')[1].resolve(pagePayload({ compressionEnabled: false, growthTokens: 50000 }));
+    await flush();
+    expect(latest().growthTokens).toBe(100000);
+    expect(latest().compressionEnabled).toBe(true);
+    controller.stop();
+  });
+});
+
+describe('会话模式控制器', () => {
+  it('start 只发 sessions 单行与 facts，不发 page；setSort/selectSession 不发请求', async () => {
+    const { transport, controller, latest } = startController({ options: { fixedSessionId: 's9' } });
+    controller.start();
+    expect(transport.of('page')).toHaveLength(0);
+    expect(transport.of('sessions')).toHaveLength(1);
+    expect(transport.of('sessions')[0].req).toMatchObject({ kind: 'sessions', sessionId: 's9', limit: 1, sort: 'net' });
+    expect(transport.of('facts')).toHaveLength(1);
+    expect(transport.of('facts')[0].req).toMatchObject({ kind: 'facts', sessionId: 's9' });
+    transport.of('sessions')[0].resolve(sessionsPayload([session('s9', '本会话')]));
+    await flush();
+    expect(latest().selectedSessionId).toBe('s9');
+    expect(latest().hero).toMatchObject({ sessionId: 's9' });
+    expect(latest().heroError).toBeNull();
+    controller.setSort('count');
+    controller.selectSession('s1');
+    await flush();
+    expect(transport.calls).toHaveLength(2);
+    controller.stop();
+  });
+
+  it('hero 空行落 null 且无错误；读取失败记 heroError 不崩', async () => {
+    const first = startController({ options: { fixedSessionId: 's9' } });
+    first.controller.start();
+    first.transport.of('sessions')[0].resolve(sessionsPayload([]));
+    await flush();
+    expect(first.latest().hero).toBeNull();
+    expect(first.latest().heroError).toBeNull();
+    first.controller.stop();
+
+    const second = startController({ options: { fixedSessionId: 's9' } });
+    second.controller.start();
+    second.transport.of('sessions')[0].reject(statsErrorLike('unavailable', '统计库不可用', true));
+    await flush();
+    expect(second.latest().hero).toBeNull();
+    expect(second.latest().heroError).toContain('统计库不可用');
+    second.controller.stop();
+  });
+
+  it('会话模式 retry 只重跑 hero 与 facts', async () => {
+    const { transport, controller } = startController({ options: { fixedSessionId: 's9' } });
+    controller.start();
+    transport.of('sessions')[0].resolve(sessionsPayload([session('s9', '本会话')]));
+    transport.of('facts')[0].resolve(factsPayload([fact('s9', 'c1')]));
+    await flush();
+    controller.retry();
+    expect(transport.of('page')).toHaveLength(0);
+    expect(transport.of('sessions')).toHaveLength(2);
+    expect(transport.of('facts')).toHaveLength(2);
+    controller.stop();
+  });
+});
+
+describe('摘要两态缓存', () => {
+  function summaryPayload(summary: any) {
+    return {
+      contractVersion: 1, status: 'ok', kind: 'summary', availability: 'ready', dataVersion: 'dv1',
+      observedAt: '2026-12-17T08:00:01.000Z', unavailable: null, summary,
+    };
+  }
+
+  it('missing 展开收起再展开不重发请求；retrySummary 强制重拉', async () => {
+    const transport = makeTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload());
+    await flush();
+    const key = 's1\u0000c1';
+    controller.toggleSummary('s1', 'c1');
+    expect(transport.of('summary')).toHaveLength(1);
+    transport.of('summary')[0].resolve(summaryPayload({ state: 'missing', text: null, message: '当时摘要未保存', retryable: false }));
+    await flush();
+    expect(latest().summaries[key].open).toBe(true);
+    controller.toggleSummary('s1', 'c1');
+    expect(latest().summaries[key].open).toBe(false);
+    controller.toggleSummary('s1', 'c1');
+    await flush();
+    expect(latest().summaries[key].open).toBe(true);
+    expect(transport.of('summary')).toHaveLength(1);
+    controller.retrySummary('s1', 'c1');
+    expect(transport.of('summary')).toHaveLength(2);
+    controller.stop();
+  });
+
+  it('unavailable 展开收起再展开不重发请求', async () => {
+    const transport = makeTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload());
+    await flush();
+    const key = 's1\u0000c1';
+    controller.toggleSummary('s1', 'c1');
+    transport.of('summary')[0].resolve(summaryPayload({ state: 'unavailable', text: null, message: '摘要存储暂时不可用', retryable: true }));
+    await flush();
+    controller.toggleSummary('s1', 'c1');
+    controller.toggleSummary('s1', 'c1');
+    await flush();
+    expect(latest().summaries[key].open).toBe(true);
+    expect(latest().summaries[key].message).toBe('摘要存储暂时不可用');
+    expect(transport.of('summary')).toHaveLength(1);
+    controller.stop();
+  });
+});
+
 describe('压缩总开关页签 UI', () => {
   function findSwitch(tree: any) {
     return findButtons(tree).find((button: any) => button.props?.role === 'switch');
   }
 
   it('就绪态渲染滑块开关，点击 POST 设置路由并按实读值翻转', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({ compressionEnabled: true }));
     await settle(rt);
@@ -1580,8 +1878,8 @@ describe('压缩总开关页签 UI', () => {
   });
 
   it('非就绪 stage 渲染禁用开关；值未知时无 aria-checked、状态字显「未知」', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     let sw = findSwitch(rt.tree);
     expect(sw).toBeDefined();
@@ -1602,8 +1900,8 @@ describe('压缩总开关页签 UI', () => {
   });
 
   it('切换失败展示错误行、保持原值，并静默重取对账', async () => {
-    const { transport, rt, mount } = setupUi();
-    mount();
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
     await settle(rt);
     reply(transport.of('page')[0], pagePayload({ compressionEnabled: true }));
     await settle(rt);
@@ -1628,3 +1926,532 @@ describe('压缩总开关页签 UI', () => {
     rt.unmount();
   });
 });
+
+// ---------------------------------------------------------------- 双页拆分与阈值设置（T10）
+
+function findFunctionButton(tree: any, predicate: (button: any) => boolean) {
+  return findButtons(tree).find(predicate);
+}
+
+function jumpButton(tree: any) {
+  return findButtons(tree).find((button: any) => treeText(button).includes('查看全部统计'));
+}
+
+describe('会话页签只读视图', () => {
+  it('单会话就绪：无开关、无设置入口、无 page 请求，逐笔列表复用', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    // 会话模式只发 sessions 单行 + facts，不发 page。
+    expect(transport.of('page')).toHaveLength(0);
+    expect(transport.of('sessions')[0].body).toMatchObject({ kind: 'sessions', sessionId: 's1', limit: 1, sort: 'net' });
+    reply(transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    await settle(rt);
+    reply(transport.of('facts')[0], factsPayload([fact('s1', 'c1')]));
+    await settle(rt);
+    const text = treeText(rt.tree);
+    expect(text).toContain('当前会话');
+    expect(text).toContain('净节省');
+    expect(text).toContain('查看当时摘要');
+    expect(findButtons(rt.tree).some((b: any) => b.props?.role === 'switch')).toBe(false);
+    expect(findButtons(rt.tree).some((b: any) => String(b.props?.['aria-label'] || '').includes('设置'))).toBe(false);
+    rt.unmount();
+  });
+
+  it('零记录：ready+空行时 hero 显 0 与「本会话还没有压缩记录」', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    reply(transport.of('sessions')[0], sessionsPayload([]));
+    await settle(rt);
+    reply(transport.of('facts')[0], factsPayload([]));
+    await settle(rt);
+    const text = treeText(rt.tree);
+    expect(text).toContain('本会话还没有压缩记录');
+    expect(text).toContain('0');
+    rt.unmount();
+  });
+
+  it('概况未落定前显读取中，不把初始空态误报为零记录', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    expect(transport.of('sessions')).toHaveLength(1);
+    const text = treeText(rt.tree);
+    expect(text).toContain('正在读取本会话概况');
+    expect(text).not.toContain('本会话还没有压缩记录');
+    rt.unmount();
+  });
+
+  it('概况读取失败时错误文案原样呈现（不显 undefined）', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    reply(transport.of('sessions')[0], {
+      contractVersion: 1, status: 'ok', kind: 'sessions', availability: 'unavailable',
+      unavailable: { code: 'STATS_UNAVAILABLE', message: '本会话统计库重建中XYZ', retryable: true },
+    });
+    await settle(rt);
+    const text = treeText(rt.tree);
+    expect(text).toContain('本会话统计库重建中XYZ');
+    expect(text).not.toContain('undefined');
+    rt.unmount();
+  });
+
+  it('会话 ID 未注入时不建全局控制器、不发请求；ID 到达后恢复会话读取', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount({ sessionId: undefined });
+    await settle(rt);
+    expect(transport.calls).toHaveLength(0);
+    expect(treeText(rt.tree)).toContain('正在定位当前会话');
+    rt.props = { ...rt.props, sessionId: 's1' };
+    rt.render();
+    await settle(rt);
+    expect(transport.of('sessions')).toHaveLength(1);
+    rt.unmount();
+  });
+});
+
+describe('逐笔记录前端切片分页', () => {
+  function manyFacts(sessionId: string, count: number) {
+    return Array.from({ length: count }, (_, i) => fact(sessionId, 'c' + (i + 1)));
+  }
+
+  function pagerButton(rt: any, label: string) {
+    return findButtons(rt.tree).find((b: any) => treeText(b) === label);
+  }
+
+  // 全局视图里 renderDetail 同时进的行内展开副本与右栏，浏览器靠 CSS 只显一份；
+  // 计数只数右栏（.strata-detail）子树，页码条文本断言仍用整树。
+  function detailFacts(rt: any) {
+    const detail = findByClass(rt.tree, 'strata-detail')[0];
+    return detail ? findByClass(detail, 'strata-fact') : [];
+  }
+
+  it('全局详情：每页 10 条、全局序号不重置、翻到末页才显加载更多', async () => {
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload({
+      sessions: [session('s1', '会话一'), session('s2', '会话二', { lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
+    }));
+    await settle(rt);
+    for (const call of transport.of('facts')) {
+      reply(call, factsPayload(manyFacts('s1', 25), { nextCursor: 'facts-more' }));
+    }
+    await settle(rt);
+    let text = treeText(rt.tree);
+    expect(detailFacts(rt)).toHaveLength(10);
+    expect(text).toContain('第 1 / 3 页 · 共 25 条');
+    expect(text).toContain('压缩 #1');
+    expect(text).toContain('压缩 #10');
+    expect(text).not.toContain('压缩 #11');
+    expect(text).not.toContain('加载更多明细');
+    expect(pagerButton(rt, '上一页').props.disabled).toBe(true);
+    expect(pagerButton(rt, '下一页').props.disabled).toBe(false);
+
+    pagerButton(rt, '下一页').props.onClick();
+    await settle(rt);
+    text = treeText(rt.tree);
+    expect(detailFacts(rt)).toHaveLength(10);
+    expect(text).toContain('第 2 / 3 页 · 共 25 条');
+    expect(text).toContain('压缩 #11');
+    expect(text).toContain('压缩 #20');
+    expect(text).not.toContain('压缩 #21');
+    expect(text).not.toContain('加载更多明细');
+
+    pagerButton(rt, '下一页').props.onClick();
+    await settle(rt);
+    text = treeText(rt.tree);
+    expect(detailFacts(rt)).toHaveLength(5);
+    expect(text).toContain('第 3 / 3 页 · 共 25 条');
+    expect(text).toContain('压缩 #21');
+    expect(text).toContain('压缩 #25');
+    expect(text).not.toContain('压缩 #26');
+    expect(pagerButton(rt, '下一页').props.disabled).toBe(true);
+    expect(text).toContain('加载更多明细');
+
+    pagerButton(rt, '上一页').props.onClick();
+    await settle(rt);
+    expect(treeText(rt.tree)).toContain('第 2 / 3 页 · 共 25 条');
+    rt.unmount();
+  });
+
+  it('切换会话后页码回到第 1 页', async () => {
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload({
+      sessions: [session('s1', '会话一'), session('s2', '会话二', { lastCompletedAt: '2026-12-17T06:00:00.000Z' })],
+    }));
+    await settle(rt);
+    for (const call of transport.of('facts')) reply(call, factsPayload(manyFacts('s1', 25)));
+    await settle(rt);
+    pagerButton(rt, '下一页').props.onClick();
+    await settle(rt);
+    pagerButton(rt, '下一页').props.onClick();
+    await settle(rt);
+    expect(treeText(rt.tree)).toContain('第 3 / 3 页 · 共 25 条');
+
+    const s2row = findRoleButtons(rt.tree).find((row: any) => String(row.props?.['aria-label'] || '').includes('会话 s2'));
+    expect(s2row).toBeDefined();
+    s2row.props.onClick();
+    await settle(rt);
+    const lastFactsCall = transport.of('facts').at(-1);
+    expect(lastFactsCall).toBeDefined();
+    reply(lastFactsCall, factsPayload(manyFacts('s2', 25)));
+    await settle(rt);
+    const text = treeText(rt.tree);
+    expect(text).toContain('第 1 / 3 页 · 共 25 条');
+    expect(text).toContain('压缩 #1');
+    expect(text).not.toContain('压缩 #21');
+    rt.unmount();
+  });
+
+  it('会话页签同样切片：15 条分 2 页且序号全局', async () => {
+    const { transport, rt, mount } = setupUi();
+    mount();
+    await settle(rt);
+    reply(transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    await settle(rt);
+    reply(transport.of('facts')[0], factsPayload(manyFacts('s1', 15)));
+    await settle(rt);
+    let text = treeText(rt.tree);
+    expect(findByClass(rt.tree, 'strata-fact')).toHaveLength(10);
+    expect(text).toContain('第 1 / 2 页 · 共 15 条');
+    expect(text).not.toContain('压缩 #11');
+
+    pagerButton(rt, '下一页').props.onClick();
+    await settle(rt);
+    text = treeText(rt.tree);
+    expect(findByClass(rt.tree, 'strata-fact')).toHaveLength(5);
+    expect(text).toContain('第 2 / 2 页 · 共 15 条');
+    expect(text).toContain('压缩 #15');
+    rt.unmount();
+  });
+
+  it('记录不超过一页时不渲染页码条', async () => {
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload());
+    await settle(rt);
+    for (const call of transport.of('facts')) reply(call, factsPayload(manyFacts('s1', 3)));
+    await settle(rt);
+    expect(detailFacts(rt)).toHaveLength(3);
+    expect(findButtons(rt.tree).some((b: any) => treeText(b) === '上一页' || treeText(b) === '下一页')).toBe(false);
+    expect(treeText(rt.tree)).not.toContain('页 · 共');
+    rt.unmount();
+  });
+
+  it('设置页两卡同处一个双列容器', async () => {
+    const { transport, rt, mountGlobal } = setupUi();
+    mountGlobal();
+    await settle(rt);
+    reply(transport.of('page')[0], pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await settle(rt);
+    for (const call of transport.of('facts')) reply(call, factsPayload([]));
+    await settle(rt);
+    const entry = findButtons(rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
+    expect(entry).toBeDefined();
+    entry.props.onClick();
+    await settle(rt);
+    const wrappers = findByClass(rt.tree, 'strata-settings-cards');
+    expect(wrappers).toHaveLength(1);
+    const wrapText = treeText(wrappers[0]);
+    expect(wrapText).toContain('插件压缩');
+    expect(wrapText).toContain('上下文增长提醒阈值');
+    rt.unmount();
+  });
+});
+
+describe('跳转探针（查看全部统计）', () => {
+  it('main 条目未就绪时不渲染；订阅刷新后出现；点击调 selectPanel', async () => {
+    const mainEntries: any[] = [];
+    const s = setupUi({ slots: { mainEntries } });
+    s.mount();
+    await settle(s.rt);
+    reply(s.transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    await settle(s.rt);
+    expect(jumpButton(s.rt.tree)).toBeUndefined();
+    mainEntries.push({ options: { key: 'dsh-context-strata' } });
+    s.notifySlots('main');
+    await settle(s.rt);
+    const button = jumpButton(s.rt.tree);
+    expect(button).toBeDefined();
+    button.props.onClick();
+    await settle(s.rt);
+    expect(s.orderLog).toContain('selectPanel:dsh-context-strata');
+    s.rt.unmount();
+  });
+
+  it('layout 未捕获时即使探针就绪也不渲染按钮', async () => {
+    const s = setupUi({ slots: { layout: 'off', mainEntries: [{ options: { key: 'dsh-context-strata' } }] } });
+    s.mount();
+    await settle(s.rt);
+    reply(s.transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    await settle(s.rt);
+    expect(jumpButton(s.rt.tree)).toBeUndefined();
+    s.rt.unmount();
+  });
+
+  it('selectPanel 抛错时按钮自隐', async () => {
+    const s = setupUi({ slots: { layout: { throws: true }, mainEntries: [{ options: { key: 'dsh-context-strata' } }] } });
+    s.mount();
+    await settle(s.rt);
+    reply(s.transport.of('sessions')[0], sessionsPayload([session('s1', '会话一')]));
+    await settle(s.rt);
+    const button = jumpButton(s.rt.tree);
+    expect(button).toBeDefined();
+    button.props.onClick();
+    await settle(s.rt);
+    expect(jumpButton(s.rt.tree)).toBeUndefined();
+    s.rt.unmount();
+  });
+});
+
+describe('设置二级视图（全局页）', () => {
+  function openSettings(rt: any) {
+    const entry = findButtons(rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
+    expect(entry).toBeDefined();
+    entry.props.onClick();
+  }
+
+  function thresholdInput(tree: any) {
+    return findInputs(tree).find((input: any) => input.props?.['aria-label'] === '提醒阈值（k tokens）');
+  }
+
+  function saveButton(tree: any) {
+    return findButtons(tree).find((b: any) => treeText(b) === '保存阈值');
+  }
+
+  async function readyGlobal(s: any, payload: any = {}) {
+    s.mountGlobal();
+    await settle(s.rt);
+    reply(s.transport.of('page')[0], pagePayload({ compressionEnabled: true, growthTokens: 50000, ...payload }));
+    await settle(s.rt);
+  }
+
+  it('进入设置：入口带「设置」文字且 hero 上为深底变体', async () => {
+    const s = setupUi();
+    await readyGlobal(s);
+    const entry = findButtons(s.rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
+    expect(entry).toBeDefined();
+    expect(treeText(entry)).toContain('设置');
+    expect(entry.props.className).toContain('is-on-dark');
+    s.rt.unmount();
+  });
+
+  it('进入设置：返回统计、开关卡、阈值卡三块与卡内脚注三条在位', async () => {
+    const s = setupUi();
+    await readyGlobal(s);
+    openSettings(s.rt);
+    await settle(s.rt);
+    const text = treeText(s.rt.tree);
+    expect(text).toContain('返回统计');
+    expect(findButtons(s.rt.tree).some((b: any) => b.props?.role === 'switch')).toBe(true);
+    expect(thresholdInput(s.rt.tree)).toBeDefined();
+    expect(text).toContain('5–1000');
+    expect(text).toContain('自动下调');
+    expect(text).toContain('保留');
+    expect(text).toContain('下一轮');
+    // 脚注必须收进阈值卡（设置页是整体设置页）：旧页面级脚注类零残留、卡外不再单独挂
+    const notes = findByClass(s.rt.tree, 'strata-threshold-notes');
+    expect(notes).toHaveLength(1);
+    expect(findByClass(s.rt.tree, 'strata-settings-foot')).toHaveLength(0);
+    const thresholdCard = findByClass(s.rt.tree, 'strata-settings-card')
+      .find((c: any) => treeText(c).includes('上下文增长提醒阈值'));
+    expect(thresholdCard).toBeDefined();
+    expect(findByClass(thresholdCard, 'strata-threshold-notes')).toHaveLength(1);
+    expect(treeText(notes[0])).toContain('自动下调');
+    expect(treeText(notes[0])).toContain('下一轮');
+    expect(findButtons(s.rt.tree).some((b: any) => treeText(b) === '50k')).toBe(true);
+    expect(findButtons(s.rt.tree).some((b: any) => treeText(b) === '100k')).toBe(true);
+    expect(findButtons(s.rt.tree).some((b: any) => treeText(b).includes('恢复默认'))).toBe(true);
+    s.rt.unmount();
+  });
+
+  it('阈值解析：12.5k 保存为 12500；当前值预填为 k', async () => {
+    const s = setupUi();
+    await readyGlobal(s);
+    openSettings(s.rt);
+    await settle(s.rt);
+    const input = thresholdInput(s.rt.tree);
+    expect(input.props.value).toBe('50');
+    input.props.onChange({ target: { value: '12.5' } });
+    await settle(s.rt);
+    saveButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    const call = s.transport.calls.find((c: any) => c.url.endsWith('/api/context-strata/settings'));
+    expect(call).toBeDefined();
+    expect(call.body).toEqual({ contractVersion: 1, growthTokens: 12500 });
+    s.rt.unmount();
+  });
+
+  it('越界与非数字不发请求并红字', async () => {
+    const s = setupUi();
+    await readyGlobal(s);
+    openSettings(s.rt);
+    await settle(s.rt);
+    const input = thresholdInput(s.rt.tree);
+    input.props.onChange({ target: { value: '4' } });
+    await settle(s.rt);
+    saveButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    expect(s.transport.calls.some((c: any) => c.url.endsWith('/settings'))).toBe(false);
+    expect(treeText(s.rt.tree)).toContain('5–1000');
+    const input2 = thresholdInput(s.rt.tree);
+    input2.props.onChange({ target: { value: 'abc' } });
+    await settle(s.rt);
+    saveButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    expect(s.transport.calls.some((c: any) => c.url.endsWith('/settings'))).toBe(false);
+    s.rt.unmount();
+  });
+
+  it('保存 pending 期间保存按钮与输入禁用；成功反馈条定时消失', async () => {
+    const timers = makeTimers();
+    const s = setupUi({ timers });
+    await readyGlobal(s);
+    openSettings(s.rt);
+    await settle(s.rt);
+    const input = thresholdInput(s.rt.tree);
+    input.props.onChange({ target: { value: '80' } });
+    await settle(s.rt);
+    saveButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    expect(saveButton(s.rt.tree).props.disabled).toBe(true);
+    expect(thresholdInput(s.rt.tree).props.disabled).toBe(true);
+    const call = s.transport.calls.find((c: any) => c.url.endsWith('/settings'));
+    reply(call, { contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 80000, changed: true });
+    await settle(s.rt);
+    expect(treeText(s.rt.tree)).toContain('已保存');
+    timers.advance(3000);
+    await settle(s.rt);
+    expect(treeText(s.rt.tree)).not.toContain('已保存');
+    s.rt.unmount();
+  });
+
+  it('恢复默认写 50000', async () => {
+    const s = setupUi();
+    await readyGlobal(s, { growthTokens: 100000 });
+    openSettings(s.rt);
+    await settle(s.rt);
+    const restore = findButtons(s.rt.tree).find((b: any) => treeText(b).includes('恢复默认'));
+    restore.props.onClick();
+    await settle(s.rt);
+    const call = s.transport.calls.find((c: any) => c.url.endsWith('/settings'));
+    expect(call).toBeDefined();
+    expect(call.body).toEqual({ contractVersion: 1, growthTokens: 50000 });
+    s.rt.unmount();
+  });
+
+  it('阈值保存成功后输入框回填为已保存值的 k 记法（编辑标记复位）', async () => {
+    const s = setupUi();
+    await readyGlobal(s);
+    openSettings(s.rt);
+    await settle(s.rt);
+    const input = thresholdInput(s.rt.tree);
+    input.props.onChange({ target: { value: '80.0' } });
+    await settle(s.rt);
+    saveButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    const call = s.transport.calls.find((c: any) => c.url.endsWith('/settings'));
+    expect(call).toBeDefined();
+    expect(call.body).toEqual({ contractVersion: 1, growthTokens: 80000 });
+    reply(call, { contractVersion: 1, status: 'ok', compressionEnabled: true, growthTokens: 80000, changed: true });
+    await settle(s.rt);
+    expect(thresholdInput(s.rt.tree).props.value).toBe('80');
+    s.rt.unmount();
+  });
+
+  it('stats 未就绪时入口在位但保存禁用且当前值不预填', async () => {
+    const s = setupUi();
+    s.mountGlobal();
+    await settle(s.rt);
+    openSettings(s.rt);
+    await settle(s.rt);
+    expect(thresholdInput(s.rt.tree)).toBeDefined();
+    expect(thresholdInput(s.rt.tree).props.value ?? '').toBe('');
+    expect(saveButton(s.rt.tree).props.disabled).toBe(true);
+    s.rt.unmount();
+  });
+});
+
+describe('双注册门控与注销', () => {
+  it('sidebar.panellist 未声明时双注册不做且不抛错，会话页签照常', () => {
+    const { registrations } = setupUi({ slots: { declared: ['conversation.view'] } });
+    expect(registrations.some((r: any) => r.name === 'main')).toBe(false);
+    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(false);
+    expect(registrations.some((r: any) => r.name === 'conversation.view')).toBe(true);
+  });
+
+  it('仅声明 main 时只注册全局页，侧栏门不连带', () => {
+    const { registrations } = setupUi({ slots: { declared: ['conversation.view', 'main'] } });
+    expect(registrations.some((r: any) => r.name === 'main')).toBe(true);
+    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(false);
+  });
+
+  it('仅声明 sidebar.panellist 时只注册侧栏入口，全局页不连带', () => {
+    const { registrations } = setupUi({ slots: { declared: ['conversation.view', 'sidebar.panellist'] } });
+    expect(registrations.some((r: any) => r.name === 'main')).toBe(false);
+    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(true);
+  });
+
+  it('main 注册抛错只停本门，侧栏入口与会话页签照常（宿主失败停用语义）', () => {
+    const { registrations } = setupUi({ slots: { failRegister: 'main' } });
+    expect(registrations.some((r: any) => r.name === 'main')).toBe(false);
+    expect(registrations.some((r: any) => r.name === 'sidebar.panellist')).toBe(true);
+    expect(registrations.some((r: any) => r.name === 'conversation.view')).toBe(true);
+  });
+
+  it('声明就绪时 main 与 panellist 双注册同形', () => {
+    const { registrations } = setupUi();
+    const main = registrations.find((r: any) => r.name === 'main');
+    expect(main).toMatchObject({ name: 'main', key: 'dsh-context-strata' });
+    expect(typeof main.target).toBe('function');
+    const panel = registrations.find((r: any) => r.name === 'sidebar.panellist');
+    expect(panel).toMatchObject({ name: 'sidebar.panellist', id: 'dsh-context-strata', order: 25 });
+    expect(panel.label()).toBe('上下文压缩');
+    expect(typeof panel.target).toBe('function');
+  });
+
+  it('注销时先将当前面板切走再拆 gate；非当前面板不切', () => {
+    const log: string[] = [];
+    const active = setupUi({ slots: { log, layout: { activePanelId: 'dsh-context-strata' } } });
+    for (const cleanup of active.cleanups) cleanup();
+    const cutIndex = log.indexOf('selectPanel:null');
+    const disposeIndex = log.indexOf('gate-dispose:sidebar.panellist');
+    expect(cutIndex).toBeGreaterThanOrEqual(0);
+    expect(disposeIndex).toBeGreaterThan(cutIndex);
+
+    const log2: string[] = [];
+    const idle = setupUi({ slots: { log: log2, layout: { activePanelId: 'chat' } } });
+    for (const cleanup of idle.cleanups) cleanup();
+    expect(log2.includes('selectPanel:null')).toBe(false);
+  });
+});
+
+describe('精确值格式化（fmtExactTokens）', () => {
+  it('有限数千分位、非有限回退破折号', () => {
+    const t = setupUi().plugin.__strataTest;
+    expect(t.fmtExactTokens(1234567)).toBe('1,234,567');
+    expect(t.fmtExactTokens(0)).toBe('0');
+    expect(t.fmtExactTokens(-1234)).toBe('-1,234');
+    expect(t.fmtExactTokens(null)).toBe('—');
+    expect(t.fmtExactTokens(undefined)).toBe('—');
+    expect(t.fmtExactTokens(Number.NaN)).toBe('—');
+  });
+
+  it('全局 hero 大数字 title 补精确值', async () => {
+    const s = setupUi();
+    s.mountGlobal();
+    await settle(s.rt);
+    reply(s.transport.of('page')[0], pagePayload({ compressionEnabled: true, growthTokens: 50000 }));
+    await settle(s.rt);
+    const heroNumber = findByClass(s.rt.tree, 'strata-hero-number')[0];
+    expect(heroNumber.props.title).toContain('2,600');
+    s.rt.unmount();
+  });
+});
+

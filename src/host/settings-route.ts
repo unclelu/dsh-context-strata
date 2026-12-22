@@ -1,14 +1,19 @@
 /**
- * 压缩总开关的自有写路由：POST {compressionEnabled} 经宿主 configEditor
- * 落盘并 reconcile，响应回显写后实读值（而非请求值的复读）。鉴权与 stats
- * 路由同规，由宿主 exact route 的 owner 门完成；能力面缺失时不注册，
- * 精简栈继续装配其余部分。
+ * 双键设置（压缩总开关 + 提醒阈值）的自有写路由：POST
+ * {compressionEnabled?, growthTokens?}（至少一键）经宿主 configEditor
+ * 一次合并落盘并 reconcile，响应恒回显双键写后实读值（而非请求值的
+ * 复读）。鉴权与 stats 路由同规，由宿主 exact route 的 owner 门完成；
+ * 能力面缺失时不注册，精简栈继续装配其余部分。
  */
 import { z } from 'zod';
 import { STATS_CONTRACT_VERSION } from './stats-schema.js';
 import type { StatsFetchRouteLike, StatsRouteContextLike } from './stats-route.js';
 
 export const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
+
+/** 提醒阈值 GUI 写域：有限整数 ∈ [5000, 1000000]，写前校验、越界 400。 */
+export const GROWTH_TOKENS_MIN = 5000;
+export const GROWTH_TOKENS_MAX = 1000000;
 
 /** 宿主配置编辑器结构面（configEditor.edit 的最小投影）。 */
 export interface SettingsConfigEditorLike {
@@ -26,6 +31,10 @@ export interface SettingsRouteDeps {
   readLive: () => boolean;
   /** volatile 引用直读；提供时优先于 readLive 作现值比对与写后回显。 */
   readRefValue?: () => boolean;
+  /** 装配层提醒阈值实时读（归一域有限正数）。 */
+  readGrowthLive: () => number;
+  /** 阈值 volatile 引用直读；提供时优先于 readGrowthLive 作现值比对与写后回显。 */
+  readGrowthRefValue?: () => number;
 }
 
 export const settingsErrorCodeSchema = z.enum([
@@ -53,13 +62,20 @@ export const settingsSuccessResponseSchema = strictObject({
   contractVersion: z.literal(STATS_CONTRACT_VERSION),
   status: z.literal('ok'),
   compressionEnabled: z.boolean(),
+  // 双键恒回显：阈值必填、只验有限正数域（整数域在 handler 写前校验）。
+  growthTokens: z.number().finite().positive(),
   changed: z.boolean(),
 });
 export type SettingsSuccessResponse = z.infer<typeof settingsSuccessResponseSchema>;
 
 const settingsRequestSchema = strictObject({
   contractVersion: z.literal(STATS_CONTRACT_VERSION).optional(),
-  compressionEnabled: z.boolean(),
+  compressionEnabled: z.boolean().optional(),
+  growthTokens: z.number().optional(),
+}).superRefine((value, context) => {
+  if (value.compressionEnabled === undefined && value.growthTokens === undefined) {
+    context.addIssue({ code: 'custom', message: 'at least one setting is required' });
+  }
 });
 
 const JSON_HEADERS = {
@@ -106,14 +122,15 @@ function isAbort(error: unknown, signal?: AbortSignal): boolean {
 }
 
 /**
- * 注册压缩总开关写路由并返回 disposer；Connection fetch 面缺失时返回
+ * 注册双键设置写路由并返回 disposer；Connection fetch 面缺失时返回
  * undefined，与 stats 路由同规。
  *
- * 语义：现值与请求值相同则幂等成功（不调用 edit）；否则经 configEditor
- * 写入并等 reconcile 完成，回显写后实读值，changed 按实读值是否偏离
- * 写入前现值判定。配置面不可用回 409 CONFIG_UNAVAILABLE，宿主拒绝写入
- * 回 409 CONFIG_EDIT_REJECTED（message 含宿主原文摘要）。无 volatile 引用
- * （常量回退模式）时无写后实读源，回显已落盘的目标值。
+ * 语义：两键目标值皆与现值相同则幂等成功（不调用 edit）；否则经
+ * configEditor 一次合并写入请求给出的键并等 reconcile 完成，逐键回显
+ * 写后实读值，changed 按任一键实读值是否偏离各自写入前现值判定。
+ * 配置面不可用回 409 CONFIG_UNAVAILABLE，宿主拒绝写入回 409
+ * CONFIG_EDIT_REJECTED（message 含宿主原文摘要）。无 volatile 引用
+ * （常量回退模式）时无写后实读源，逐键回显已落盘的目标值。
  */
 export async function registerSettingsRoute(
   ctx: unknown,
@@ -153,15 +170,29 @@ export async function registerSettingsRoute(
       }
       const parsed = settingsRequestSchema.safeParse(body);
       if (!parsed.success) {
-        return errorResponse(400, 'INVALID_REQUEST', '请求体不合法：需要 {compressionEnabled: boolean}', false);
+        return errorResponse(
+          400, 'INVALID_REQUEST',
+          '请求体不合法：需要 {compressionEnabled?: boolean, growthTokens?: number} 至少一键',
+          false,
+        );
       }
-      const desired = parsed.data.compressionEnabled;
-      const current = deps.readRefValue?.() ?? deps.readLive();
-      if (current === desired) {
+      const currentEnabled = deps.readRefValue?.() ?? deps.readLive();
+      const currentGrowth = deps.readGrowthRefValue?.() ?? deps.readGrowthLive();
+      const providedEnabled = parsed.data.compressionEnabled;
+      const providedGrowth = parsed.data.growthTokens;
+      if (providedGrowth !== undefined
+        && (!Number.isFinite(providedGrowth) || !Number.isInteger(providedGrowth)
+          || providedGrowth < GROWTH_TOKENS_MIN || providedGrowth > GROWTH_TOKENS_MAX)) {
+        return errorResponse(400, 'INVALID_REQUEST', '提醒阈值需在 5k–1000k 之间', false);
+      }
+      const desiredEnabled = providedEnabled ?? currentEnabled;
+      const desiredGrowth = providedGrowth ?? currentGrowth;
+      if (desiredEnabled === currentEnabled && desiredGrowth === currentGrowth) {
         return successResponse({
           contractVersion: STATS_CONTRACT_VERSION,
           status: 'ok',
-          compressionEnabled: current,
+          compressionEnabled: currentEnabled,
+          growthTokens: currentGrowth,
           changed: false,
         });
       }
@@ -171,7 +202,11 @@ export async function registerSettingsRoute(
         return errorResponse(409, 'CONFIG_UNAVAILABLE', '配置编辑器不可用', false);
       }
       const editPromise = (async () => {
-        await editor.edit(entry, (currentConfig) => ({ ...currentConfig, compressionEnabled: desired }));
+        await editor.edit(entry, (currentConfig) => ({
+          ...currentConfig,
+          ...(providedEnabled !== undefined ? { compressionEnabled: desiredEnabled } : {}),
+          ...(providedGrowth !== undefined ? { growthTokens: desiredGrowth } : {}),
+        }));
       })();
       inFlightEdits.add(editPromise);
       try {
@@ -186,12 +221,14 @@ export async function registerSettingsRoute(
       if (request.signal?.aborted) return abortedResponse();
       // 有 volatile 引用时回显写后实读值；常量回退模式无实读源（闭包冻结于
       // 装配时刻），回显已落盘的目标值，实时门控在重载后以新值生效。
-      const echo = deps.readRefValue?.() ?? desired;
+      const echoEnabled = deps.readRefValue?.() ?? desiredEnabled;
+      const echoGrowth = deps.readGrowthRefValue?.() ?? desiredGrowth;
       return successResponse({
         contractVersion: STATS_CONTRACT_VERSION,
         status: 'ok',
-        compressionEnabled: echo,
-        changed: echo !== current,
+        compressionEnabled: echoEnabled,
+        growthTokens: echoGrowth,
+        changed: echoEnabled !== currentEnabled || echoGrowth !== currentGrowth,
       });
     },
   };

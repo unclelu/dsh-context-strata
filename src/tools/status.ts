@@ -38,6 +38,9 @@ export interface ContextStatusDeps {
   config: PluginConfig;
   /** 压缩总开关实时读（装配注入）：缺省不门控；false 时关态文案（无增长行、无处置建议）。 */
   isCompressionEnabled?: () => boolean;
+  /** 增长阈值实时读（装配注入）：缺省回快照/冻结配置值；注入时增长行阈值
+   * 与处置建议派生同源于实时值。 */
+  readGrowthTokens?: () => number;
 }
 
 export interface ContextStatusValue {
@@ -78,7 +81,12 @@ export function createContextStatusTool(deps: ContextStatusDeps) {
     const sessionId = String(session.id);
     const runtime = store.get(sessionId)
       ?? store.getOrCreate(sessionId, config, snapshot.meter.stepTokens, snapshot.counts.modelStepsCompleted);
-    const effectiveConfig = runtime.configSnapshot ?? config;
+    // 阈值同源覆盖：实时读优先（与判定面 effConfig 同口径），缺省原样。
+    const baseConfig = runtime.configSnapshot ?? config;
+    const liveGrowth = deps.readGrowthTokens?.() ?? baseConfig.growthTokens;
+    const effectiveConfig = liveGrowth === baseConfig.growthTokens
+      ? baseConfig
+      : { ...baseConfig, growthTokens: liveGrowth };
     const locale = resolvePromptLocale(effectiveConfig.promptLocale);
     // 压缩总开关关态：render 增长行替换为停用说明，且关态不传处置建议
     // （双保险：render 跳过 + 本处不传，规格口径）。

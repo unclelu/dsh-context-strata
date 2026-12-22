@@ -66,6 +66,7 @@ export type StatsFactCursorKey = { completedAt: number; sessionId: string; compa
 export type StatsSessionsInput = {
   sort: StatsSort;
   limit: number;
+  sessionId?: string;
   after?: StatsSessionCursorKey;
 };
 

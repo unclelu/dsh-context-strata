@@ -8,6 +8,9 @@
  * 3. 键缺省 → 归一默认 true、实时读恒 true。
  *
  * volatile 探测契约：非布尔 get() 返回值回落 true（与归一默认同口径）。
+ *
+ * growthTokens 同纪律（第二 volatile 键）：期望外 get() 返回（非数/非正）
+ * 经 normalizePluginConfig 单一归一回落默认 50000，与初值口径一致。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -133,5 +136,52 @@ describe('installStrata：compressionEnabled 提取优先解包', () => {
     active.push(inst);
     expect(inst.config.compressionEnabled).toBe(true);
     expect(inst.compressionLive()).toBe(true);
+  });
+});
+
+describe('installStrata：growthTokens 提取优先解包', () => {
+  it('volatile 注入 50000：初值 50000，get 改写后实时读随动、冻结配置不变', async () => {
+    const { ctx } = makeFakeCtx();
+    const live = fakeVolatile(50000);
+    const inst = await installStrata(ctx, {
+      storePath: tempStorePath(),
+      growthTokens: live.ref as unknown as Volatile<number>,
+    });
+    active.push(inst);
+    expect(inst.config.growthTokens).toBe(50000);
+    expect(inst.growthLive()).toBe(50000);
+    live.set(120000);
+    expect(inst.growthLive()).toBe(120000);
+    expect(inst.config.growthTokens).toBe(50000);
+  });
+
+  it('volatile get 返回非数/非正：实时读与初值回落默认 50000（归一口径）', async () => {
+    const { ctx } = makeFakeCtx();
+    const live = fakeVolatile('big');
+    const inst = await installStrata(ctx, {
+      storePath: tempStorePath(),
+      growthTokens: live.ref as unknown as Volatile<number>,
+    });
+    active.push(inst);
+    expect(inst.config.growthTokens).toBe(50000);
+    expect(inst.growthLive()).toBe(50000);
+    live.set(-1);
+    expect(inst.growthLive()).toBe(50000);
+  });
+
+  it('直写 80000：冻结初值 80000，实时读恒 80000', async () => {
+    const { ctx } = makeFakeCtx();
+    const inst = await installStrata(ctx, { storePath: tempStorePath(), growthTokens: 80000 });
+    active.push(inst);
+    expect(inst.config.growthTokens).toBe(80000);
+    expect(inst.growthLive()).toBe(80000);
+  });
+
+  it('键缺省：归一默认 50000，实时读 50000', async () => {
+    const { ctx } = makeFakeCtx();
+    const inst = await installStrata(ctx, { storePath: tempStorePath() });
+    active.push(inst);
+    expect(inst.config.growthTokens).toBe(50000);
+    expect(inst.growthLive()).toBe(50000);
   });
 });

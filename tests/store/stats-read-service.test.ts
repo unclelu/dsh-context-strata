@@ -328,6 +328,35 @@ describe('statistics read service over real SQLite', () => {
     expect(ids).toEqual(['positive', 'negative', 'unknown']);
   });
 
+  it('serves a single session row by sessionId without ranking or cursor handling', async () => {
+    const { store, repo } = await fresh();
+    await seedDataset(repo);
+    const service = new StatsReadService(store);
+    // The lowest-ranked session still answers directly; limit does not page it away.
+    const single = await service.read({
+      contractVersion: 1, kind: 'sessions', sessionId: 's4', limit: 1, sort: 'count',
+    }) as StatsSessionsResponse;
+    expect(single).toMatchObject({
+      status: 'ok', kind: 'sessions', availability: 'ready', nextCursor: null,
+      sessions: [{ sessionId: 's4', compressCount: 1 }],
+    });
+    // No such row is a legal ready + empty answer, never an error.
+    const missing = await service.read({
+      contractVersion: 1, kind: 'sessions', sessionId: 'no-such-session', limit: 1,
+    }) as StatsSessionsResponse;
+    expect(missing).toMatchObject({
+      status: 'ok', kind: 'sessions', availability: 'ready', sessions: [], nextCursor: null,
+    });
+    // With sessionId the cursor is short-circuited: even a garbage cursor is ignored.
+    const withCursor = await service.read({
+      contractVersion: 1, kind: 'sessions', sessionId: 's2', limit: 1, cursor: 'not-a-real-cursor',
+    }) as StatsSessionsResponse;
+    expect(withCursor).toMatchObject({
+      status: 'ok', kind: 'sessions', availability: 'ready', nextCursor: null,
+      sessions: [{ sessionId: 's2' }],
+    });
+  });
+
   it('reports an inconsistent read model as unavailable without exposing its totals', async () => {
     const { dbPath, store, repo } = await fresh();
     await seedDataset(repo);
@@ -444,6 +473,9 @@ describe('statistics read service over real SQLite', () => {
       expect(plan.recent.join(' ')).toContain('stats_recent');
       expect(plan.facts.join(' ')).toContain('facts_time');
       expect(plan.factsBySession.join(' ')).toContain('facts_session_time');
+      // Single-session lookup stays on the session_stats primary-key face.
+      expect(plan.sessionsById.join(' ')).toMatch(/SEARCH session_stats/);
+      expect(plan.sessionsById.join(' ')).not.toMatch(/SCAN session_stats/);
       for (const details of Object.values(plan)) {
         expect(details.join(' ')).not.toMatch(/SCAN (compaction_fact|session_stats)(?! USING (COVERING )?INDEX)/);
         expect(details.join(' ')).not.toContain('TEMP B-TREE');

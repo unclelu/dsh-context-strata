@@ -38,6 +38,7 @@ const sessionsRequestSchema = strictObject({
   contractVersion: z.literal(STATS_CONTRACT_VERSION),
   kind: z.literal('sessions'),
   sort: statsSortSchema.optional(),
+  sessionId: nonEmptyText.optional(),
   limit: limit.optional(),
   cursor: cursorText.optional(),
 });
@@ -152,11 +153,15 @@ const commonSuccess = {
   unavailable: statsUnavailableSchema.nullable(),
   // 压缩总开关实时值：可选以兼容旧宿主响应，当前宿主路由注入后以必填版自检。
   compressionEnabled: z.boolean().optional(),
+  // 提醒阈值实时值：可选以兼容旧宿主响应，数值域与 normalizePluginConfig 的
+  // positive() 同域（有限正数，不声明整数），当前宿主路由注入后以必填版自检。
+  growthTokens: z.number().finite().positive().optional(),
 };
 
 const commonSuccessRequired = {
   ...commonSuccess,
   compressionEnabled: z.boolean(),
+  growthTokens: z.number().finite().positive(),
 };
 
 function checkAvailability(

@@ -70,6 +70,8 @@ export interface StrataInstallation {
   anchorStore: AnchorGateway | undefined;
   /** 压缩总开关实时读函数：volatile 引用直读宿主原地值，其余为装配初值常量。 */
   compressionLive: () => boolean;
+  /** 增长阈值实时读函数：volatile 引用经归一域实时读，其余为装配初值常量。 */
+  growthLive: () => number;
   /** Present for the lifetime of the installation; closed first on dispose. */
   statsEvents: StatsInvalidationHub;
   /** Absent in trimmed test stacks without a session persistence service. */
@@ -81,14 +83,18 @@ export interface StrataInstallation {
   dispose(): Promise<void>;
 }
 
-/** 装配层原始配置：compressionEnabled 可为 volatile 引用（宿主加载器产物），
- * 其余键与 PluginConfig 同面；解包后一律经 normalizePluginConfig 归一。 */
-export type RawStrataConfig = Omit<Partial<PluginConfig>, 'compressionEnabled'>
-  & { compressionEnabled?: boolean | Volatile<boolean> };
+/** 装配层原始配置：compressionEnabled 与 growthTokens 可为 volatile 引用
+ * （宿主加载器产物），其余键与 PluginConfig 同面；解包后一律经
+ * normalizePluginConfig 归一。 */
+export type RawStrataConfig = Omit<Partial<PluginConfig>, 'compressionEnabled' | 'growthTokens'>
+  & {
+    compressionEnabled?: boolean | Volatile<boolean>;
+    growthTokens?: number | Volatile<number>;
+  };
 
 /** volatile 引用双条件探测（cosmokit 同式 + get 函数面）：宿主公开面无导出
  * isVolatile（Task 0 核定），双条件自检避免误认同形对象。 */
-function isVolatileRef(value: unknown): value is Volatile<boolean> {
+function isVolatileRef<T>(value: unknown): value is Volatile<T> {
   return typeof value === 'object' && value !== null
     && typeof (value as { get?: unknown }).get === 'function'
     && Symbol.for('cosmokit.volatile.write') in value;
@@ -114,10 +120,24 @@ export async function installStrata(
     };
     normalizeInput = { ...rawRecord, compressionEnabled: liveFromRef() };
   }
+  // 增长阈值同纪律提取：get() 当前值须先解出再冻结；实时读每次经
+  // normalizePluginConfig 归一域净化（有限正数原样、期望外回默认），与
+  // 初值同一口径，不另写净化式。
+  const rawGrowth = rawRecord.growthTokens;
+  let growthLiveFromRef: (() => number) | undefined;
+  if (isVolatileRef<number>(rawGrowth)) {
+    const ref = rawGrowth;
+    growthLiveFromRef = (): number => normalizePluginConfig({ growthTokens: ref.get() }).growthTokens;
+    normalizeInput = { ...normalizeInput, growthTokens: growthLiveFromRef() };
+  }
   // 配置归一单一入口：未类型化宿主配置先逐键净化再冻结，坏值回默认不进消费面。
   const config: PluginConfig = Object.freeze(normalizePluginConfig(normalizeInput));
   const compressionLive: () => boolean = liveFromRef
     ?? (typeof rawCompression === 'boolean' ? () => rawCompression : () => config.compressionEnabled);
+  const growthLive: () => number = growthLiveFromRef
+    ?? (typeof rawGrowth === 'number'
+      ? () => normalizePluginConfig({ growthTokens: rawGrowth }).growthTokens
+      : () => config.growthTokens);
   // 失败吞没点告警：调度主体/投递失败同键只报一次，不再静默无痕。
   const warnOnce = createWarnOnce();
   const statsEvents = new StatsInvalidationHub();
@@ -204,15 +224,19 @@ export async function installStrata(
     ),
     hub: statsEvents,
     readCompressionEnabled: compressionLive,
+    readGrowthTokens: growthLive,
   });
 
-  // 压缩总开关写路由：fiber entry 与 configEditor 惰性读取，逐请求判定可用性；
-  // volatile 引用存在时优先直读作现值比对与写后回显（与 compressionLive 同源）。
+  // 双键设置写路由：fiber entry 与 configEditor 惰性读取，逐请求判定可用性；
+  // volatile 引用存在时优先直读作现值比对与写后回显（与 compressionLive /
+  // growthLive 同源）。
   const offSettingsRoute = await registerSettingsRoute(ctx, {
     getEntry: () => (ctx as any).fiber?.entry,
     getEditor: () => (ctx as any).get?.('configEditor'),
     readLive: compressionLive,
+    readGrowthLive: growthLive,
     ...(liveFromRef !== undefined ? { readRefValue: liveFromRef } : {}),
+    ...(growthLiveFromRef !== undefined ? { readGrowthRefValue: growthLiveFromRef } : {}),
   });
 
   // 读 Worker 的 data_version 提示只标失效，不携带任何事实或 revision。
@@ -291,7 +315,7 @@ export async function installStrata(
   const toolsService = (ctx as any).tools;
   if (toolsService !== undefined && typeof toolsService.register === 'function') {
     const offStatus = toolsService.register(
-      createContextStatusTool({ adapter, store, config, isCompressionEnabled: compressionLive }),
+      createContextStatusTool({ adapter, store, config, isCompressionEnabled: compressionLive, readGrowthTokens: growthLive }),
     );
     if (typeof offStatus === 'function') cleanups.push(offStatus);
     const offCompress = toolsService.register(
@@ -482,9 +506,13 @@ export async function installStrata(
         : plan.totalCount === 0
           ? 'empty'
           : 'ok';
+    // 双键每轮现算：总开关与增长阈值同源于 volatile 实时读（保存返回后
+    // 下一轮步即新值）；与快照全等时原样传快照，零分配常态不变。
+    const effGrowth = growthLive();
     const effConfig = effEnabled === runtime.configSnapshot.enabled
+        && effGrowth === runtime.configSnapshot.growthTokens
       ? runtime.configSnapshot
-      : { ...runtime.configSnapshot, enabled: effEnabled };
+      : { ...runtime.configSnapshot, enabled: effEnabled, growthTokens: effGrowth };
     const { decision, newRuntime, growthTokens: triggerGrowth, reason, threshold, anchorBuilding } = decide(snapshot, runtime, effConfig, snapshot.counts.modelStepsCompleted, {
       increments,
       anchorSample,
@@ -567,7 +595,7 @@ export async function installStrata(
       // undefined（计量缺失/校准早返回轮）经 render 既有回退落无数字标题。
       // 仅 header.origin==='subagent' 的子会话带续接事实行（fork/普通会话 fail-open 不带）
       const subagentChild = (session as any)?.header?.origin === 'subagent';
-      const text = renderNudgeList(renderSnapshot, runtime.configSnapshot, {
+      const text = renderNudgeList(renderSnapshot, effConfig, {
         decision,
         locale,
         streak: newRuntime.defer.streak,
@@ -599,6 +627,7 @@ export async function installStrata(
     store,
     anchorStore,
     compressionLive,
+    growthLive,
     config,
     statsEvents,
     indexCoordinator,

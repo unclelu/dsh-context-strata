@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  statsPageResponseRequiredSchema,
   statsRequestSchema,
   statsResponseSchema,
   type StatsPageResponse,
@@ -34,6 +35,7 @@ describe('statistics wire contract v1', () => {
     for (const request of [
       { contractVersion: 1, kind: 'page' },
       { contractVersion: 1, kind: 'sessions', sort: 'net', limit: 100 },
+      { contractVersion: 1, kind: 'sessions', sessionId: 's1', limit: 1 },
       { contractVersion: 1, kind: 'facts', from: 400, to: 600, sessionId: 's1', limit: 20 },
     ]) expect(statsRequestSchema.safeParse(request).success).toBe(true);
 
@@ -45,10 +47,34 @@ describe('statistics wire contract v1', () => {
       { contractVersion: 1, kind: 'page', limit: 1.5 },
       { contractVersion: 1, kind: 'sessions', sort: 'gross' },
       { contractVersion: 1, kind: 'sessions', cursor: '' },
+      { contractVersion: 1, kind: 'sessions', sessionId: '' },
       { contractVersion: 1, kind: 'facts', from: 601, to: 600 },
       { contractVersion: 1, kind: 'facts', from: -1 },
       { contractVersion: 1, kind: 'facts', sessionId: '' },
     ]) expect(statsRequestSchema.safeParse(request).success, JSON.stringify(request)).toBe(false);
+  });
+
+  it('carries optional growthTokens with a finite-positive domain and required dual keys', () => {
+    // Optional form: a positive value passes; zero/negative/non-finite/non-number reject.
+    expect(statsResponseSchema.safeParse({ ...readyPage, growthTokens: 50000 }).success).toBe(true);
+    expect(statsResponseSchema.safeParse(readyPage).success).toBe(true);
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '50000', null]) {
+      expect(
+        statsResponseSchema.safeParse({ ...readyPage, growthTokens: bad }).success,
+        `growthTokens=${String(bad)}`,
+      ).toBe(false);
+    }
+    // Required form: both live keys must be present and well-typed.
+    expect(statsPageResponseRequiredSchema.safeParse({
+      ...readyPage, compressionEnabled: true, growthTokens: 50000,
+    }).success).toBe(true);
+    for (const missing of [
+      { ...readyPage, growthTokens: 50000 },
+      { ...readyPage, compressionEnabled: true },
+      readyPage,
+      { ...readyPage, compressionEnabled: true, growthTokens: 0 },
+      { ...readyPage, compressionEnabled: 'yes', growthTokens: 50000 },
+    ]) expect(statsPageResponseRequiredSchema.safeParse(missing).success).toBe(false);
   });
 
   it('keeps stored null distinct from real zero and rejects non-safe integers', () => {

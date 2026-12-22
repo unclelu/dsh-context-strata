@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
     const CONTRACT_VERSION = 1;
     const PAGE_LIMIT = 50;
+    const FACTS_PAGE_SIZE = 10;
 
     function statsError(message, code, retryable) {
       const err = new Error(message);
@@ -161,6 +162,62 @@ window.__ModuleLoader__.load({
      */
     function createStatsTransport(env) {
       const scope = env || (typeof globalThis !== 'undefined' ? globalThis : {});
+
+      // 双键设置写面：patch 只带待写键（compressionEnabled / growthTokens
+      // 至少其一），请求体恒带契约版本；响应双键回显时收下 growthTokens，
+      // 开关路径对缺失该键的旧宿主零注入响应保持宽容。
+      async function writeSettings(patch, options) {
+        const fetcher = resolveFetch(scope);
+        if (!fetcher) throw statsError('统计读取通道不可用', 'transport-unavailable');
+        let url;
+        try { url = resolveUrl(scope, SETTINGS_ROUTE_PATH); }
+        catch { throw statsError('统计路由地址无法解析', 'bad-url'); }
+        const signal = options && options.signal;
+        let response;
+        try {
+          response = await fetcher(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(Object.assign({ contractVersion: CONTRACT_VERSION }, patch)),
+            signal,
+          });
+        } catch (err) {
+          if (isAbort(err)) throw err;
+          throw statsError('设置服务暂时无法连接', 'network', true);
+        }
+        if (!response || typeof response.json !== 'function') {
+          throw statsError('设置响应格式异常', 'bad-response');
+        }
+        let payload;
+        try { payload = await response.json(); }
+        catch {
+          if (!response.ok) throw statsError('设置失败（HTTP ' + response.status + '）', 'http-' + response.status, true);
+          throw statsError('设置响应格式异常', 'bad-response');
+        }
+        if (!response.ok || (payload && payload.status === 'error')) {
+          const detail = payload && payload.error;
+          throw statsError(
+            detail && typeof detail.message === 'string' && detail.message.length > 0
+              ? detail.message
+              : '设置失败（HTTP ' + response.status + '）',
+            detail && detail.code,
+            detail && typeof detail.retryable === 'boolean' ? detail.retryable : true,
+          );
+        }
+        if (!payload || payload.contractVersion !== CONTRACT_VERSION || payload.status !== 'ok'
+          || typeof payload.compressionEnabled !== 'boolean' || typeof payload.changed !== 'boolean') {
+          throw statsError('设置响应格式异常', 'bad-response');
+        }
+        const growthValid = typeof payload.growthTokens === 'number'
+          && Number.isFinite(payload.growthTokens) && payload.growthTokens > 0;
+        if (patch && patch.growthTokens !== undefined && !growthValid) {
+          throw statsError('设置响应格式异常', 'bad-response');
+        }
+        const result = { compressionEnabled: payload.compressionEnabled, changed: payload.changed };
+        if (growthValid) result.growthTokens = payload.growthTokens;
+        return result;
+      }
+
       return {
         async read(request, options) {
           const fetcher = resolveFetch(scope);
@@ -235,49 +292,10 @@ window.__ModuleLoader__.load({
           }
           return payload;
         },
+        writeSettings,
         async writeCompression(enabled, options) {
-          const fetcher = resolveFetch(scope);
-          if (!fetcher) throw statsError('统计读取通道不可用', 'transport-unavailable');
-          let url;
-          try { url = resolveUrl(scope, SETTINGS_ROUTE_PATH); }
-          catch { throw statsError('统计路由地址无法解析', 'bad-url'); }
-          const signal = options && options.signal;
-          let response;
-          try {
-            response = await fetcher(url, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ contractVersion: CONTRACT_VERSION, compressionEnabled: enabled === true }),
-              signal,
-            });
-          } catch (err) {
-            if (isAbort(err)) throw err;
-            throw statsError('设置服务暂时无法连接', 'network', true);
-          }
-          if (!response || typeof response.json !== 'function') {
-            throw statsError('设置响应格式异常', 'bad-response');
-          }
-          let payload;
-          try { payload = await response.json(); }
-          catch {
-            if (!response.ok) throw statsError('设置失败（HTTP ' + response.status + '）', 'http-' + response.status, true);
-            throw statsError('设置响应格式异常', 'bad-response');
-          }
-          if (!response.ok || (payload && payload.status === 'error')) {
-            const detail = payload && payload.error;
-            throw statsError(
-              detail && typeof detail.message === 'string' && detail.message.length > 0
-                ? detail.message
-                : '设置失败（HTTP ' + response.status + '）',
-              detail && detail.code,
-              detail && typeof detail.retryable === 'boolean' ? detail.retryable : true,
-            );
-          }
-          if (!payload || payload.contractVersion !== CONTRACT_VERSION || payload.status !== 'ok'
-            || typeof payload.compressionEnabled !== 'boolean' || typeof payload.changed !== 'boolean') {
-            throw statsError('设置响应格式异常', 'bad-response');
-          }
-          return { compressionEnabled: payload.compressionEnabled, changed: payload.changed };
+          const result = await writeSettings({ compressionEnabled: enabled === true }, options);
+          return { compressionEnabled: result.compressionEnabled, changed: result.changed };
         },
       };
     }
@@ -303,10 +321,17 @@ window.__ModuleLoader__.load({
         selectedSessionId: null,
         trend: { rows: [], nextCursor: null, loading: false, error: null },
         facts: { rows: [], nextCursor: null, loading: false, error: null },
+        factsPage: 1,
         summaries: {},
         compressionEnabled: undefined,
         compressionPending: false,
         compressionError: null,
+        growthTokens: undefined,
+        growthPending: false,
+        growthError: null,
+        hero: null,
+        heroError: null,
+        heroLoaded: false,
       };
     }
 
@@ -323,6 +348,9 @@ window.__ModuleLoader__.load({
       const opt = options || {};
       const listLimit = typeof opt.listLimit === 'number' ? opt.listLimit : 20;
       const factsLimit = typeof opt.factsLimit === 'number' ? opt.factsLimit : PAGE_LIMIT;
+      const fixedSessionId = typeof opt.fixedSessionId === 'string' && opt.fixedSessionId.length > 0
+        ? opt.fixedSessionId
+        : null;
 
       let state = initialStatsState();
       let active = false;
@@ -340,8 +368,14 @@ window.__ModuleLoader__.load({
       let summarySeq = 0;
       let compressionCtrl = null;
       let compressionSeq = 0;
+      let heroCtrl = null;
+      let heroSeq = 0;
+      let growthCtrl = null;
+      let growthSeq = 0;
+      let settingsEpoch = 0;
       const summaryControllers = new Map();
       const summaryTokens = new Map();
+      const summaryCache = new Map();
 
       function emit(patch) {
         state = Object.assign({}, state, patch);
@@ -366,12 +400,20 @@ window.__ModuleLoader__.load({
         });
       }
 
-      // 开关值由每次 stats 响应落定（page/会话列表/趋势/事实同规）；切换进行中到达的读取丢弃该字段，以切换结果为准。
-      function compressionPatchFrom(payload) {
-        if (state.compressionPending) return {};
-        return payload && typeof payload.compressionEnabled === 'boolean'
-          ? { compressionEnabled: payload.compressionEnabled }
-          : {};
+      // 双键设置值由每次 stats 响应落定（page/会话列表/趋势/事实/hero 同规）；切换进行中到达的读取丢弃对应字段，
+      // 且派发时捕获的 settingsEpoch 若已落后于现行（派发后已有设置成功落地），整单响应不参与双键更新，
+      // 防止在途旧读把刚写入的新值盖回。
+      function settingsPatchFrom(payload, epochAtDispatch) {
+        if (epochAtDispatch !== settingsEpoch) return {};
+        const patch = {};
+        if (!state.compressionPending && payload && typeof payload.compressionEnabled === 'boolean') {
+          patch.compressionEnabled = payload.compressionEnabled;
+        }
+        if (!state.growthPending && payload && typeof payload.growthTokens === 'number'
+          && Number.isFinite(payload.growthTokens) && payload.growthTokens > 0) {
+          patch.growthTokens = payload.growthTokens;
+        }
+        return patch;
       }
 
       async function refreshPage() {
@@ -380,6 +422,7 @@ window.__ModuleLoader__.load({
         const seq = ++pageSeq;
         const ctrl = new AbortController();
         pageCtrl = ctrl;
+        const epochAtDispatch = settingsEpoch;
         const startPatch = { checking: true, loading: state.page ? state.loading : true };
         if (!state.page) startPatch.availability = 'loading';
         emit(startPatch);
@@ -396,7 +439,7 @@ window.__ModuleLoader__.load({
         if (!active || seq !== pageSeq) return;
         pageCtrl = null;
         pageInflight = false;
-        const compressionPatch = compressionPatchFrom(payload);
+        const settingsPatch = settingsPatchFrom(payload, epochAtDispatch);
 
         if (payload.availability === 'ready') {
           const previousVersion = state.dataVersion;
@@ -413,7 +456,7 @@ window.__ModuleLoader__.load({
             progress: payload.progress || null,
             unavailable: null,
             refreshError: null,
-            ...compressionPatch,
+            ...settingsPatch,
           };
           // 同版本的手动刷新只更新概览；已加载的多页会话/游标不能被第一页覆盖。
           if (replaceLists) {
@@ -448,7 +491,7 @@ window.__ModuleLoader__.load({
             progress: payload.progress || null,
             unavailable: null,
             refreshError: null,
-            ...compressionPatch,
+            ...settingsPatch,
           });
         } else {
           const unavailable = payload.unavailable && typeof payload.unavailable === 'object'
@@ -461,7 +504,7 @@ window.__ModuleLoader__.load({
             observedAt: payload.observedAt || state.observedAt,
             unavailable,
             refreshError: null,
-            ...compressionPatch,
+            ...settingsPatch,
           });
         }
       }
@@ -475,6 +518,7 @@ window.__ModuleLoader__.load({
         const ctrl = new AbortController();
         listCtrl = ctrl;
         const sortAtCall = state.sort;
+        const epochAtDispatch = settingsEpoch;
         emit({ sessionsLoading: true, sessionsError: null });
         let payload;
         try {
@@ -513,7 +557,7 @@ window.__ModuleLoader__.load({
           nextSessionsCursor: payload.nextCursor || null,
           sessionsLoading: false,
           sessionsError: null,
-          ...compressionPatchFrom(payload),
+          ...settingsPatchFrom(payload, epochAtDispatch),
         });
       }
 
@@ -526,6 +570,7 @@ window.__ModuleLoader__.load({
         const ctrl = new AbortController();
         trendCtrl = ctrl;
         trendInitialized = true;
+        const epochAtDispatch = settingsEpoch;
         emit({ trend: Object.assign({}, state.trend, { loading: true, error: null }) });
         let payload;
         try {
@@ -559,7 +604,7 @@ window.__ModuleLoader__.load({
           const seen = new Set(state.trend.rows.map((row) => row.compactionId));
           nextRows = state.trend.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
         }
-        emit({ trend: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, ...compressionPatchFrom(payload) });
+        emit({ trend: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, ...settingsPatchFrom(payload, epochAtDispatch) });
       }
 
       async function loadFacts(opts) {
@@ -573,6 +618,7 @@ window.__ModuleLoader__.load({
         factsCtrl = ctrl;
         factsInitialized = true;
         const sessionAtCall = state.selectedSessionId;
+        const epochAtDispatch = settingsEpoch;
         emit({ facts: Object.assign({}, state.facts, { loading: true, error: null }) });
         let payload;
         try {
@@ -583,7 +629,7 @@ window.__ModuleLoader__.load({
           if (!active || seq !== factsSeq || sessionAtCall !== state.selectedSessionId || isAbort(err)) return;
           factsCtrl = null;
           if ((err && err.code === 'cursor-invalid') && cursor) {
-            emit({ facts: { rows: [], nextCursor: null, loading: false, error: null } });
+            emit({ facts: { rows: [], nextCursor: null, loading: false, error: null }, factsPage: 1 });
             loadFacts({ reset: true });
             return;
           }
@@ -606,7 +652,41 @@ window.__ModuleLoader__.load({
           const seen = new Set(state.facts.rows.map((row) => row.compactionId));
           nextRows = state.facts.rows.concat(rows.filter((row) => !seen.has(row.compactionId)));
         }
-        emit({ facts: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, ...compressionPatchFrom(payload) });
+        emit({ facts: { rows: nextRows, nextCursor: payload.nextCursor || null, loading: false, error: null }, factsPage: reset ? 1 : state.factsPage, ...settingsPatchFrom(payload, epochAtDispatch) });
+      }
+
+      // 会话模式本会话概况：单行读取落 hero 槽；失败记 heroError 不崩，facts 独立加载。
+      async function loadHero() {
+        if (!fixedSessionId) return;
+        abort(heroCtrl);
+        const seq = ++heroSeq;
+        const ctrl = new AbortController();
+        heroCtrl = ctrl;
+        const epochAtDispatch = settingsEpoch;
+        emit({ heroError: null, heroLoaded: false });
+        let payload;
+        try {
+          payload = await transport.read(
+            { kind: 'sessions', sessionId: fixedSessionId, limit: 1, sort: 'net' },
+            { signal: ctrl.signal },
+          );
+        } catch (err) {
+          if (!active || seq !== heroSeq || isAbort(err)) return;
+          heroCtrl = null;
+          emit({ hero: null, heroError: errorInfo(err).message || '本会话统计读取失败' });
+          return;
+        }
+        if (!active || seq !== heroSeq) return;
+        heroCtrl = null;
+        if (payload.availability !== 'ready') {
+          const message = payload.unavailable && typeof payload.unavailable.message === 'string'
+            ? payload.unavailable.message
+            : '统计库正在重新建立索引，稍后重试';
+          emit({ hero: null, heroError: message });
+          return;
+        }
+        const rows = Array.isArray(payload.sessions) ? payload.sessions : [];
+        emit({ hero: rows[0] || null, heroError: null, heroLoaded: true, ...settingsPatchFrom(payload, epochAtDispatch) });
       }
 
       function start() {
@@ -614,7 +694,16 @@ window.__ModuleLoader__.load({
         active = true;
         trendInitialized = false;
         factsInitialized = false;
-        state = initialStatsState();
+        summaryCache.clear();
+        const base = initialStatsState();
+        state = fixedSessionId
+          ? Object.assign(base, { selectedSessionId: fixedSessionId, loading: false, checking: false, availability: 'ready' })
+          : base;
+        if (fixedSessionId) {
+          loadHero();
+          loadFacts({ reset: true });
+          return;
+        }
         refreshPage();
       }
 
@@ -626,12 +715,16 @@ window.__ModuleLoader__.load({
         factsSeq += 1;
         summarySeq += 1;
         compressionSeq += 1;
+        heroSeq += 1;
+        growthSeq += 1;
         pageInflight = false;
         abort(pageCtrl); pageCtrl = null;
         abort(listCtrl); listCtrl = null;
         abort(trendCtrl); trendCtrl = null;
         abort(factsCtrl); factsCtrl = null;
         abort(compressionCtrl); compressionCtrl = null;
+        abort(heroCtrl); heroCtrl = null;
+        abort(growthCtrl); growthCtrl = null;
         for (const ctrl of summaryControllers.values()) abort(ctrl);
         summaryControllers.clear();
         summaryTokens.clear();
@@ -639,6 +732,11 @@ window.__ModuleLoader__.load({
 
       function retry() {
         if (!active) return;
+        if (fixedSessionId) {
+          loadHero();
+          loadFacts({ reset: true });
+          return;
+        }
         refreshPage();
         if (state.sessionsError) loadSessions({ reset: true });
         if (state.trend.error) loadTrend({ reset: true });
@@ -646,13 +744,13 @@ window.__ModuleLoader__.load({
       }
 
       function setSort(sort) {
-        if (!active || !SORT_LABEL[sort] || state.sort === sort) return;
+        if (!active || fixedSessionId || !SORT_LABEL[sort] || state.sort === sort) return;
         emit({ sort });
         loadSessions({ reset: true });
       }
 
       function selectSession(sessionId) {
-        if (!active || !sessionId || state.selectedSessionId === sessionId) return;
+        if (!active || fixedSessionId || !sessionId || state.selectedSessionId === sessionId) return;
         abort(factsCtrl);
         factsSeq += 1;
         factsInitialized = false;
@@ -699,19 +797,23 @@ window.__ModuleLoader__.load({
         const summary = payload && payload.summary;
         const stillOpen = state.summaries[key] ? state.summaries[key].open : true;
         if (summary && summary.state === 'available') {
+          const entry = { status: 'ready', text: summary.text, message: null, retryable: false };
+          summaryCache.set(key, entry);
           emit({
             summaries: Object.assign({}, state.summaries, {
-              [key]: { open: stillOpen, status: 'ready', text: summary.text, message: null, retryable: false },
+              [key]: Object.assign({ open: stillOpen }, entry),
             }),
           });
         } else {
+          const entry = {
+            status: 'unavailable', text: null,
+            message: (summary && summary.message) || '暂时无法读取当时摘要',
+            retryable: !summary || summary.retryable !== false,
+          };
+          summaryCache.set(key, entry);
           emit({
             summaries: Object.assign({}, state.summaries, {
-              [key]: {
-                open: stillOpen, status: 'unavailable', text: null,
-                message: (summary && summary.message) || '暂时无法读取当时摘要',
-                retryable: !summary || summary.retryable !== false,
-              },
+              [key]: Object.assign({ open: stillOpen }, entry),
             }),
           });
         }
@@ -727,6 +829,11 @@ window.__ModuleLoader__.load({
         }
         if (current && current.status === 'ready') {
           emit({ summaries: Object.assign({}, state.summaries, { [key]: Object.assign({}, current, { open: true }) }) });
+          return;
+        }
+        const cached = summaryCache.get(key);
+        if (cached) {
+          emit({ summaries: Object.assign({}, state.summaries, { [key]: Object.assign({}, cached, { open: true }) }) });
           return;
         }
         loadSummary(sessionId, compactionId);
@@ -764,6 +871,7 @@ window.__ModuleLoader__.load({
         if (!active || seq !== compressionSeq) return;
         compressionCtrl = null;
         if (result && typeof result.compressionEnabled === 'boolean') {
+          settingsEpoch += 1;
           emit({ compressionEnabled: result.compressionEnabled, compressionPending: false, compressionError: null });
         } else {
           emit({ compressionPending: false, compressionError: errorInfo(new Error('设置响应格式异常')) });
@@ -771,14 +879,58 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function saveGrowthTokens(tokens) {
+        if (!active || state.growthPending) return false;
+        if (!transport || typeof transport.writeSettings !== 'function') return false;
+        const seq = ++growthSeq;
+        const ctrl = new AbortController();
+        growthCtrl = ctrl;
+        // 不乐观更新：先进入 pending，结果以服务端实读值为准；失败不调 refreshPage（阈值保持原值）。
+        emit({ growthPending: true, growthError: null });
+        let result;
+        try {
+          result = await transport.writeSettings({ growthTokens: tokens }, { signal: ctrl.signal });
+        } catch (err) {
+          if (isAbort(err)) {
+            if (active && seq === growthSeq) {
+              growthCtrl = null;
+              emit({ growthPending: false });
+            }
+            return false;
+          }
+          if (!active || seq !== growthSeq) return false;
+          growthCtrl = null;
+          emit({ growthPending: false, growthError: errorInfo(err) });
+          return false;
+        }
+        if (!active || seq !== growthSeq) return false;
+        growthCtrl = null;
+        const saved = result && result.growthTokens;
+        if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0) {
+          settingsEpoch += 1;
+          emit({ growthTokens: saved, growthPending: false, growthError: null });
+          return true;
+        } else {
+          emit({ growthPending: false, growthError: errorInfo(new Error('设置响应格式异常')) });
+          return false;
+        }
+      }
+
       function retrySummary(sessionId, compactionId) {
         if (!active || !sessionId || !compactionId) return;
+        summaryCache.delete(sessionId + '\u0000' + compactionId);
         loadSummary(sessionId, compactionId);
       }
 
       function loadMoreSessions() { loadSessions({ reset: false }); }
       function loadMoreTrend() { loadTrend({ reset: false }); }
       function loadMoreFacts() { loadFacts({ reset: false }); }
+      function setFactsPage(page) {
+        if (!active) return;
+        const next = Math.floor(Number(page));
+        if (!Number.isFinite(next) || next < 1 || next === state.factsPage) return;
+        emit({ factsPage: next });
+      }
       function retrySessions() { loadSessions({ reset: true }); }
       function retryTrend() { loadTrend({ reset: true }); }
       function retryFacts() { loadFacts({ reset: true }); }
@@ -792,12 +944,14 @@ window.__ModuleLoader__.load({
         loadMoreSessions,
         loadMoreTrend,
         loadMoreFacts,
+        setFactsPage,
         retrySessions,
         retryTrend,
         retryFacts,
         toggleSummary,
         retrySummary,
         toggleCompression,
+        saveGrowthTokens,
         getState() { return state; },
       };
     }
@@ -1019,6 +1173,8 @@ window.__ModuleLoader__.load({
 .strata-skeleton i:nth-child(3) { width: 45%; }
 @keyframes strata-shimmer { to { background-position: -200% 0; } }
 .strata-facts-more { margin-top: 10px; text-align: center; }
+.strata-facts-pager { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.strata-facts-pager-info { color: var(--s-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .strata-empty-inline { padding: 15px 8px; text-align: center; color: var(--s-muted); font-size: 11px; line-height: 1.8; }
 .strata-inline-detail { display: none; }
 .strata-trend { margin-top: 18px; border: 1px solid var(--s-border); border-radius: 16px; background: var(--s-panel); box-shadow: var(--s-shadow); }
@@ -1041,6 +1197,7 @@ window.__ModuleLoader__.load({
 .strata-foot-note { margin-top: 14px; color: var(--s-faint); font-size: 10px; text-align: center; }
 @container (max-width: 860px) {
   .strata-stats-shell { padding: 15px 14px 28px; }
+  .strata-settings-cards { grid-template-columns: 1fr; }
   .strata-hero { padding: 20px 19px 18px; border-radius: 18px; }
   .strata-hero-side { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; padding-top: 0; }
   .strata-hero-updated { text-align: left; }
@@ -1076,6 +1233,39 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion: reduce) {
   .strata-stats-root *, .strata-stats-root *::before, .strata-stats-root *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
+.strata-settings-entry { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 10px; border: 1px solid var(--s-border-strong); background: var(--s-panel); color: var(--s-text); cursor: pointer; font-size: 12px; font-weight: 600; transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.strata-settings-entry:hover { border-color: var(--s-accent); color: var(--s-accent); }
+.strata-settings-entry.is-on-dark { border-color: rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .12); color: #f3fffb; backdrop-filter: blur(4px); }
+.strata-settings-entry.is-on-dark:hover { border-color: rgba(255, 255, 255, .36); background: rgba(255, 255, 255, .20); color: #fff; }
+.strata-settings { display: flex; flex-direction: column; gap: 14px; }
+.strata-settings-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+.strata-settings-head { display: flex; align-items: center; gap: 14px; }
+.strata-settings-title { margin: 0; font-size: 17px; font-weight: 650; }
+.strata-settings-card { padding: 16px 18px; border-radius: 16px; border: 1px solid var(--s-border); background: var(--s-panel); box-shadow: var(--s-shadow); display: flex; flex-direction: column; gap: 10px; }
+.strata-settings-label { font-weight: 650; font-size: 13px; }
+.strata-threshold-current { color: var(--s-muted); font-size: 12px; }
+.strata-threshold-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.strata-threshold-input { width: 130px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--s-border-strong); background: var(--s-soft); color: var(--s-text); font: inherit; }
+.strata-threshold-input:disabled { opacity: .55; }
+.strata-threshold-unit { color: var(--s-muted); font-size: 12px; }
+.strata-threshold-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.strata-preset { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--s-border); background: var(--s-soft); color: var(--s-text); cursor: pointer; font-size: 12px; }
+.strata-preset:hover:not(:disabled) { border-color: var(--s-border-strong); }
+.strata-preset:disabled { opacity: .55; cursor: default; }
+.strata-threshold-range { color: var(--s-faint); font-size: 11px; }
+.strata-threshold-error { color: var(--s-danger); font-size: 12px; }
+.strata-threshold-saved { color: var(--s-accent); font-size: 12px; }
+.strata-threshold-notes { color: var(--s-muted); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.strata-threshold-notes p { margin: 0; }
+.strata-session-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.strata-session-head .strata-eyebrow { color: var(--s-accent); }
+.strata-session-title { margin: 4px 0 0; font-size: 19px; font-weight: 650; }
+.strata-session-hero { display: flex; gap: 22px; flex-wrap: wrap; padding: 20px 22px; border-radius: 20px; color: #edfff9; background: radial-gradient(420px 220px at 88% -30%, rgba(156, 255, 224, .22), transparent 70%), linear-gradient(130deg, #0a5b4c 0%, #0a7a62 48%, #0f9878 100%); box-shadow: 0 10px 28px rgba(6, 80, 64, .22), inset 0 1px 0 rgba(255, 255, 255, .13); margin-bottom: 16px; }
+.strata-session-hero .strata-hero-fact strong { display: block; margin-top: 2px; font-size: 16px; }
+.strata-session-hero .strata-hero-fact.is-accent strong { color: #8dffd9; }
+.strata-session-zero-note { margin: 6px 0 0; color: rgba(235, 255, 249, .76); font-size: 12px; width: 100%; }
+.strata-session-facts { display: flex; flex-direction: column; gap: 10px; }
+.strata-session-facts .strata-fact { background: var(--s-panel); box-shadow: var(--s-shadow); }
 `;
 
     function installStatsStyles(scope) {
@@ -1099,6 +1289,7 @@ window.__ModuleLoader__.load({
       if (name === 'refresh') return h('svg', common, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' }));
       if (name === 'copy') return h('svg', common, h('rect', { x: 8, y: 8, width: 11, height: 11, rx: 2 }), h('path', { d: 'M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2' }));
       if (name === 'chevron') return h('svg', common, h('path', { d: 'm6 9 6 6 6-6' }));
+      if (name === 'gear') return h('svg', common, h('circle', { cx: 12, cy: 12, r: 3.4 }), h('path', { d: 'M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1' }));
       if (name === 'pulse') return h('svg', common, h('path', { d: 'M3 12h4l2.5-6 4.5 12 2.5-6H21' }));
       if (name === 'empty') return h('svg', common, h('path', { d: 'M4 7h16M4 12h10M4 17h7' }));
       return null;
@@ -1106,6 +1297,15 @@ window.__ModuleLoader__.load({
 
     function displayTokens(value) {
       return typeof value === 'number' && Number.isFinite(value) ? fmtTokens(value) : '—';
+    }
+
+    /** 精确整数千分位写法，仅用于悬停 title；非有限数回退破折号。 */
+    function fmtExactTokens(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+      const rounded = Math.round(value);
+      const sign = rounded < 0 ? '-' : '';
+      const digits = String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return sign + digits;
     }
 
     function isNegative(value) {
@@ -1162,35 +1362,53 @@ window.__ModuleLoader__.load({
       return { text: '省约 ' + rounded + '%', negative: false, percent: width };
     }
 
-    function StrataCompressionView(props) {
+    function StrataStatsImpl(props, mode) {
       const [, forceRender] = React.useState(0);
       const controllerRef = React.useRef(null);
       const mountedRef = React.useRef(false);
       const detailRef = React.useRef(null);
       const autoSelectedRef = React.useRef(false);
       const [copied, setCopied] = React.useState('');
+      const [subView, setSubView] = React.useState('stats');
+      const [growthInput, setGrowthInput] = React.useState('');
+      const [growthEdited, setGrowthEdited] = React.useState(false);
+      const [growthLocalError, setGrowthLocalError] = React.useState(null);
+      const [growthSaved, setGrowthSaved] = React.useState(false);
+      const [, setProbeTick] = React.useState(0);
+      const [jumpHidden, setJumpHidden] = React.useState(false);
       const hostSlots = props && props.strataSlots;
       const viewSessionId = props && props.sessionId;
-      if (controllerRef.current === null) {
+      const sessionMode = mode === 'session';
+      const validSessionId = sessionMode && typeof viewSessionId === 'string' && viewSessionId.length > 0 ? viewSessionId : null;
+      if (controllerRef.current !== null && sessionMode && controllerRef.current.__fixed !== viewSessionId) {
+        controllerRef.current.stop();
+        controllerRef.current = null;
+      }
+      // 会话模式但 sessionId 尚未到达时不建控制器：空窗期只显定位占位，不误发全局 page 读。
+      if (controllerRef.current === null && (!sessionMode || validSessionId)) {
         const scope = typeof window !== 'undefined' ? window : globalThis;
         const transport = createStatsTransport(scope);
-        controllerRef.current = createStatsController(transport, () => {
+        const created = createStatsController(transport, () => {
           if (mountedRef.current) forceRender((n) => n + 1);
-        });
+        }, sessionMode ? { fixedSessionId: validSessionId } : undefined);
+        created.__fixed = sessionMode ? viewSessionId : undefined;
+        controllerRef.current = created;
       }
       const controller = controllerRef.current;
       React.useEffect(() => {
+        if (!controller) return undefined;
         mountedRef.current = true;
         controller.start();
         return () => {
           mountedRef.current = false;
           controller.stop();
         };
-      }, []);
+      }, [controller]);
       // 仅在本页签挂载期间接管当前会话的输入区。宿主保持默认输入区挂载但隐藏，
       // 草稿不丢；切回聊天或切到别的页签时卸载即释放，审批/提问等更靠前的接管
       // 仍优先命中，本条目只挡住默认输入区。
       React.useEffect(() => {
+        if (mode !== 'session') return undefined;
         if (!hostSlots || typeof hostSlots.register !== 'function' || typeof viewSessionId !== 'string') return undefined;
         const release = hostSlots.register({
           name: 'conversation.composer',
@@ -1203,7 +1421,7 @@ window.__ModuleLoader__.load({
       }, [hostSlots, viewSessionId]);
       installStatsStyles(typeof window !== 'undefined' ? window : globalThis);
 
-      const state = controller.getState();
+      const state = controller ? controller.getState() : initialStatsState();
       const page = state.page;
       // 旧快照只在成功读取后存在；之后即使手动刷新失败或库暂时不可用，
       // 也继续画出这份快照，只在上方加状态说明，不抹掉已有数字。
@@ -1217,6 +1435,7 @@ window.__ModuleLoader__.load({
       const trendDays = groupFactsByDay(state.trend.rows);
 
       React.useEffect(() => {
+        if (mode !== 'global') return;
         if (!autoSelectedRef.current && ready && !selectedId && sessions.length > 0) {
           autoSelectedRef.current = true;
           controller.selectSession(sessions[0].sessionId);
@@ -1224,11 +1443,36 @@ window.__ModuleLoader__.load({
       }, [ready, selectedId, sessions.length]);
 
       React.useEffect(() => {
+        if (mode !== 'global') return;
         const node = detailRef.current;
         if (node && typeof node.scrollTo === 'function') node.scrollTo(0, 0);
         else if (node) node.scrollTop = 0;
         if (copied) setCopied('');
       }, [selectedId]);
+
+      // 阈值输入预填：进入设置且用户未编辑时按当前生效值以 k 为单位填入。
+      React.useEffect(() => {
+        if (sessionMode || subView !== 'settings' || growthEdited) return;
+        const current = state.growthTokens;
+        if (typeof current === 'number' && Number.isFinite(current)) setGrowthInput(String(current / 1000));
+      }, [subView, state.growthTokens, growthEdited, sessionMode]);
+
+      // 保存成功闪存条 3 秒后自动消失。
+      React.useEffect(() => {
+        if (!growthSaved) return undefined;
+        const timer = setTimeout(() => setGrowthSaved(false), 3000);
+        return () => clearTimeout(timer);
+      }, [growthSaved]);
+
+      // 会话页签探针订阅：main 槽条目变化时触发重渲染重新探读（同步探针在渲染期完成）。
+      React.useEffect(() => {
+        if (mode !== 'session') return undefined;
+        if (!hostSlots || typeof hostSlots.subscribe !== 'function') return undefined;
+        const off = hostSlots.subscribe('main', () => setProbeTick((n) => n + 1));
+        return () => {
+          if (typeof off === 'function') off();
+        };
+      }, [hostSlots]);
 
       function copySessionId(sessionId) {
         const scope = typeof window !== 'undefined' ? window : globalThis;
@@ -1279,6 +1523,186 @@ window.__ModuleLoader__.load({
             : null);
       }
 
+      function exactTitle(value) {
+        return typeof value === 'number' && Number.isFinite(value)
+          ? '精确值 ' + fmtExactTokens(value) + ' tokens'
+          : undefined;
+      }
+
+      function renderSettingsEntry(onDark) {
+        return h('button', {
+          type: 'button', className: onDark ? 'strata-settings-entry is-on-dark' : 'strata-settings-entry', key: 'settings-entry',
+          'aria-label': '打开设置', title: '压缩设置',
+          onClick: () => setSubView('settings'),
+        }, icon('gear', 15), '设置');
+      }
+
+      function renderSettingsView() {
+        const growth = state.growthTokens;
+        const growthKnown = typeof growth === 'number' && Number.isFinite(growth);
+        const saveReady = page !== null && page !== undefined && growthKnown && state.availability === 'ready';
+        const pending = !!state.growthPending;
+        const errorText = growthLocalError || (state.growthError ? state.growthError.message : null);
+        function submitGrowth(tokens) {
+          if (pending || !saveReady) return;
+          Promise.resolve(controller.saveGrowthTokens(tokens)).then((ok) => {
+            if (ok === true && mountedRef.current) {
+              setGrowthEdited(false);
+              setGrowthSaved(true);
+            }
+          });
+        }
+        function submitInput() {
+          const k = parseFloat(growthInput);
+          if (!Number.isFinite(k) || k < 5 || k > 1000) {
+            setGrowthLocalError('提醒阈值需在 5–1000k 之间');
+            return;
+          }
+          setGrowthLocalError(null);
+          submitGrowth(Math.round(k * 1000));
+        }
+        function applyPreset(kText) {
+          setGrowthInput(kText);
+          setGrowthEdited(true);
+          setGrowthLocalError(null);
+        }
+        return h('div', { className: 'strata-settings' },
+          h('div', { className: 'strata-settings-head' },
+            retryButton('← 返回统计', () => setSubView('stats')),
+            h('h2', { className: 'strata-settings-title' }, '压缩设置')),
+          h('div', { className: 'strata-settings-cards' },
+            h('div', { className: 'strata-settings-card' }, renderCompressionSwitch(false)),
+            h('div', { className: 'strata-settings-card' },
+            h('div', { className: 'strata-settings-label' }, '上下文增长提醒阈值'),
+            h('div', { className: 'strata-threshold-current' }, growthKnown ? '当前 ' + fmtTokens(growth) + ' tokens' : '当前值未知'),
+            h('div', { className: 'strata-threshold-row' },
+              h('input', {
+                type: 'text', className: 'strata-threshold-input',
+                'aria-label': '提醒阈值（k tokens）',
+                value: growthInput, disabled: pending || !saveReady,
+                onChange: (event) => {
+                  setGrowthInput(event && event.target ? String(event.target.value) : '');
+                  setGrowthEdited(true);
+                  setGrowthLocalError(null);
+                },
+              }),
+              h('span', { className: 'strata-threshold-unit' }, 'k tokens'),
+              h('button', {
+                type: 'button', className: 'strata-text-btn is-primary',
+                disabled: pending || !saveReady, onClick: submitInput,
+              }, '保存阈值')),
+            h('div', { className: 'strata-threshold-presets' },
+              h('button', {
+                type: 'button', className: 'strata-preset',
+                disabled: pending || !saveReady, onClick: () => applyPreset('50'),
+              }, '50k'),
+              h('button', {
+                type: 'button', className: 'strata-preset',
+                disabled: pending || !saveReady, onClick: () => applyPreset('100'),
+              }, '100k'),
+              h('button', {
+                type: 'button', className: 'strata-preset',
+                disabled: pending || !saveReady, onClick: () => submitGrowth(50000),
+              }, '恢复默认（50k）')),
+            h('div', { className: 'strata-threshold-range' }, '范围 5–1000k tokens（5000–1000000），支持小数如 12.5k'),
+            errorText
+              ? h('div', { className: 'strata-threshold-error', role: 'alert' }, errorText)
+              : null,
+            growthSaved
+              ? h('div', { className: 'strata-threshold-saved', role: 'status' }, '已保存。')
+              : null,
+            h('div', { className: 'strata-threshold-notes' },
+              h('p', null, '当前会话上下文较小时，提醒阈值会自动下调到窗口的四分之一。'),
+              h('p', null, '关闭插件压缩时阈值仍保留，可预先设定。'),
+              h('p', null, '保存后从下一轮判定起生效。')))));
+      }
+
+      function probeReady() {
+        const slots = props && props.strataSlots;
+        if (!slots || typeof slots.entries !== 'function') return false;
+        try {
+          const list = slots.entries('main');
+          return Array.isArray(list) && list.some((entry) => entry && entry.options && entry.options.key === 'dsh-context-strata');
+        } catch {
+          return false;
+        }
+      }
+
+      function renderSessionShell() {
+        const hero = state.hero;
+        const hostLayout = props && props.strataLayout;
+        const canJump = !jumpHidden && !!hostLayout && probeReady();
+        const parts = [];
+        parts.push(h('header', { key: 'session-head', className: 'strata-session-head' },
+          h('div', null,
+            h('div', { className: 'strata-eyebrow' }, 'dsh-context-strata · 当前会话'),
+            h('h2', { className: 'strata-session-title' }, '当前会话')),
+          h('div', { className: 'strata-hero-actions' },
+            retryButton(state.loading ? '读取中…' : '刷新', () => controller.retry(), !!state.loading),
+            canJump
+              ? h('button', {
+                type: 'button', className: 'strata-text-btn', key: 'jump-all',
+                onClick: () => {
+                  try {
+                    hostLayout.selectPanel('dsh-context-strata');
+                  } catch {
+                    setJumpHidden(true);
+                  }
+                },
+              }, '查看全部统计 →')
+              : null)));
+        if (state.heroError) {
+          parts.push(alertRow('session-hero-error', '本会话统计读取失败：' + state.heroError, () => controller.retry(), 'is-danger'));
+        }
+        if (hero) {
+          parts.push(h('div', { key: 'session-hero', className: 'strata-session-hero' },
+            h('div', { className: 'strata-hero-fact is-accent' },
+              h('span', null, '净节省'),
+              h('strong', { title: exactTitle(hero.netSum) }, displayTokens(hero.netSum))),
+            h('div', { className: 'strata-hero-fact' },
+              h('span', null, '压缩前'),
+              h('strong', { title: exactTitle(hero.grossSum) }, displayTokens(hero.grossSum))),
+            h('div', { className: 'strata-hero-fact' },
+              h('span', null, '摘要'),
+              h('strong', { title: exactTitle(hero.summarySum) }, displayTokens(hero.summarySum))),
+            h('div', { className: 'strata-hero-fact' },
+              h('span', null, '次数'),
+              h('strong', null, fmtCount(hero.compressCount) + ' 次')),
+            h('div', { className: 'strata-hero-fact' },
+              h('span', null, '最近完成'),
+              h('strong', { title: fmtTime(hero.lastCompletedAt) }, fmtLocalTime(hero.lastCompletedAt)))));
+        } else if (!state.heroError && state.heroLoaded) {
+          parts.push(h('div', { key: 'session-zero', className: 'strata-session-hero is-empty' },
+            h('div', { className: 'strata-hero-fact is-accent' },
+              h('span', null, '净节省'),
+              h('strong', null, '0')),
+            h('p', { className: 'strata-session-zero-note' }, '本会话还没有压缩记录')));
+        } else if (!state.heroError) {
+          parts.push(h('div', { key: 'session-hero-loading', className: 'strata-session-hero is-empty', role: 'status' },
+            h('p', { className: 'strata-session-zero-note' }, '正在读取本会话概况…')));
+        }
+        const facts = state.facts.rows || [];
+        const factsSlice = factsPageSlice();
+        if (state.facts.error) {
+          parts.push(alertRow('session-facts-error', '逐笔记录读取失败：' + state.facts.error + (facts.length > 0 ? '。下方保留已加载记录。' : ''), () => controller.retryFacts(), 'is-danger'));
+        }
+        if (facts.length > 0) {
+          parts.push(h('div', { key: 'session-facts', className: 'strata-session-facts' },
+            h('div', { className: 'strata-facts-head' },
+              h('strong', null, '逐笔压缩记录'),
+              h('span', null, '已加载 ' + facts.length + ' 条')),
+            factsSlice.rows.map((fact, i) => renderFact(viewSessionId, fact, factsSlice.offset + i)),
+            renderFactsPager(factsSlice)));
+        } else if (state.facts.loading) {
+          parts.push(h('div', { key: 'session-facts-loading', className: 'strata-empty-inline', role: 'status' }, '正在读取本会话的压缩记录…'));
+        }
+        if (state.facts.nextCursor && factsSlice.page >= factsSlice.totalPages) {
+          parts.push(h('div', { key: 'session-facts-more', className: 'strata-facts-more' },
+            retryButton(state.facts.loading ? '正在加载…' : '加载更多明细', () => controller.loadMoreFacts(), state.facts.loading)));
+        }
+        return parts;
+      }
+
       function renderSummary(sessionId, fact) {
         const key = sessionId + '\u0000' + fact.compactionId;
         const entry = state.summaries[key];
@@ -1302,6 +1726,29 @@ window.__ModuleLoader__.load({
             entry.retryable
               ? retryButton('重试读取', () => controller.retrySummary(sessionId, fact.compactionId))
               : null));
+      }
+
+      function factsPageSlice() {
+        const all = state.facts.rows || [];
+        const totalPages = Math.max(1, Math.ceil(all.length / FACTS_PAGE_SIZE));
+        const page = Math.min(Math.max(1, state.factsPage || 1), totalPages);
+        const offset = (page - 1) * FACTS_PAGE_SIZE;
+        return { total: all.length, totalPages, page, offset, rows: all.slice(offset, offset + FACTS_PAGE_SIZE) };
+      }
+
+      function renderFactsPager(slice) {
+        if (slice.totalPages <= 1) return null;
+        return h('div', { className: 'strata-facts-pager' },
+          h('button', {
+            type: 'button', className: 'strata-text-btn', key: 'pager-prev',
+            disabled: slice.page <= 1, onClick: () => controller.setFactsPage(slice.page - 1),
+          }, '上一页'),
+          h('span', { className: 'strata-facts-pager-info', key: 'pager-info' },
+            '第 ' + slice.page + ' / ' + slice.totalPages + ' 页 · 共 ' + slice.total + ' 条'),
+          h('button', {
+            type: 'button', className: 'strata-text-btn', key: 'pager-next',
+            disabled: slice.page >= slice.totalPages, onClick: () => controller.setFactsPage(slice.page + 1),
+          }, '下一页'));
       }
 
       function renderFact(sessionId, fact, index) {
@@ -1357,6 +1804,7 @@ window.__ModuleLoader__.load({
         const displayName = sessionDisplayName(selectedSession);
         const identityLabel = sessionIdentityLabel(selectedSession);
         const facts = state.facts.rows || [];
+        const factsSlice = factsPageSlice();
         const factsError = state.facts.error;
         return h('div', { className: 'strata-detail-body' },
           h('div', { className: 'strata-detail-eyebrow' }, identityLabel ? '选中子代理 · 压缩记录' : '选中会话 · 压缩记录'),
@@ -1372,13 +1820,13 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'strata-detail-metrics' },
               h('div', { className: 'strata-detail-metric is-accent' },
                 h('span', null, '会话净节省合计'),
-                h('strong', { className: isNegative(selectedSession.netSum) ? 'is-negative' : undefined }, displayTokens(selectedSession.netSum))),
+                h('strong', { className: isNegative(selectedSession.netSum) ? 'is-negative' : undefined, title: exactTitle(selectedSession.netSum) }, displayTokens(selectedSession.netSum))),
               h('div', { className: 'strata-detail-metric' },
                 h('span', null, '压缩前估算合计'),
-                h('strong', null, displayTokens(selectedSession.grossSum))),
+                h('strong', { title: exactTitle(selectedSession.grossSum) }, displayTokens(selectedSession.grossSum))),
               h('div', { className: 'strata-detail-metric' },
                 h('span', null, '摘要估算合计'),
-                h('strong', null, displayTokens(selectedSession.summarySum))))
+                h('strong', { title: exactTitle(selectedSession.summarySum) }, displayTokens(selectedSession.summarySum))))
             : h('div', { className: 'strata-alert' }, '该会话的来源名称未在当前已加载会话榜中，仍可在下方查看已读取的压缩记录。'),
           selectedSession
             ? h('div', { className: 'strata-detail-meta' },
@@ -1400,8 +1848,10 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'strata-skeleton' }, h('i'), h('i'), h('i')),
                 h('div', { className: 'strata-empty-inline' }, '正在读取会话的压缩记录…'))
               : (!factsError ? h('div', { className: 'strata-empty-inline' }, '该会话暂无已提交的压缩统计记录。') : null))
-            : h('div', null, facts.map((fact, index) => renderFact(selectedId, fact, index))),
-          state.facts.nextCursor
+            : h('div', null,
+              factsSlice.rows.map((fact, i) => renderFact(selectedId, fact, factsSlice.offset + i)),
+              renderFactsPager(factsSlice)),
+          state.facts.nextCursor && factsSlice.page >= factsSlice.totalPages
             ? h('div', { className: 'strata-facts-more' },
               retryButton(state.facts.loading ? '正在加载…' : '加载更多明细', () => controller.loadMoreFacts(), state.facts.loading))
             : null);
@@ -1412,6 +1862,7 @@ window.__ModuleLoader__.load({
       if (state.availability === 'unavailable' && !page) {
         const info = state.unavailable || state.refreshError || { message: '统计库暂时不可用' };
         shell.push(renderCompressionSwitch(true));
+        shell.push(renderSettingsEntry());
         shell.push(h('div', { key: 'stage', className: 'strata-stage is-error', role: 'alert' },
           h('div', { className: 'strata-stage-mark' }, icon('pulse', 23)),
           h('h2', null, '统计库暂不可用'),
@@ -1421,6 +1872,7 @@ window.__ModuleLoader__.load({
         const unavailable = state.availability === 'unavailable';
         const info = state.refreshError || state.unavailable;
         shell.push(renderCompressionSwitch(true));
+        shell.push(renderSettingsEntry());
         shell.push(h('div', { key: 'stage', className: 'strata-stage', role: 'status', 'aria-live': 'polite' },
           h('div', { className: 'strata-stage-mark' }, unavailable ? icon('pulse', 23) : h('span', { className: 'strata-spinner', 'aria-hidden': 'true' })),
           h('h2', null, unavailable ? '暂时未能读取统计' : '尚无已统计结果，正在读取会话'),
@@ -1436,12 +1888,12 @@ window.__ModuleLoader__.load({
         shell.push(h('header', { key: 'hero', className: 'strata-hero' },
           h('div', { className: 'strata-hero-main' },
             h('div', { className: 'strata-eyebrow' }, 'dsh-context-strata · 压缩统计 · 全局累计'),
-            h('div', { className: 'strata-hero-number', title: '所有已提交压缩的净节省估算合计（tokens）' },
+            h('div', { className: 'strata-hero-number', title: typeof rollup.netSum === 'number' && Number.isFinite(rollup.netSum) ? '所有已提交压缩的净节省估算合计（tokens）· 精确值 ' + fmtExactTokens(rollup.netSum) + ' tokens' : '所有已提交压缩的净节省估算合计（tokens）' },
               displayTokens(rollup.netSum), h('small', null, 'tokens')),
             h('div', { className: 'strata-hero-caption' }, '累计净节省估算 · 压缩摘要相对原文的 token 差值'),
             h('div', { className: 'strata-hero-facts' },
-              h('div', { className: 'strata-hero-fact' }, h('span', null, '压缩前估算合计'), h('strong', null, displayTokens(rollup.grossSum))),
-              h('div', { className: 'strata-hero-fact' }, h('span', null, '摘要估算合计'), h('strong', null, displayTokens(rollup.summarySum))),
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '压缩前估算合计'), h('strong', { title: exactTitle(rollup.grossSum) }, displayTokens(rollup.grossSum))),
+              h('div', { className: 'strata-hero-fact' }, h('span', null, '摘要估算合计'), h('strong', { title: exactTitle(rollup.summarySum) }, displayTokens(rollup.summarySum))),
               h('div', { className: 'strata-hero-fact' }, h('span', null, '已提交压缩'), h('strong', null, fmtCount(rollup.compressCount) + ' 次')),
               h('div', { className: 'strata-hero-fact' }, h('span', null, '最近完成'), h('strong', { title: fmtTime(rollup.lastCompletedAt) }, fmtLocalTime(rollup.lastCompletedAt))))),
           h('div', { className: 'strata-hero-side' },
@@ -1456,7 +1908,7 @@ window.__ModuleLoader__.load({
               }, h('svg', {
                 className: state.checking ? 'spin' : undefined, width: 13, height: 13, viewBox: '0 0 24 24',
                 fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
-              }, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' })), '刷新')), renderCompressionSwitch(false))));
+              }, h('path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' })), '刷新')), renderSettingsEntry(true), renderCompressionSwitch(false))));
         shell.push(h('div', { key: 'scope', className: 'strata-scope' },
           h('span', { className: 'strata-scope-dot', 'aria-hidden': 'true' }),
           h('div', { className: 'strata-scope-text' },
@@ -1588,19 +2040,64 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'strata-stats-root' },
-        h('div', { className: 'strata-stats-shell' }, shell));
+        h('div', { className: 'strata-stats-shell' },
+          sessionMode ? (controller ? renderSessionShell() : h('div', { className: 'strata-empty-inline', role: 'status' }, '正在定位当前会话…')) : (subView === 'settings' ? renderSettingsView() : shell)));
+    }
+
+    function StrataGlobalView(props) {
+      return StrataStatsImpl(props, 'global');
+    }
+
+    function StrataSessionView(props) {
+      return StrataStatsImpl(props, 'session');
+    }
+
+    function StrataPanelIcon(props) {
+      const size = props && typeof props.size === 'number' && props.size > 0 ? props.size : 20;
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+      },
+        h('path', { d: 'M12 3l9 5-9 5-9-5 9-5z' }),
+        h('path', { d: 'M3 13.5l9 5 9-5' }),
+        h('path', { d: 'M3 18.5l9 5 9-5' }));
     }
 
     const plugin = {
       inject: ['slots'],
       apply(ctx) {
+        let layoutService = null;
+        ctx.inject(['layout'], (scope) => {
+          if (scope && scope.layout) layoutService = scope.layout;
+        });
         ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view',
           id: 'strata-compression',
           order: 25,
           label: () => '压缩统计',
-          inject: () => ({ strataSlots: ctx.slots }),
-        }, StrataCompressionView));
+          inject: () => ({ strataSlots: ctx.slots, strataLayout: layoutService }),
+        }, StrataSessionView));
+        // 全局页与侧栏入口各走独立注入门：任一槽注册失败只停用本门，不连带另一页（宿主先例同形）。
+        const disposeMainGate = ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'dsh-context-strata',
+        }, StrataGlobalView));
+        const disposePanelGate = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'dsh-context-strata',
+          order: 25,
+          label: () => '上下文压缩',
+        }, StrataPanelIcon));
+        ctx.effect(() => () => {
+          try {
+            if (layoutService && layoutService.panelInfo && typeof layoutService.panelInfo.getSnapshot === 'function'
+              && layoutService.panelInfo.getSnapshot().activePanelId === 'dsh-context-strata') {
+              layoutService.selectPanel(null);
+            }
+          } catch { /* 面板已不在时无需切换 */ }
+          if (typeof disposePanelGate === 'function') disposePanelGate();
+          if (typeof disposeMainGate === 'function') disposeMainGate();
+        });
       },
     };
 
@@ -1617,6 +2114,7 @@ window.__ModuleLoader__.load({
       displayTokens,
       fmtLocalTime,
       netRatio,
+      fmtExactTokens,
     };
     return plugin;
   },

@@ -278,13 +278,16 @@ export class StatsReadService {
   async #readSessions(request: {
     kind: 'sessions';
     sort?: StatsSort;
+    sessionId?: string;
     limit?: number;
     cursor?: string;
   }, signal?: AbortSignal): Promise<StatsWireResponse> {
     const sort = request.sort ?? 'net';
     const limit = request.limit ?? DEFAULT_LIMIT;
+    // sessionId 单行查询短路 cursor：不解码、不校验，nextCursor 恒 null。
+    const bySession = request.sessionId !== undefined;
     let decoded: SessionsCursorPayload | null = null;
-    if (request.cursor !== undefined) {
+    if (!bySession && request.cursor !== undefined) {
       const payload = decodeStatsCursor(request.cursor);
       if (!payload || payload.shape !== 'sessions' || payload.sort !== sort) {
         return this.#error('cursor-invalid', 'cursor does not match the session query');
@@ -296,6 +299,7 @@ export class StatsReadService {
       raw = await this.#queries.sessions({
         sort,
         limit,
+        ...(bySession ? { sessionId: request.sessionId } : {}),
         ...(decoded ? { after: { value: decoded.value, sessionId: decoded.sessionId } } : {}),
       }, { signal });
     } catch (error) {
@@ -316,7 +320,7 @@ export class StatsReadService {
     const sessions = raw.sessions.map((session) => this.#sessionWire(session, identities));
     const last = raw.sessions.at(-1);
     let nextCursor: string | null = null;
-    if (last && raw.sessions.length === limit) {
+    if (!bySession && last && raw.sessions.length === limit) {
       const encoded = encodeCursorWithinBudget({
         v: 1, shape: 'sessions', sort, dv: dataVersion,
         value: sort === 'count' ? last.compressCount : sort === 'recent' ? last.lastCompletedAt : last.netSum,

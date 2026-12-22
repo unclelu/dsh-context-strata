@@ -1,7 +1,8 @@
 /**
  * 宿主配置面镜像：`static Config` 挂在 ContextStrata 上时，宿主加载器以此
- * schemastery schema 解析 profile 配置；唯一 volatile 键为
- * `compressionEnabled`（原地更新不重启 fiber，装配层解包为实时读函数）。
+ * schemastery schema 解析 profile 配置；volatile 键为
+ * `compressionEnabled` 与 `growthTokens`（原地更新不重启 fiber，装配层
+ * 解包为实时读函数）。
  *
  * 宽面原则：镜像接受面不窄于既有 `normalizePluginConfig`——计数键容浮点
  * （不设 step）、枚举键只收字符串（字面量合法性交归一解析器定档）、
@@ -17,7 +18,7 @@ export const StrataConfigSchema = z.object({
   storePath: z.string(),
   enabled: z.boolean().default(D.enabled),
   compressionEnabled: z.boolean().default(D.compressionEnabled).volatile(),
-  growthTokens: z.number().default(D.growthTokens),
+  growthTokens: z.number().default(D.growthTokens).volatile(),
   growthMeasurement: z.string().default(D.growthMeasurement ?? 'anchor'),
   preserveRecentBlocks: z.number().default(D.preserveRecentBlocks),
   nudgeCooldownSteps: z.number().default(D.nudgeCooldownSteps),
