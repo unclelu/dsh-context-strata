@@ -58,6 +58,51 @@ function nullableChecked(value, label) {
   return value === null ? null : checkedInteger(value, label);
 }
 
+function parseMetaInteger(text) {
+  if (typeof text !== 'string' || !/^-?\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+/**
+ * Storage maintenance state for the page snapshot: PRAGMA sizes plus the
+ * last-maintenance meta triple. Best-effort by contract — any broken read
+ * omits the field, and a corrupt or partial meta group degrades the whole
+ * lastMaintenance to null; the page read itself never fails for this.
+ */
+function maintenanceSnapshot(db) {
+  try {
+    const scalar = (sql) => {
+      const row = db.prepare(sql).get();
+      return row ? Number(Object.values(row)[0]) : NaN;
+    };
+    const pageCount = scalar('PRAGMA page_count');
+    const freelistPages = scalar('PRAGMA freelist_count');
+    const pageSize = scalar('PRAGMA page_size');
+    if (!Number.isSafeInteger(pageCount) || pageCount <= 0) return undefined;
+    if (!Number.isSafeInteger(freelistPages) || freelistPages < 0) return undefined;
+    if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return undefined;
+    const dbBytes = pageCount * pageSize;
+    if (!Number.isSafeInteger(dbBytes)) return undefined;
+    let lastMaintenance = null;
+    const meta = (key) => db.prepare('SELECT value FROM store_meta WHERE key = ?').get(key)?.value;
+    const atText = meta('maintenance.last_at');
+    const freedText = meta('maintenance.last_freed_bytes');
+    const durationText = meta('maintenance.last_duration_ms');
+    if (atText !== undefined && freedText !== undefined && durationText !== undefined) {
+      const at = typeof atText === 'string' ? Date.parse(atText) : NaN;
+      const freedBytes = parseMetaInteger(freedText);
+      const durationMs = parseMetaInteger(durationText);
+      if (Number.isSafeInteger(at) && at >= 0 && freedBytes !== null && durationMs !== null && durationMs >= 0) {
+        lastMaintenance = { at, freedBytes, durationMs };
+      }
+    }
+    return { dbBytes, freelistPages, pageCount, lastMaintenance };
+  } catch {
+    return undefined;
+  }
+}
+
 function rollupFromRow(row) {
   if (!row) throw new Error('store_rollup row is missing');
   return {
@@ -255,12 +300,14 @@ function statsPage(db, request) {
     const sessions = db.prepare(
       'SELECT * FROM session_stats ORDER BY last_completed_at DESC, session_id ASC LIMIT ?',
     ).all(limit).map(sessionFromRow);
+    const maintenance = maintenanceSnapshot(db);
     return {
       revision: version,
       rollup,
       initialized: row.initialized === 1,
       meterVersions: allMeterVersions(db),
       sessions,
+      ...(maintenance !== undefined ? { maintenance } : {}),
     };
   });
 }

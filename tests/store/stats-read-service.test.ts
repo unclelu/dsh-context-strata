@@ -695,4 +695,15 @@ describe('title snapshot fallback and read-repair', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(recorder).not.toHaveBeenCalled();
   });
+
+  it('carries worker maintenance state onto the ready page', async () => {
+    const { store, repo } = await fresh();
+    await seedDataset(repo);
+    const response = await new StatsReadService(store).read(page(10)) as StatsPageResponse;
+    expect(response.availability).toBe('ready');
+    expect(response.maintenance?.pageCount).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(response.maintenance?.dbBytes)).toBe(true);
+    expect(response.maintenance?.dbBytes).toBeGreaterThan(0);
+    expect(response.maintenance?.lastMaintenance).toBeNull();
+  });
 });

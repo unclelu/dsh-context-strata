@@ -108,6 +108,7 @@ window.__ModuleLoader__.load({
 .strata-text-btn:hover:not(:disabled) { border-color: var(--s-accent); color: var(--s-accent); }
 .strata-text-btn:disabled { opacity: .55; cursor: default; }
 .strata-text-btn.is-primary { background: var(--s-accent); border-color: var(--s-accent); color: light-dark(#fff, #062a22); }
+.strata-text-btn.is-primary:hover:not(:disabled) { color: light-dark(#fff, #062a22); }
 .strata-text-btn.is-ghost { border-color: transparent; background: transparent; color: var(--s-accent); }
 .strata-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 300px; margin-top: 16px; padding: 38px 24px; text-align: center; border-radius: 20px; border: 1px solid var(--s-border); background: var(--s-panel); box-shadow: var(--s-shadow); }
 .strata-stage-mark { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 4px; border-radius: 15px; background: var(--s-accent-soft); color: var(--s-accent); }
@@ -255,7 +256,6 @@ window.__ModuleLoader__.load({
 .strata-foot-note { margin-top: 14px; color: var(--s-faint); font-size: 10px; text-align: center; }
 @container (max-width: 860px) {
   .strata-stats-shell { padding: 15px 14px 28px; }
-  .strata-settings-cards { grid-template-columns: 1fr; }
   .strata-hero { padding: 20px 19px 18px; border-radius: 18px; }
   .strata-hero-side { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; padding-top: 0; }
   .strata-hero-updated { text-align: left; }
@@ -296,25 +296,33 @@ window.__ModuleLoader__.load({
 .strata-settings-entry.is-on-dark { border-color: rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .12); color: #f3fffb; backdrop-filter: blur(4px); }
 .strata-settings-entry.is-on-dark:hover { border-color: rgba(255, 255, 255, .36); background: rgba(255, 255, 255, .20); color: #fff; }
 .strata-settings { display: flex; flex-direction: column; gap: 14px; }
-.strata-settings-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+/* 设置页布局规则（新增设置项先读此约定）：单面板通栏。所有设置项只放进 .strata-settings-cards 这一个面板（通栏宽、项间分隔线），不在面板外散放；禁止多卡并排、禁止等高拉伸——并排与等高必出高矮空框。DOM 顺序即阅读顺序：插件压缩、阈值、数据库维护。每项固定三行：标题行（标题靠左、当前状态靠右成药丸）→ 备注说明（整行）→ 选项行（控件与快捷操作同行，组间细分隔线）。卡内不得再嵌一层带边框面板；开关行在设置项内只留控件本身。确认条/结果/错误行挂在选项行下方整行展开，不把单项拉长空置。 */
+.strata-settings-cards { background: var(--s-panel); border: 1px solid var(--s-border); border-radius: 16px; box-shadow: var(--s-shadow); overflow: hidden; width: 100%; }
 .strata-settings-head { display: flex; align-items: center; gap: 14px; }
 .strata-settings-title { margin: 0; font-size: 17px; font-weight: 650; }
-.strata-settings-card { padding: 16px 18px; border-radius: 16px; border: 1px solid var(--s-border); background: var(--s-panel); box-shadow: var(--s-shadow); display: flex; flex-direction: column; gap: 10px; }
+.strata-settings-card { padding: 20px 22px; display: flex; flex-direction: column; gap: 9px; }
+.strata-settings-card + .strata-settings-card { border-top: 1px solid var(--s-border); }
+.strata-settings-title-row { display: flex; align-items: center; gap: 12px; min-height: 22px; }
+.strata-settings-note { margin: 0; color: var(--s-muted); font-size: 12.5px; line-height: 1.7; }
+.strata-settings-options { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .strata-settings-label { font-weight: 650; font-size: 13px; }
-.strata-threshold-current { color: var(--s-muted); font-size: 12px; }
+.strata-threshold-current { margin-left: auto; padding: 3px 9px; border-radius: 999px; background: var(--s-soft); color: var(--s-muted); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .strata-threshold-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strata-threshold-input { width: 130px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--s-border-strong); background: var(--s-soft); color: var(--s-text); font: inherit; }
 .strata-threshold-input:disabled { opacity: .55; }
 .strata-threshold-unit { color: var(--s-muted); font-size: 12px; }
 .strata-threshold-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.strata-threshold-sep { width: 1px; align-self: stretch; min-height: 22px; background: var(--s-border); margin: 0 4px; }
 .strata-preset { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--s-border); background: var(--s-soft); color: var(--s-text); cursor: pointer; font-size: 12px; }
 .strata-preset:hover:not(:disabled) { border-color: var(--s-border-strong); }
 .strata-preset:disabled { opacity: .55; cursor: default; }
-.strata-threshold-range { color: var(--s-faint); font-size: 11px; }
+.strata-threshold-range { color: var(--s-muted); font-size: 12.5px; }
 .strata-threshold-error { color: var(--s-danger); font-size: 12px; }
 .strata-threshold-saved { color: var(--s-accent); font-size: 12px; }
-.strata-threshold-notes { color: var(--s-muted); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.strata-threshold-notes { color: var(--s-muted); font-size: 12.5px; line-height: 1.7; display: flex; flex-direction: column; gap: 2px; }
 .strata-threshold-notes p { margin: 0; }
+.strata-maintenance-confirm { padding: 10px 12px; border: 1px solid var(--s-border); border-radius: 12px; background: var(--s-soft); color: var(--s-text); font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+.strata-maintenance-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .strata-session-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
 .strata-session-head .strata-eyebrow { color: var(--s-accent); }
 .strata-session-title { margin: 4px 0 0; font-size: 19px; font-weight: 650; }
@@ -432,6 +440,7 @@ window.__ModuleLoader__.load({
       const [growthEdited, setGrowthEdited] = React.useState(false);
       const [growthLocalError, setGrowthLocalError] = React.useState(null);
       const [growthSaved, setGrowthSaved] = React.useState(false);
+      const [maintenanceConfirm, setMaintenanceConfirm] = React.useState(false);
       const [, setProbeTick] = React.useState(0);
       const [jumpHidden, setJumpHidden] = React.useState(false);
       const hostSlots = props && props.strataSlots;
@@ -559,14 +568,13 @@ window.__ModuleLoader__.load({
           onRetry ? retryButton('重试', onRetry) : null);
       }
 
-      function renderCompressionSwitch(forceDisabled) {
+      function renderSwitchControl(forceDisabled) {
         const known = typeof state.compressionEnabled === 'boolean';
         const checked = known ? state.compressionEnabled : false;
         const pending = !!state.compressionPending;
         const disabled = !!forceDisabled || !known || pending;
         const stateText = pending ? '进行中…' : !known ? '未知' : (checked ? '开启' : '关闭');
-        return h('div', { key: 'compression-switch', className: 'strata-switch-row' },
-          h('span', { className: 'strata-switch-label' }, '插件压缩'),
+        return [
           h('button', {
             type: 'button', role: 'switch',
             'aria-checked': known ? (checked ? 'true' : 'false') : undefined,
@@ -578,13 +586,115 @@ window.__ModuleLoader__.load({
           h('span', { className: 'strata-switch-state' }, stateText),
           state.compressionError
             ? h('span', { className: 'strata-switch-error', role: 'alert' }, '切换失败：' + state.compressionError.message)
-            : null);
+            : null,
+        ];
+      }
+
+      function renderCompressionSwitch(forceDisabled) {
+        return h('div', { key: 'compression-switch', className: 'strata-switch-row' },
+          h('span', { className: 'strata-switch-label' }, '插件压缩'),
+          ...renderSwitchControl(forceDisabled));
       }
 
       function exactTitle(value) {
         return typeof value === 'number' && Number.isFinite(value)
           ? '精确值 ' + fmtExactTokens(value) + ' tokens'
           : undefined;
+      }
+
+      function fmtBytes(bytes) {
+        if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return '—';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let value = Math.abs(bytes);
+        let tier = 0;
+        while (value >= 1024 && tier < units.length - 1) { value /= 1024; tier += 1; }
+        const rounded = Math.round(value * 10) / 10;
+        return (bytes < 0 ? '-' : '') + (Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)) + ' ' + units[tier];
+      }
+
+      function fmtSeconds(ms) {
+        const safe = typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : 0;
+        return (safe / 1000).toFixed(1) + ' s';
+      }
+
+      function fmtMinute(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms)) return '时间未知';
+        const date = new Date(ms);
+        if (Number.isNaN(date.getTime())) return '时间未知';
+        const pad = (n) => String(n).padStart(2, '0');
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+          + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+      }
+
+      function maintenanceResultText(result) {
+        const base = result.vacuum === 'skipped-clean'
+          ? '库已紧凑，仅刷新了查询统计，用时 ' + fmtSeconds(result.durationMs) + '。'
+          : '完成，用时 ' + fmtSeconds(result.durationMs) + '：' + fmtBytes(result.beforeBytes)
+            + ' → ' + fmtBytes(result.afterBytes) + '，释放 ' + fmtBytes(result.freedBytes) + '。';
+        return result.optimize === 'failed' ? base + '统计刷新失败，可稍后重试（瘦身已完成）。' : base;
+      }
+
+      function maintenanceErrorText(error) {
+        const code = error && typeof error.code === 'string' ? error.code : '';
+        if (code === 'STORE_BUSY') return '数据库正忙，可能有其它连接正在读取或另一进程打开了库；稍后重试。';
+        if (code === 'MAINTENANCE_IN_PROGRESS') return '维护正在进行中。';
+        if (code === 'STORE_DISK_FULL') return '磁盘空间不足，维护无法完成，请先释放空间后重试。';
+        if (code === 'maintenance-unsupported') return '当前宿主不支持数据库维护，请升级宿主后重试。';
+        const message = error && typeof error.message === 'string' && error.message ? error.message : '维护失败';
+        return '维护失败：' + message + (code ? '（' + code + '）' : '');
+      }
+
+      function renderMaintenanceCard() {
+        const snapshot = state.maintenance;
+        const known = !!snapshot && typeof snapshot === 'object'
+          && typeof snapshot.dbBytes === 'number' && Number.isFinite(snapshot.dbBytes) && snapshot.dbBytes >= 0
+          && typeof snapshot.freelistPages === 'number' && Number.isFinite(snapshot.freelistPages) && snapshot.freelistPages >= 0
+          && typeof snapshot.pageCount === 'number' && Number.isFinite(snapshot.pageCount) && snapshot.pageCount > 0;
+        const percent = known ? Math.round((snapshot.freelistPages / snapshot.pageCount) * 100) : null;
+        const lowFreelist = known && (snapshot.freelistPages / snapshot.pageCount) < 0.05;
+        const pending = !!state.maintenancePending;
+        const unsupported = !!state.maintenanceError && state.maintenanceError.code === 'maintenance-unsupported';
+        const canRun = typeof controller.runMaintenance === 'function';
+        const buttonDisabled = !known || pending || unsupported || !canRun;
+        const confirmOpen = !!maintenanceConfirm && !pending;
+        const lastText = known && snapshot.lastMaintenance
+          ? '上次维护 ' + fmtMinute(snapshot.lastMaintenance.at) + '，释放 ' + fmtBytes(snapshot.lastMaintenance.freedBytes)
+          : '尚未维护';
+        const statusLine = known
+          ? '库大小 ' + fmtBytes(snapshot.dbBytes) + ' · 空闲页 ' + percent + '% · ' + lastText
+          : '数据库状态未知';
+        const confirmText = '将整库重写回收空闲空间并刷新查询统计，维护期间新写入排队等待数秒。'
+          + '建议先暂停当前会话以免当前回合等待。'
+          + (lowFreelist ? '空闲空间较少，本次主要收益是刷新查询统计。' : '');
+        return h('div', { className: 'strata-settings-card' },
+          h('div', { className: 'strata-settings-title-row' },
+            h('div', { className: 'strata-settings-label' }, '数据库维护'),
+            h('div', { className: 'strata-threshold-current' }, statusLine)),
+          h('p', { className: 'strata-settings-note' }, '维护会对数据库做整库重写，执行期间数据库短暂不可用，建议在空闲时段执行；空闲页较少时瘦身收益有限。'),
+          h('div', { className: 'strata-settings-options' },
+            h('button', {
+              type: 'button', className: 'strata-text-btn is-primary',
+              disabled: buttonDisabled, onClick: () => setMaintenanceConfirm(true),
+            }, pending ? '维护中…' : '优化并瘦身数据库')),
+          confirmOpen
+            ? h('div', { className: 'strata-maintenance-confirm' },
+              h('div', null, confirmText),
+              h('div', { className: 'strata-maintenance-actions' },
+                h('button', {
+                  type: 'button', className: 'strata-text-btn is-primary',
+                  onClick: () => { setMaintenanceConfirm(false); controller.runMaintenance(); },
+                }, '开始维护'),
+                h('button', {
+                  type: 'button', className: 'strata-text-btn',
+                  onClick: () => setMaintenanceConfirm(false),
+                }, '取消')))
+            : null,
+          !pending && state.maintenanceResult
+            ? h('div', { className: 'strata-threshold-saved', role: 'status' }, maintenanceResultText(state.maintenanceResult))
+            : null,
+          !pending && state.maintenanceError
+            ? h('div', { className: 'strata-threshold-error', role: 'alert' }, maintenanceErrorText(state.maintenanceError))
+            : null);
       }
 
       function renderSettingsEntry(onDark) {
@@ -629,10 +739,22 @@ window.__ModuleLoader__.load({
             retryButton('← 返回统计', () => setSubView('stats')),
             h('h2', { className: 'strata-settings-title' }, '压缩设置')),
           h('div', { className: 'strata-settings-cards' },
-            h('div', { className: 'strata-settings-card' }, renderCompressionSwitch(false)),
             h('div', { className: 'strata-settings-card' },
-            h('div', { className: 'strata-settings-label' }, '上下文增长提醒阈值'),
-            h('div', { className: 'strata-threshold-current' }, growthKnown ? '当前 ' + fmtTokens(growth) + ' tokens' : '当前值未知'),
+              h('div', { className: 'strata-settings-title-row' },
+                h('span', { className: 'strata-settings-label' }, '插件压缩')),
+              h('p', { className: 'strata-settings-note' }, '开启后，上下文增长达到阈值时自动压缩较早内容；关闭后不再自动压缩，阈值设置仍会保留。'),
+              h('div', { className: 'strata-settings-options' },
+                ...renderSwitchControl(false),
+                h('span', { className: 'strata-threshold-unit' }, '立即对所有会话生效'))),
+            h('div', { className: 'strata-settings-card' },
+            h('div', { className: 'strata-settings-title-row' },
+              h('div', { className: 'strata-settings-label' }, '上下文增长提醒阈值'),
+              h('div', { className: 'strata-threshold-current' }, growthKnown ? '当前 ' + fmtTokens(growth) + ' tokens' : '当前值未知')),
+            h('div', { className: 'strata-threshold-notes' },
+              h('div', { className: 'strata-threshold-range' }, '范围 5–1000k tokens（5000–1000000），支持小数如 12.5k'),
+              h('p', null, '当前会话上下文较小时，提醒阈值会自动下调到窗口的四分之一。'),
+              h('p', null, '关闭插件压缩时阈值仍保留，可预先设定。'),
+              h('p', null, '保存后从下一轮判定起生效。')),
             h('div', { className: 'strata-threshold-row' },
               h('input', {
                 type: 'text', className: 'strata-threshold-input',
@@ -648,8 +770,9 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'strata-text-btn is-primary',
                 disabled: pending || !saveReady, onClick: submitInput,
-              }, '保存阈值')),
-            h('div', { className: 'strata-threshold-presets' },
+              }, '保存阈值'),
+              h('span', { className: 'strata-threshold-sep', 'aria-hidden': 'true' }),
+              h('div', { className: 'strata-threshold-presets' },
               h('button', {
                 type: 'button', className: 'strata-preset',
                 disabled: pending || !saveReady, onClick: () => applyPreset('50'),
@@ -662,17 +785,13 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'strata-preset',
                 disabled: pending || !saveReady, onClick: () => submitGrowth(50000),
               }, '恢复默认（50k）')),
-            h('div', { className: 'strata-threshold-range' }, '范围 5–1000k tokens（5000–1000000），支持小数如 12.5k'),
             errorText
               ? h('div', { className: 'strata-threshold-error', role: 'alert' }, errorText)
               : null,
             growthSaved
               ? h('div', { className: 'strata-threshold-saved', role: 'status' }, '已保存。')
               : null,
-            h('div', { className: 'strata-threshold-notes' },
-              h('p', null, '当前会话上下文较小时，提醒阈值会自动下调到窗口的四分之一。'),
-              h('p', null, '关闭插件压缩时阈值仍保留，可预先设定。'),
-              h('p', null, '保存后从下一轮判定起生效。')))));
+            )), renderMaintenanceCard()));
       }
 
       function probeReady() {

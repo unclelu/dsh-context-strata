@@ -188,6 +188,25 @@ function checkAvailability(
   }
 }
 
+const lastMaintenanceSchema = strictObject({
+  at: timestamp,
+  freedBytes: safeInteger,
+  durationMs: count,
+});
+export type StatsLastMaintenanceWire = z.infer<typeof lastMaintenanceSchema>;
+
+/**
+ * 存储维护状态：仅 page 携带，宿主禁止双键式同步注入（页面读自带、读失败
+ * 由 worker 侧省略），故基础版与必填版同为可选。freedBytes 如实可负。
+ */
+export const statsMaintenanceStateSchema = strictObject({
+  dbBytes: count,
+  freelistPages: count,
+  pageCount: count,
+  lastMaintenance: lastMaintenanceSchema.nullable(),
+});
+export type StatsMaintenanceStateWire = z.infer<typeof statsMaintenanceStateSchema>;
+
 const pageExtra = {
   kind: z.literal('page'),
   meterVersions,
@@ -195,6 +214,7 @@ const pageExtra = {
   progress: statsProgressSchema.nullable(),
   sessions: z.array(statsSessionSchema).readonly(),
   nextSessionsCursor: cursorText.nullable(),
+  maintenance: statsMaintenanceStateSchema.optional(),
 };
 
 type PageResponseValue = {

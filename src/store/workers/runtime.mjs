@@ -7,6 +7,7 @@ import { handleIndexRequest } from './index-transactions.mjs';
 import { handleStatsRequest } from './stats-queries.mjs';
 import { handleAnchorRequest } from './anchor-transactions.mjs';
 import { handleAnchorImportRequest } from './anchor-import-transactions.mjs';
+import { handleMaintenanceRequest } from './maintenance.mjs';
 
 const { dbPath, mode } = workerData;
 let db;
@@ -31,6 +32,8 @@ function dispatch(request) {
   if (indexed.handled) return indexed.value;
   const stats = handleStatsRequest(db, request);
   if (stats.handled) return stats.value;
+  const maintenance = handleMaintenanceRequest(db, request, mode === 'write');
+  if (maintenance.handled) return maintenance.value;
   const imported = handleAnchorImportRequest(db, request, mode === 'write');
   if (imported.handled) return imported.value;
   switch (request.op) {

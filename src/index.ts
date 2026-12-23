@@ -50,6 +50,7 @@ import { importLegacyAnchorsOnce } from './host/legacy/anchor-importer.js';
 import { createSessionLogSource, type SessionLogPersistence } from './ports/session-log-source.js';
 import { registerStatsRoutes } from './host/stats-route.js';
 import { registerSettingsRoute } from './host/settings-route.js';
+import { registerMaintenanceRoute } from './host/maintenance-route.js';
 import { StatsInvalidationHub } from './host/stats-events.js';
 import { AnchorRepository } from './store/anchor-repository.js';
 import { IndexRepository } from './store/index-repository.js';
@@ -251,6 +252,15 @@ export async function installStrata(
     ...(liveFromRef !== undefined ? { readRefValue: liveFromRef } : {}),
     ...(growthLiveFromRef !== undefined ? { readGrowthRefValue: growthLiveFromRef } : {}),
   });
+
+  // 手动维护路由：仅存储客户端就绪时注册；关闭 drain 单独 60s 量级、且在
+  // storeClient.close() 之前完成等待（dispose 逆序中排在设置路由之后）。
+  const offMaintenanceRoute = storeClient !== undefined
+    ? await registerMaintenanceRoute(ctx, {
+      runMaintenance: () => storeClient.runMaintenance(),
+      drainMs: 60_000,
+    })
+    : undefined;
 
   // 读 Worker 的 data_version 提示只标失效，不携带任何事实或 revision。
   const offStoreChanges = storeClient?.watchChanges(() => { statsEvents.invalidate(); });
@@ -627,6 +637,9 @@ export async function installStrata(
       } catch { /* 路由卸载失败不阻断其余清理 */ }
       try {
         await offSettingsRoute?.();
+      } catch { /* 路由卸载失败不阻断其余清理 */ }
+      try {
+        await offMaintenanceRoute?.();
       } catch { /* 路由卸载失败不阻断其余清理 */ }
       statsEvents.close();
       for (const fn of cleanups.splice(0)) {

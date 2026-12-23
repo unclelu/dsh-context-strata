@@ -77,6 +77,50 @@ describe('statistics wire contract v1', () => {
     ]) expect(statsPageResponseRequiredSchema.safeParse(missing).success).toBe(false);
   });
 
+  it('carries optional page-only maintenance state and rejects malformed shapes', () => {
+    const maintenance = {
+      dbBytes: 409600, freelistPages: 3, pageCount: 100,
+      lastMaintenance: { at: 1735574400000, freedBytes: -512, durationMs: 42 },
+    };
+    // Present: both base and required page schemas accept it (freedBytes may be negative).
+    expect(statsResponseSchema.safeParse({ ...readyPage, maintenance }).success).toBe(true);
+    expect(statsPageResponseRequiredSchema.safeParse({
+      ...readyPage, compressionEnabled: true, growthTokens: 50000, maintenance,
+    }).success).toBe(true);
+    // Absent and never-ran (null lastMaintenance) forms stay valid on both.
+    const neverRan = { ...maintenance, lastMaintenance: null };
+    expect(statsResponseSchema.safeParse({ ...readyPage, maintenance: neverRan }).success).toBe(true);
+    expect(statsPageResponseRequiredSchema.safeParse({
+      ...readyPage, compressionEnabled: true, growthTokens: 50000,
+    }).success).toBe(true);
+    for (const bad of [
+      { ...maintenance, dbBytes: -1 },
+      { ...maintenance, freelistPages: 1.5 },
+      { ...maintenance, pageCount: '100' },
+      { ...maintenance, dbBytes: 2 ** 53 },
+      { dbBytes: 1, freelistPages: 0, pageCount: 1 },
+      { ...maintenance, extra: true },
+      { ...maintenance, lastMaintenance: { at: -1, freedBytes: 0, durationMs: 0 } },
+      { ...maintenance, lastMaintenance: { at: 1, freedBytes: 0.5, durationMs: 0 } },
+      { ...maintenance, lastMaintenance: { at: 1, freedBytes: 0, durationMs: -1 } },
+      { ...maintenance, lastMaintenance: { at: 1, freedBytes: 0, durationMs: 0, extra: 1 } },
+      { ...maintenance, lastMaintenance: { at: 1, freedBytes: 0 } },
+      null,
+      'x',
+    ]) expect(
+      statsResponseSchema.safeParse({ ...readyPage, maintenance: bad }).success,
+      JSON.stringify(bad),
+    ).toBe(false);
+    // Page-only: a sessions response carrying maintenance is rejected by strictness.
+    const sessionsPage = {
+      contractVersion: 1, status: 'ok', kind: 'sessions', availability: 'ready',
+      dataVersion: 'stats:0', observedAt: 500, unavailable: null,
+      sessions: [session], nextCursor: null,
+    };
+    expect(statsResponseSchema.safeParse(sessionsPage).success).toBe(true);
+    expect(statsResponseSchema.safeParse({ ...sessionsPage, maintenance }).success).toBe(false);
+  });
+
   it('keeps stored null distinct from real zero and rejects non-safe integers', () => {
     const parsed = statsResponseSchema.parse(readyPage);
     expect(parsed).toMatchObject({

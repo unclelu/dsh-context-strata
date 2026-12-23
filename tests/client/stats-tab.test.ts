@@ -459,7 +459,7 @@ describe('统计传输契约', () => {
     expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1, kind: 'page', limit: 20 });
     await expect(transport.read({ kind: 'sessions', cursor: 'bad' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'cursor-invalid', retryable: false });
     await expect(transport.read({ kind: 'page' }, {})).rejects.toMatchObject({ name: 'StatsReadError', code: 'bad-response' });
-    expect(Object.keys(transport)).toEqual(['read', 'writeSettings', 'writeCompression']);
+    expect(Object.keys(transport)).toEqual(['read', 'writeSettings', 'writeCompression', 'runMaintenance']);
     expect(getInit).toBeUndefined();
   });
 
@@ -2213,6 +2213,146 @@ describe('跳转探针（查看全部统计）', () => {
   });
 });
 
+describe('数据库维护传输（runMaintenance）', () => {
+  const okResult = {
+    contractVersion: 1, status: 'ok',
+    vacuum: 'done', checkpoint: 'merged', optimize: 'done',
+    beforeBytes: 19292160, afterBytes: 11743232, freedBytes: 7548928, freedPages: 1130, durationMs: 1200,
+  };
+
+  function maintenanceTransport(queue: any[]) {
+    const posts: any[] = [];
+    const transport = loadPlugin({
+      __DSH_TRANSPORT__: {
+        fetch(url: string, init: any) {
+          posts.push({ url, init });
+          const next = queue.shift();
+          if (next === 'network-fail') return Promise.reject(new Error('offline'));
+          return Promise.resolve(new Response(JSON.stringify(next.body), { status: next.status ?? 200 }));
+        },
+      },
+    }).plugin.__strataTest.createStatsTransport(undefined);
+    return { transport, posts };
+  }
+
+  it('POST 维护路由仅带 contractVersion，成功提取结果字段', async () => {
+    const { transport, posts } = maintenanceTransport([{ body: okResult }]);
+    await expect(transport.runMaintenance({})).resolves.toEqual({
+      vacuum: 'done', checkpoint: 'merged', optimize: 'done',
+      beforeBytes: 19292160, afterBytes: 11743232, freedBytes: 7548928, freedPages: 1130, durationMs: 1200,
+    });
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toBe('http://127.0.0.1:3080/api/context-strata/maintenance');
+    expect(JSON.parse(posts[0].init.body)).toEqual({ contractVersion: 1 });
+  });
+
+  it('404 映射不支持、409 保留错误码、坏形状 bad-response、网络失败 network', async () => {
+    const { transport } = maintenanceTransport([
+      { body: {}, status: 404 },
+      { body: { contractVersion: 1, status: 'error', error: { code: 'STORE_BUSY', message: '数据库正忙', retryable: true } }, status: 409 },
+      { body: { ...okResult, vacuum: 'weird' } },
+      { body: { ...okResult, durationMs: -1 } },
+      { body: { ...okResult, freedBytes: 'x' } },
+      { body: { ...okResult, optimize: 'maybe' } },
+      'network-fail',
+    ]);
+    await expect(transport.runMaintenance({})).rejects.toMatchObject({ name: 'StatsReadError', code: 'maintenance-unsupported' });
+    await expect(transport.runMaintenance({})).rejects.toMatchObject({ name: 'StatsReadError', code: 'STORE_BUSY', message: '数据库正忙', retryable: true });
+    for (let i = 0; i < 4; i += 1) {
+      await expect(transport.runMaintenance({})).rejects.toMatchObject({ name: 'StatsReadError', code: 'bad-response' });
+    }
+    await expect(transport.runMaintenance({})).rejects.toMatchObject({ name: 'StatsReadError', code: 'network' });
+  });
+});
+
+describe('数据库维护控制器状态', () => {
+  const snapshot = {
+    dbBytes: 19292160, freelistPages: 1130, pageCount: 4710,
+    lastMaintenance: { at: new Date(2026, 11, 23, 15, 2, 0).getTime(), freedBytes: 7549747, durationMs: 1200 },
+  };
+  const result = {
+    vacuum: 'done', checkpoint: 'merged', optimize: 'done',
+    beforeBytes: 19292160, afterBytes: 11743232, freedBytes: 7548928, freedPages: 1130, durationMs: 1200,
+  };
+
+  function makeMaintenanceTransport() {
+    const transport: any = makeTransport();
+    transport.maintenanceCalls = [] as any[];
+    transport.runMaintenance = (opts: any) =>
+      new Promise((resolve, reject) => { transport.maintenanceCalls.push({ opts, resolve, reject }); });
+    return transport;
+  }
+
+  it('page 落定同步维护快照；成功合成新快照，随后落地的在途旧 page 不盖回（epoch 守卫）', async () => {
+    const transport = makeMaintenanceTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ maintenance: snapshot }));
+    await flush();
+    expect(latest().maintenance).toEqual(snapshot);
+    expect(latest().maintenancePending).toBe(false);
+    controller.retry(); // 在途旧读：派发时捕获的 epoch 落后于维护成功后的 epoch
+    expect(transport.of('page')).toHaveLength(2);
+    controller.runMaintenance();
+    expect(transport.maintenanceCalls).toHaveLength(1);
+    expect(latest().maintenancePending).toBe(true);
+    transport.maintenanceCalls[0].resolve(result);
+    await flush();
+    expect(latest().maintenancePending).toBe(false);
+    expect(latest().maintenanceResult).toEqual(result);
+    expect(latest().maintenanceError).toBeNull();
+    expect(latest().maintenance).toMatchObject({
+      dbBytes: 11743232, freelistPages: 0, pageCount: 4710,
+      lastMaintenance: { freedBytes: 7548928, durationMs: 1200 },
+    });
+    expect(typeof latest().maintenance.lastMaintenance.at).toBe('number');
+    transport.of('page')[1].resolve(pagePayload({ maintenance: snapshot }));
+    await flush();
+    expect(latest().maintenance.dbBytes).toBe(11743232);
+    controller.stop();
+  });
+
+  it('pending 期间到达的 page 不覆盖维护字段；失败记错误并保留快照', async () => {
+    const transport = makeMaintenanceTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({ maintenance: snapshot }));
+    await flush();
+    controller.runMaintenance();
+    controller.retry();
+    transport.of('page')[1].resolve(pagePayload({
+      maintenance: { dbBytes: 1, freelistPages: 0, pageCount: 1, lastMaintenance: null },
+    }));
+    await flush();
+    expect(latest().maintenance).toEqual(snapshot);
+    expect(latest().maintenancePending).toBe(true);
+    transport.maintenanceCalls[0].reject(statsErrorLike('STORE_BUSY', '数据库正忙', true));
+    await flush();
+    expect(latest().maintenancePending).toBe(false);
+    expect(latest().maintenanceResult).toBeNull();
+    expect(latest().maintenanceError).toMatchObject({ code: 'STORE_BUSY', message: '数据库正忙' });
+    expect(latest().maintenance).toEqual(snapshot);
+    controller.stop();
+  });
+
+  it('字段缺失时快照保持未知；stop 后信号中止且在途成功结果失效', async () => {
+    const transport = makeMaintenanceTransport();
+    const { controller, latest } = startController({ transport });
+    controller.start();
+    transport.of('page')[0].resolve(pagePayload({}));
+    await flush();
+    expect(latest().maintenance).toBeUndefined();
+    controller.runMaintenance();
+    const signal = transport.maintenanceCalls[0].opts.signal;
+    controller.stop();
+    expect(signal.aborted).toBe(true);
+    transport.maintenanceCalls[0].resolve(result);
+    await flush();
+    expect(latest().maintenanceResult).toBeNull();
+    expect(latest().maintenance).toBeUndefined();
+  });
+});
+
 describe('设置二级视图（全局页）', () => {
   function openSettings(rt: any) {
     const entry = findButtons(rt.tree).find((b: any) => b.props?.['aria-label'] === '打开设置');
@@ -2377,6 +2517,179 @@ describe('设置二级视图（全局页）', () => {
     expect(thresholdInput(s.rt.tree).props.value ?? '').toBe('');
     expect(saveButton(s.rt.tree).props.disabled).toBe(true);
     s.rt.unmount();
+  });
+
+  function maintenanceButton(tree: any) {
+    return findButtons(tree).find((b: any) => treeText(b) === '优化并瘦身数据库' || treeText(b) === '维护中…');
+  }
+
+  function byRole(tree: any, role: string) {
+    const out: any[] = [];
+    (function walk(node: any) {
+      if (node === null || node === undefined || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (node.props && node.props.role === role) out.push(node);
+      walk(node.props?.children);
+    })(tree);
+    return out;
+  }
+
+  const maintSnapshot = { dbBytes: 19292160, freelistPages: 1130, pageCount: 4710, lastMaintenance: null };
+  const maintSnapshotDone = {
+    dbBytes: 19292160, freelistPages: 1130, pageCount: 4710,
+    lastMaintenance: { at: new Date(2026, 11, 23, 15, 2, 0).getTime(), freedBytes: 7549747, durationMs: 1200 },
+  };
+
+  it('维护卡状态行三态（已知/从未维护/上次维护），字段缺失显示未知且按钮禁用', async () => {
+    const s1 = setupUi();
+    await readyGlobal(s1);
+    openSettings(s1.rt);
+    await settle(s1.rt);
+    expect(treeText(s1.rt.tree)).toContain('数据库维护');
+    expect(treeText(s1.rt.tree)).toContain('数据库状态未知');
+    expect(maintenanceButton(s1.rt.tree).props.disabled).toBe(true);
+    s1.rt.unmount();
+
+    const s2 = setupUi();
+    await readyGlobal(s2, { maintenance: maintSnapshot });
+    openSettings(s2.rt);
+    await settle(s2.rt);
+    expect(treeText(s2.rt.tree)).toContain('库大小 18.4 MB · 空闲页 24% · 尚未维护');
+    expect(maintenanceButton(s2.rt.tree).props.disabled).toBe(false);
+    s2.rt.unmount();
+
+    const s3 = setupUi();
+    await readyGlobal(s3, { maintenance: maintSnapshotDone });
+    openSettings(s3.rt);
+    await settle(s3.rt);
+    expect(treeText(s3.rt.tree)).toContain('上次维护 2026-12-23 15:02，释放 7.2 MB');
+    s3.rt.unmount();
+  });
+
+  it('确认条展开逐字文案与低空闲收益提示，取消零副作用', async () => {
+    const s = setupUi();
+    await readyGlobal(s, { maintenance: { dbBytes: 19292160, freelistPages: 100, pageCount: 4710, lastMaintenance: null } });
+    openSettings(s.rt);
+    await settle(s.rt);
+    maintenanceButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    const text = treeText(s.rt.tree);
+    expect(text).toContain('整库重写');
+    expect(text).toContain('刷新查询统计');
+    expect(text).toContain('排队等待数秒');
+    expect(text).toContain('建议先暂停当前会话以免当前回合等待');
+    expect(text).toContain('空闲空间较少，本次主要收益是刷新查询统计');
+    findButtons(s.rt.tree).find((b: any) => treeText(b) === '取消').props.onClick();
+    await settle(s.rt);
+    expect(treeText(s.rt.tree)).not.toContain('建议先暂停当前会话');
+    expect(s.transport.calls.some((c: any) => c.url.endsWith('/maintenance'))).toBe(false);
+    s.rt.unmount();
+  });
+
+  it('执行中按钮「维护中…」禁用且阈值/开关仍可用；成功结果行文案与状态行更新', async () => {
+    const s = setupUi();
+    await readyGlobal(s, { maintenance: maintSnapshot });
+    openSettings(s.rt);
+    await settle(s.rt);
+    maintenanceButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    findButtons(s.rt.tree).find((b: any) => treeText(b) === '开始维护').props.onClick();
+    await settle(s.rt);
+    const pendingBtn = maintenanceButton(s.rt.tree);
+    expect(treeText(pendingBtn)).toBe('维护中…');
+    expect(pendingBtn.props.disabled).toBe(true);
+    expect(saveButton(s.rt.tree).props.disabled).toBe(false);
+    expect(findButtons(s.rt.tree).find((b: any) => b.props?.role === 'switch').props.disabled).toBe(false);
+    const call = s.transport.calls.find((c: any) => c.url.endsWith('/maintenance'));
+    expect(call).toBeDefined();
+    expect(call.body).toEqual({ contractVersion: 1 });
+    reply(call, {
+      contractVersion: 1, status: 'ok', vacuum: 'done', checkpoint: 'merged', optimize: 'done',
+      beforeBytes: 19292160, afterBytes: 11743232, freedBytes: 7548928, freedPages: 1130, durationMs: 1200,
+    });
+    await settle(s.rt);
+    const statusRows = byRole(s.rt.tree, 'status').filter((n: any) => treeText(n).includes('完成'));
+    expect(statusRows).toHaveLength(1);
+    expect(treeText(statusRows[0])).toBe('完成，用时 1.2 s：18.4 MB → 11.2 MB，释放 7.2 MB。');
+    expect(treeText(s.rt.tree)).toContain('库大小 11.2 MB · 空闲页 0%');
+    expect(maintenanceButton(s.rt.tree).props.disabled).toBe(false);
+    s.rt.unmount();
+  });
+
+  it('空转文案与 optimize 失败附句', async () => {
+    const s = setupUi();
+    await readyGlobal(s, { maintenance: maintSnapshot });
+    openSettings(s.rt);
+    await settle(s.rt);
+    maintenanceButton(s.rt.tree).props.onClick();
+    await settle(s.rt);
+    findButtons(s.rt.tree).find((b: any) => treeText(b) === '开始维护').props.onClick();
+    await settle(s.rt);
+    reply(s.transport.calls.find((c: any) => c.url.endsWith('/maintenance')), {
+      contractVersion: 1, status: 'ok', vacuum: 'skipped-clean', checkpoint: 'merged', optimize: 'done',
+      beforeBytes: 19292160, afterBytes: 19292160, freedBytes: 0, freedPages: 0, durationMs: 300,
+    });
+    await settle(s.rt);
+    expect(treeText(s.rt.tree)).toContain('库已紧凑，仅刷新了查询统计，用时 0.3 s。');
+    s.rt.unmount();
+
+    const s2 = setupUi();
+    await readyGlobal(s2, { maintenance: maintSnapshot });
+    openSettings(s2.rt);
+    await settle(s2.rt);
+    maintenanceButton(s2.rt.tree).props.onClick();
+    await settle(s2.rt);
+    findButtons(s2.rt.tree).find((b: any) => treeText(b) === '开始维护').props.onClick();
+    await settle(s2.rt);
+    reply(s2.transport.calls.find((c: any) => c.url.endsWith('/maintenance')), {
+      contractVersion: 1, status: 'ok', vacuum: 'done', checkpoint: 'merged', optimize: 'failed',
+      beforeBytes: 19292160, afterBytes: 11743232, freedBytes: 7548928, freedPages: 1130, durationMs: 1200,
+    });
+    await settle(s2.rt);
+    expect(treeText(s2.rt.tree)).toContain('完成，用时 1.2 s：18.4 MB → 11.2 MB，释放 7.2 MB。统计刷新失败，可稍后重试（瘦身已完成）。');
+    s2.rt.unmount();
+  });
+
+  it('失败四分型文案、通用错误码摘要、不支持后按钮保持禁用', async () => {
+    const cases = [
+      { code: 'STORE_BUSY', message: '数据库正忙', retryable: true, text: '数据库正忙，可能有其它连接正在读取或另一进程打开了库；稍后重试。' },
+      { code: 'MAINTENANCE_IN_PROGRESS', message: '维护正在执行中', retryable: true, text: '维护正在进行中。' },
+      { code: 'STORE_DISK_FULL', message: '磁盘空间不足', retryable: false, text: '磁盘空间不足，维护无法完成，请先释放空间后重试。' },
+    ];
+    async function runCase(errorBody: any, status: number) {
+      const s = setupUi();
+      await readyGlobal(s, { maintenance: maintSnapshot });
+      openSettings(s.rt);
+      await settle(s.rt);
+      maintenanceButton(s.rt.tree).props.onClick();
+      await settle(s.rt);
+      findButtons(s.rt.tree).find((b: any) => treeText(b) === '开始维护').props.onClick();
+      await settle(s.rt);
+      reply(s.transport.calls.find((x: any) => x.url.endsWith('/maintenance')), errorBody, status);
+      await settle(s.rt);
+      return s;
+    }
+    for (const c of cases) {
+      const s = await runCase(
+        { contractVersion: 1, status: 'error', error: { code: c.code, message: c.message, retryable: c.retryable } }, 409,
+      );
+      const alertTexts = byRole(s.rt.tree, 'alert').map((n: any) => treeText(n));
+      expect(alertTexts).toContain(c.text);
+      expect(maintenanceButton(s.rt.tree).props.disabled).toBe(false);
+      s.rt.unmount();
+    }
+    const sGeneric = await runCase(
+      { contractVersion: 1, status: 'error', error: { code: 'STORE_FAILED', message: '维护响应构造异常', retryable: false } }, 409,
+    );
+    const genericTexts = byRole(sGeneric.rt.tree, 'alert').map((n: any) => treeText(n));
+    expect(genericTexts.some((t: string) => t.includes('维护响应构造异常') && t.includes('STORE_FAILED'))).toBe(true);
+    sGeneric.rt.unmount();
+
+    const s404 = await runCase({}, 404);
+    const alertTexts404 = byRole(s404.rt.tree, 'alert').map((n: any) => treeText(n));
+    expect(alertTexts404).toContain('当前宿主不支持数据库维护，请升级宿主后重试。');
+    expect(maintenanceButton(s404.rt.tree).props.disabled).toBe(true);
+    s404.rt.unmount();
   });
 });
 

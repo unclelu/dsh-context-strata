@@ -58,6 +58,13 @@ export type StatsSnapshotRecord = {
   initialized: boolean;
   meterVersions: number[];
   sessions: StatsSessionRecord[];
+  /** Page-only storage maintenance state; absent when the worker omitted it. */
+  maintenance?: {
+    dbBytes: number;
+    freelistPages: number;
+    pageCount: number;
+    lastMaintenance: { at: number; freedBytes: number; durationMs: number } | null;
+  };
 };
 
 export type StatsSessionCursorKey = { value: number | null; sessionId: string };

@@ -271,6 +271,9 @@ export class StatsReadService {
       dataVersion, observedAt: this.#now(), meterVersions: raw.meterVersions,
       rollup: this.#rollupWire(raw.rollup), progress: this.#progress(raw.rollup),
       sessions, nextSessionsCursor, unavailable: null,
+      // Page-only decoration from the same worker snapshot; omitted entirely
+      // when the worker could not read it (never a synced injection).
+      ...(raw.maintenance !== undefined ? { maintenance: raw.maintenance } : {}),
     };
     return this.#finish(response);
   }

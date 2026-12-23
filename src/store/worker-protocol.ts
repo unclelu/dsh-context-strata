@@ -37,7 +37,18 @@ export function isStoreFailure(error: unknown, code?: StoreFailureCode): boolean
 }
 
 export type DiagnosticsRequest = { op: 'diagnostics' };
-export type StoreRequest = DiagnosticsRequest | { op: string; [key: string]: unknown };
+export type MaintenanceRequest = { op: 'maintenance' };
+export type MaintenanceResult = {
+  vacuum: 'done' | 'skipped-clean';
+  checkpoint: 'merged' | 'busy' | 'failed';
+  optimize: 'done' | 'failed';
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+  freedPages: number;
+  durationMs: number;
+};
+export type StoreRequest = DiagnosticsRequest | MaintenanceRequest | { op: string; [key: string]: unknown };
 
 export type WorkerReply =
   | { kind: 'ready' }

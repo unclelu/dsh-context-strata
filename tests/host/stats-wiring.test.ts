@@ -49,6 +49,7 @@ import { StatsInvalidationHub } from '../../src/host/stats-events.js';
 import { StoreClient, StoreFailureError } from '../../src/store/store-client.js';
 import { STATS_ROUTE_PATH } from '../../src/host/stats-route.js';
 import { SETTINGS_ROUTE_PATH } from '../../src/host/settings-route.js';
+import { MAINTENANCE_ROUTE_PATH } from '../../src/host/maintenance-route.js';
 
 // ---------------------------------------------------------------------------
 // 精简 fake ctx：只实现 installStrata 探测的服务面。
@@ -721,10 +722,11 @@ describe('installStrata：失败降级', () => {
     active.push(recovered);
     expect(recovered.anchorStore).toBeDefined();
     expect(recovered.statsEvents.closed).toBe(false);
-    // 统计 POST、事件 SSE 与压缩开关 POST 三条路由都随重装恢复。
-    expect(routes.size).toBe(3);
+    // 统计 POST、事件 SSE、压缩开关 POST 与手动维护 POST 四条路由都随重装恢复。
+    expect(routes.size).toBe(4);
     expect(routes.has(STATS_ROUTE_PATH)).toBe(true);
     expect(routes.has(SETTINGS_ROUTE_PATH)).toBe(true);
+    expect(routes.has(MAINTENANCE_ROUTE_PATH)).toBe(true);
     expect(tools.size).toBeGreaterThan(0);
   });
 

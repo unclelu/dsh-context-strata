@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
 
     const STATS_ROUTE_PATH = '/api/context-strata/stats';
     const SETTINGS_ROUTE_PATH = '/api/context-strata/settings';
+    const MAINTENANCE_ROUTE_PATH = '/api/context-strata/maintenance';
     const CONTRACT_VERSION = 1;
     const PAGE_LIMIT = 50;
 
@@ -110,6 +111,69 @@ window.__ModuleLoader__.load({
         return result;
       }
 
+      // 数据库维护写面：请求体只带契约版本；404（宿主未注册维护路由）统一映射不支持码，
+      // 其余错误保留宿主错误码与可重试标志；结果逐字段校验（freedBytes 为空间差、可为负）。
+      async function runMaintenance(options) {
+        const fetcher = resolveFetch(scope);
+        if (!fetcher) throw statsError('统计读取通道不可用', 'transport-unavailable');
+        let url;
+        try { url = resolveUrl(scope, MAINTENANCE_ROUTE_PATH); }
+        catch { throw statsError('维护路由地址无法解析', 'bad-url'); }
+        const signal = options && options.signal;
+        let response;
+        try {
+          response = await fetcher(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ contractVersion: CONTRACT_VERSION }),
+            signal,
+          });
+        } catch (err) {
+          if (isAbort(err)) throw err;
+          throw statsError('维护服务暂时无法连接', 'network', true);
+        }
+        if (!response || typeof response.json !== 'function') {
+          throw statsError('维护响应格式异常', 'bad-response');
+        }
+        let payload;
+        try { payload = await response.json(); }
+        catch {
+          if (response.status === 404) throw statsError('当前宿主不支持数据库维护，请升级宿主后重试。', 'maintenance-unsupported', false);
+          if (!response.ok) throw statsError('维护失败（HTTP ' + response.status + '）', 'http-' + response.status, true);
+          throw statsError('维护响应格式异常', 'bad-response');
+        }
+        if (response.status === 404) {
+          throw statsError('当前宿主不支持数据库维护，请升级宿主后重试。', 'maintenance-unsupported', false);
+        }
+        if (!response.ok || (payload && payload.status === 'error')) {
+          const detail = payload && payload.error;
+          throw statsError(
+            detail && typeof detail.message === 'string' && detail.message.length > 0
+              ? detail.message
+              : '维护失败（HTTP ' + response.status + '）',
+            detail && detail.code,
+            detail && typeof detail.retryable === 'boolean' ? detail.retryable : true,
+          );
+        }
+        function nonNeg(value) {
+          return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+        }
+        if (!payload || payload.contractVersion !== CONTRACT_VERSION || payload.status !== 'ok'
+          || !['done', 'skipped-clean'].includes(payload.vacuum)
+          || !['merged', 'busy', 'failed'].includes(payload.checkpoint)
+          || !['done', 'failed'].includes(payload.optimize)
+          || !nonNeg(payload.beforeBytes) || !nonNeg(payload.afterBytes)
+          || typeof payload.freedBytes !== 'number' || !Number.isFinite(payload.freedBytes)
+          || !nonNeg(payload.freedPages) || !nonNeg(payload.durationMs)) {
+          throw statsError('维护响应格式异常', 'bad-response');
+        }
+        return {
+          vacuum: payload.vacuum, checkpoint: payload.checkpoint, optimize: payload.optimize,
+          beforeBytes: payload.beforeBytes, afterBytes: payload.afterBytes,
+          freedBytes: payload.freedBytes, freedPages: payload.freedPages, durationMs: payload.durationMs,
+        };
+      }
+
       return {
         async read(request, options) {
           const fetcher = resolveFetch(scope);
@@ -189,6 +253,7 @@ window.__ModuleLoader__.load({
           const result = await writeSettings({ compressionEnabled: enabled === true }, options);
           return { compressionEnabled: result.compressionEnabled, changed: result.changed };
         },
+        runMaintenance,
       };
     }
 
@@ -221,6 +286,10 @@ window.__ModuleLoader__.load({
         growthTokens: undefined,
         growthPending: false,
         growthError: null,
+        maintenance: undefined,
+        maintenancePending: false,
+        maintenanceResult: null,
+        maintenanceError: null,
         hero: null,
         heroError: null,
         heroLoaded: false,
@@ -264,6 +333,8 @@ window.__ModuleLoader__.load({
       let heroSeq = 0;
       let growthCtrl = null;
       let growthSeq = 0;
+      let maintenanceCtrl = null;
+      let maintenanceSeq = 0;
       let settingsEpoch = 0;
       const summaryControllers = new Map();
       const summaryTokens = new Map();
@@ -305,7 +376,27 @@ window.__ModuleLoader__.load({
           && Number.isFinite(payload.growthTokens) && payload.growthTokens > 0) {
           patch.growthTokens = payload.growthTokens;
         }
+        if (!state.maintenancePending && payload && maintenanceSnapshotValid(payload.maintenance)) {
+          patch.maintenance = payload.maintenance;
+        }
         return patch;
+      }
+
+      // 维护状态快照只认三项计数齐全且 pageCount 为正（0 侧表示未知，不落定、保未知）；
+      // 上次维护组整组校验：null 或三数齐全（freedBytes 为空间差、可负）。
+      function maintenanceSnapshotValid(value) {
+        if (!value || typeof value !== 'object') return false;
+        function nonNeg(n) { return typeof n === 'number' && Number.isFinite(n) && n >= 0; }
+        if (!nonNeg(value.dbBytes) || !nonNeg(value.freelistPages)
+          || typeof value.pageCount !== 'number' || !Number.isFinite(value.pageCount) || value.pageCount <= 0) {
+          return false;
+        }
+        const last = value.lastMaintenance;
+        if (last === null) return true;
+        return !!last && typeof last === 'object'
+          && nonNeg(last.at)
+          && typeof last.freedBytes === 'number' && Number.isFinite(last.freedBytes)
+          && nonNeg(last.durationMs);
       }
 
       async function refreshPage() {
@@ -609,6 +700,7 @@ window.__ModuleLoader__.load({
         compressionSeq += 1;
         heroSeq += 1;
         growthSeq += 1;
+        maintenanceSeq += 1;
         pageInflight = false;
         abort(pageCtrl); pageCtrl = null;
         abort(listCtrl); listCtrl = null;
@@ -617,6 +709,7 @@ window.__ModuleLoader__.load({
         abort(compressionCtrl); compressionCtrl = null;
         abort(heroCtrl); heroCtrl = null;
         abort(growthCtrl); growthCtrl = null;
+        abort(maintenanceCtrl); maintenanceCtrl = null;
         for (const ctrl of summaryControllers.values()) abort(ctrl);
         summaryControllers.clear();
         summaryTokens.clear();
@@ -808,6 +901,57 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function runMaintenance() {
+        if (!active || state.maintenancePending) return;
+        if (!transport || typeof transport.runMaintenance !== 'function') return;
+        const seq = ++maintenanceSeq;
+        const ctrl = new AbortController();
+        maintenanceCtrl = ctrl;
+        // 不乐观更新：先进入 pending；成功以回执合成状态行快照并递增 epoch
+        // （在途旧读整单失效，不盖回刚落定的新快照），失败保留原快照与状态行。
+        emit({ maintenancePending: true, maintenanceResult: null, maintenanceError: null });
+        let result;
+        try {
+          result = await transport.runMaintenance({ signal: ctrl.signal });
+        } catch (err) {
+          if (isAbort(err)) {
+            if (active && seq === maintenanceSeq) {
+              maintenanceCtrl = null;
+              emit({ maintenancePending: false });
+            }
+            return;
+          }
+          if (!active || seq !== maintenanceSeq) return;
+          maintenanceCtrl = null;
+          emit({ maintenancePending: false, maintenanceResult: null, maintenanceError: errorInfo(err) });
+          return;
+        }
+        if (!active || seq !== maintenanceSeq) return;
+        maintenanceCtrl = null;
+        function nonNeg(n) { return typeof n === 'number' && Number.isFinite(n) && n >= 0; }
+        const valid = !!result && ['done', 'skipped-clean'].includes(result.vacuum)
+          && nonNeg(result.afterBytes)
+          && typeof result.freedBytes === 'number' && Number.isFinite(result.freedBytes)
+          && nonNeg(result.durationMs);
+        if (!valid) {
+          emit({ maintenancePending: false, maintenanceResult: null, maintenanceError: errorInfo(new Error('维护响应格式异常')) });
+          return;
+        }
+        settingsEpoch += 1;
+        const previous = state.maintenance;
+        emit({
+          maintenancePending: false,
+          maintenanceResult: result,
+          maintenanceError: null,
+          maintenance: {
+            dbBytes: result.afterBytes,
+            freelistPages: 0,
+            pageCount: previous && typeof previous.pageCount === 'number' && previous.pageCount > 0 ? previous.pageCount : 1,
+            lastMaintenance: { at: Date.now(), freedBytes: result.freedBytes, durationMs: result.durationMs },
+          },
+        });
+      }
+
       function retrySummary(sessionId, compactionId) {
         if (!active || !sessionId || !compactionId) return;
         summaryCache.delete(sessionId + '\u0000' + compactionId);
@@ -844,6 +988,7 @@ window.__ModuleLoader__.load({
         retrySummary,
         toggleCompression,
         saveGrowthTokens,
+        runMaintenance,
         getState() { return state; },
       };
     }

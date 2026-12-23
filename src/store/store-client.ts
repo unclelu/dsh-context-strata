@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { StoreFailureError, isStoreFailure } from './worker-protocol.js';
-import type { StoreFailure, StoreRequest, WorkerReply } from './worker-protocol.js';
+import type { MaintenanceResult, StoreFailure, StoreRequest, WorkerReply } from './worker-protocol.js';
 
 type Pending = {
   resolve: (value: unknown) => void;
@@ -227,6 +227,7 @@ export class StoreClient {
   #readerCursor = 0;
   #readersEnabled = true;
   #closed = false;
+  #maintenanceInFlight: Promise<MaintenanceResult> | undefined;
 
   constructor(
     writer: WorkerBroker,
@@ -304,6 +305,19 @@ export class StoreClient {
       return Promise.reject(new StoreFailureError({ code: 'closed', retryable: false, detail: '存储已关闭' }));
     }
     return this.#writer.request<T>(request);
+  }
+
+  runMaintenance(): Promise<MaintenanceResult> {
+    // 本进程单飞兜底（路由层另有 409 单飞）：直调并发两发共享同一遍维护，
+    // 不在写 Worker 串行跑第二遍空转 VACUUM。
+    if (this.#maintenanceInFlight) return this.#maintenanceInFlight;
+    const work = this.write<MaintenanceResult>({ op: 'maintenance' });
+    this.#maintenanceInFlight = work;
+    const clear = (): void => {
+      if (this.#maintenanceInFlight === work) this.#maintenanceInFlight = undefined;
+    };
+    work.then(clear, clear);
+    return work;
   }
 
   read<T>(request: StoreRequest, options: { signal?: AbortSignal } = {}): Promise<T> {
