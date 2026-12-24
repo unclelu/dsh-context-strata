@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-strata",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "type": "module",
   "description": "DSH 上下文压缩插件：由模型自己判断何时压缩、自写摘要，原文永久可取回；上下文增长到阈值时系统只提醒，不替模型做决定。Context compression plugin for DeepSeek Harness (DSH): the model decides when to compress and writes its own summaries, originals always retrievable — DSH only nudges at thresholds, never decides for the model.",
   "keywords": [
