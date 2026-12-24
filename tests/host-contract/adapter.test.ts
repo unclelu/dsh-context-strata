@@ -931,13 +931,16 @@ describe('tool visibility', () => {
       }));
       await parent.whenIdle();
       // agentLoop.create 走 prepare 新建面，不能附着既有 fork 会话（already exists，
-      // 实测如此）；seeded agent 经 agents.create 以 fork 同款 seed/meta 约束构造。
+      // 实测如此）；seeded agent 经 sessionData.create 以 fork 同款 seed/meta 约束
+      // 构造数据，再走 agents.createFromData（alpha.1 起 agents.create 只启空白
+      // Session，非空 seed 直接拒绝，见升级指南 agent-factory-start）。
       const parentEvents = parent.session.snapshotEvents();
-      const forkHandle = await stack.ctx.agents.create({
-        sessionId: host.SessionId(`t6-when-fork-${Date.now()}`),
-        seed: parentEvents,
-        meta: { isSeeded: true },
-        inheritedEventCount: parentEvents.length,
+      const forkData = await stack.ctx.sessionData.create(
+        host.SessionId(`t6-when-fork-${Date.now()}`),
+        { isSeeded: true },
+        { seed: parentEvents, inheritedEventCount: parentEvents.length },
+      );
+      const forkHandle = await stack.ctx.agents.createFromData(forkData, {
         agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
       });
       const childAgent = forkHandle.agent;

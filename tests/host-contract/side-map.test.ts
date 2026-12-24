@@ -239,11 +239,15 @@ describe('unconditional registration (subagent included after structural fix)', 
       await parent.whenIdle();
 
       const parentEvents = parent.session.snapshotEvents();
-      const forkHandle = await stack.ctx.agents.create({
-        sessionId: host.SessionId(`t9-when-fork-${Date.now()}`),
-        seed: parentEvents,
-        meta: { isSeeded: true },
-        inheritedEventCount: parentEvents.length,
+      // alpha.1 起 agents.create 只启空白 Session（非空 seed 被拒，升级指南
+      // agent-factory-start）：seeded 数据改走 sessionData.create +
+      // agents.createFromData。
+      const forkData = await stack.ctx.sessionData.create(
+        host.SessionId(`t9-when-fork-${Date.now()}`),
+        { isSeeded: true },
+        { seed: parentEvents, inheritedEventCount: parentEvents.length },
+      );
+      const forkHandle = await stack.ctx.agents.createFromData(forkData, {
         agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
       });
       const childAgent = forkHandle.agent;

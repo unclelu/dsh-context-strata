@@ -78,12 +78,13 @@ describe('Native right after our transaction', () => {
     expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
   });
 
-  it('deterministic repro: first pass commits, retry on checkpoint-only span throws shrink guard', async () => {
-    // Threshold far below the post-compaction total (≈718 with the retained
-    // tail) forces compactPressure into a second attempt. The retry selects
-    // the checkpoint node alone; framed summary tokens (103) tie its route
-    // price (103), so the shrink guard throws — AFTER the first transaction
-    // is already durably committed.
+  it('deterministic repro: first pass commits, still-above-threshold error throws after the commit', async () => {
+    // Threshold far below the post-compaction total forces the pressure path
+    // to remeasure after its single pass (alpha.1 removed the retry loop and
+    // the compactionRetries knob; see upgrade guide
+    // compaction-basic-retain-keys): still at/above threshold, it throws
+    // 'compaction still above threshold' — AFTER the first transaction is
+    // already durably committed.
     const { host, session } = await createProbeSession('lock-a-concerns1');
     appendSystem(session);
     appendRequestHeader(session);
@@ -110,21 +111,22 @@ describe('Native right after our transaction', () => {
 
     const seqBeforeNative = session.seq;
     await expect(engine.compactIfNeeded(agent, 'pressure', freshSignal()))
-      .rejects.toThrow(/summary is not smaller than the shadowed content/);
+      .rejects.toThrow(/compaction still above threshold/);
 
     const appended = session.snapshotEvents().slice(seqBeforeNative);
-    // first attempt: a complete four-event transaction committed durably
-    expect(appended.slice(0, 4).map((e: any) => e.type)).toEqual([
+    // the single pass: a complete four-event transaction committed durably,
+    // and no second attempt follows the post-commit remeasure failure
+    expect(appended.map((e: any) => e.type)).toEqual([
       'compaction/start', 'compaction/summary', 'user/message', 'compaction/end',
     ]);
     expect(appended[3].data.error).toBeUndefined();
     const firstCheckpointSeq = appended[2].seq;
-    // second attempt: bracketed failure (start + error end), lock folds free
-    expect(appended.slice(4).map((e: any) => e.type)).toEqual(['compaction/start', 'compaction/end']);
-    expect(appended[5].data.error).toBeDefined();
     expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
-    // surface shows the first pass's durable progress despite the thrown error
-    expect([...session.surface.nodes]).toEqual([0, firstCheckpointSeq, ex2.assistantSeq]);
+    // surface shows the first pass's durable progress despite the thrown error.
+    // alpha.1 replaces everything through the last assistant message with
+    // the checkpoint (recent dialogue is quoted inside it instead of retained
+    // as surface nodes), so ex2's assistant node is shadowed too.
+    expect([...session.surface.nodes]).toEqual([0, firstCheckpointSeq]);
   });
 });
 

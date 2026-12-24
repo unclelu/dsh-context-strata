@@ -21,7 +21,7 @@
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-alpha.1"
   },
   "main": "./dist/index.js",
   "exports": {
@@ -64,21 +64,21 @@
     "zod": "4.6.6"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-compaction": "^0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
-    "@deepseek-ai/dsh-session": "^0.3.0-rc.2",
-    "@deepseek-ai/dsh-token-meter": "^0.3.0-rc.2"
+    "@deepseek-ai/cordis": "^4.2.0 || ^4.2.2-alpha.3",
+    "@deepseek-ai/dsh-compaction": "^0.3.0-rc.2 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.2 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-token-meter": "^0.3.0-rc.2 || ^0.4.0-alpha.1"
   },
   "pnpm": {
     "autoInstallPeers": false
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.1",
-    "@deepseek-ai/dsh-compaction": "0.3.0-rc.5",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.5",
-    "@deepseek-ai/dsh-session": "0.3.0-rc.5",
-    "@deepseek-ai/dsh-token-meter": "0.3.0-rc.5",
+    "@deepseek-ai/cordis": "4.2.2-alpha.3",
+    "@deepseek-ai/dsh-compaction": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-token-meter": "0.4.0-alpha.1",
     "@types/node": "^24.19.5",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
