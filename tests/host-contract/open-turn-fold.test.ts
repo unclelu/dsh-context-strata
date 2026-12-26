@@ -98,7 +98,10 @@ describe('Open-turn fold (native oracle)', () => {
     expect(foldOpenTurn(session.snapshotEvents())).toBeNull();
 
     const { engine } = await createProbeEngine(host, {
-      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, retainTokens: 10 },
+      // minSummaryTokens: alpha.2 起压力阈值上方的可用输出须达此下限（窗口
+      // 1,000 时 fitted 输出仅 675），不设则 compactIfNeeded 先抛配置错误、
+      // 盖过本用例要验的 no-open-turn 拒绝（升级指南 compaction-pressure-trigger）。
+      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, minSummaryTokens: 10, retainTokens: 10 },
       windowTokens: 1_000, // threshold ≈100 tokens — pressure easily qualifies if reached
     });
     const agent = { session, options: { provider: PROBE_PROVIDER, model: PROBE_MODEL } };

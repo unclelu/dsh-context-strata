@@ -46,7 +46,10 @@ describe('Native right after our transaction', () => {
     expect(foldCompactionLock(session.snapshotEvents())).toMatchObject({ state: 'free' });
 
     const { engine, windowTokens } = await createProbeEngine(host, {
-      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, retainTokens: 10 },
+      // minSummaryTokens: alpha.2 压力阈值下限检查要求可用摘要输出达标；
+      // 窗口缩到 10_000 时 fitted 输出 6_750 < 默认下限 16_384，不设会先抛
+      // 配置错误（升级指南 compaction-pressure-trigger）。
+      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, minSummaryTokens: 10, retainTokens: 10 },
       windowTokens: 100_000, // threshold ≈ 10_000 tokens — far above current pressure
       summaryText: 'tiny',
     });
@@ -103,7 +106,8 @@ describe('Native right after our transaction', () => {
     });
 
     const { engine } = await createProbeEngine(host, {
-      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, retainTokens: 10 },
+      // minSummaryTokens: 同上——窗口 1_000 时 fitted 输出仅 675。
+      config: { thresholdRatio: 0.1, headroomTokens: 1, maxTokens: 100_000, minSummaryTokens: 10, retainTokens: 10 },
       windowTokens: 1_000, // threshold ≈100 — unreachable even after a successful pass
       summaryText: 'tiny',
     });

@@ -930,7 +930,7 @@ describe('tool visibility', () => {
         source: { kind: 'user' }, content: [{ type: 'text', text: 'when probe parent' }],
       }));
       await parent.whenIdle();
-      // agentLoop.create 走 prepare 新建面，不能附着既有 fork 会话（already exists，
+      // agents.create 走 prepare 新建面，不能附着既有 fork 会话（already exists，
       // 实测如此）；seeded agent 经 sessionData.create 以 fork 同款 seed/meta 约束
       // 构造数据，再走 agents.createFromData（alpha.1 起 agents.create 只启空白
       // Session，非空 seed 直接拒绝，见升级指南 agent-factory-start）。

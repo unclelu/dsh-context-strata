@@ -631,7 +631,15 @@ export async function createAgentStack(host: HostBundle, opts: AgentStackOptions
   await ctx.plugin(loopMod.default ?? loopMod.AgentLoop);
 
   const id = host.SessionId(`${opts.label ?? 'probe-delivery'}-${Date.now()}`);
-  const agent = await ctx.agentLoop.create(id, { provider: PROBE_PROVIDER, model: PROBE_MODEL }, {});
+  // alpha.2 起 AgentLoop.create 已删除（升级指南 agent-loop-create）：改走
+  // agents.create（AgentLoop 挂载时注册默认工厂），经 handle.agent 取 Agent，
+  // 与 alpha.1 时 agentLoop.create 的委托实现等价。
+  const handle = await ctx.agents.create({
+    sessionId: id,
+    agentOptions: { provider: PROBE_PROVIDER, model: PROBE_MODEL },
+    meta: {},
+  });
+  const agent = handle.agent;
   if (ptcMod !== undefined) ptcMod.apply(agent.ctx, {});
   const dispose = async () => {
     try { await agent.dispose?.(); } catch { /* best effort probe teardown */ }
