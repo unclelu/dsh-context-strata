@@ -4,9 +4,9 @@
  * （与 dsh-compaction 的 `compact-checkpoint` 同一扩展面）。入口层构造
  * UserMessage 时用此 source，消费方（折叠/调试/未来恢复面）可按 kind 识别。
  */
-import type { MessageSourceMap } from '@deepseek-ai/dsh-llm';
+import type { MessageSourceMap } from '@deepseek-ai/dsh-llm/types';
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'strata-nudge': { kind: 'strata-nudge' };
   }
